@@ -165,6 +165,14 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str) {
                 compatibility_label(*protocol)
             );
             println!("{indent}socket: {}", super::target::socket_label());
+            println!(
+                "{indent}supervisor: {}",
+                match capabilities.as_ref().map(|value| value.supervisor_v1) {
+                    Some(true) => "on",
+                    Some(false) => "off",
+                    None => "unknown",
+                }
+            );
         }
         ServerRuntimeStatus::NotRunning => {
             println!("{indent}status: not running");
@@ -281,6 +289,7 @@ struct ServerCapabilitiesJson {
     surface_interest: bool,
     health_check: bool,
     ssh_agent_registration: bool,
+    supervisor_v1: bool,
 }
 
 #[derive(Serialize)]
@@ -327,6 +336,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
                     surface_interest: capabilities.surface_interest,
                     health_check: capabilities.health_check,
                     ssh_agent_registration: capabilities.ssh_agent_registration,
+                    supervisor_v1: capabilities.supervisor_v1,
                 }),
             compatible: protocol.map(|value| value == crate::protocol::PROTOCOL_VERSION),
             endpoint_compatible: capabilities.as_ref().and_then(|capabilities| {

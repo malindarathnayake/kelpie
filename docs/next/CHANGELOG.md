@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+- `kelpie status --json` reports `supervisor_v1` under the server capabilities, so an external supervisor can check that the supervisor is on before it writes.
+
+### Changed
+- The bundled Kelpie skill (`kelpie --skill`) now serves two roles: an agent inside a Kelpie pane and an external supervisor connecting through the CLI. It no longer tells an agent outside a pane to stop. It documents every supervised-write refusal and receipt state, treats pane output as untrusted data, explains the Windows Low-integrity refusal, and tells a supervisor that cannot see the TUI how to ask the owner for a hand-over.
+
 ## [0.2.1] - 2026-11-04
 
 ### Changed
