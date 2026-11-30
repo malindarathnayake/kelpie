@@ -102,6 +102,7 @@ mod tests {
             selected: 0,
             original_theme_name: String::new(),
             original_palette: palette.clone(),
+            theme_preview: None,
             integrations: Vec::new(),
             integration_messages: Vec::new(),
             loading_integrations: false,

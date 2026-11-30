@@ -1174,7 +1174,11 @@ fn theme_picker_previews_live_in_grouped_order_and_esc_restores() {
         assert_eq!(state.config.theme_name, *expected);
         assert_eq!(
             state.config.palette,
-            crate::app::client_palette_for_theme(&state.config.theme_runtime, expected),
+            crate::app::client_palette_for_theme(
+                &state.config.theme_runtime,
+                expected,
+                &state.host_theme,
+            ),
             "chrome palette follows the cursor for {expected}"
         );
     }

@@ -110,14 +110,14 @@ pub(crate) fn render_tab_bar(
         });
         let style = if delegated && tab.focused {
             Style::default()
-                .fg(panel_contrast_fg(palette))
+                .fg(palette.fill_foreground())
                 .bg(palette.mauve)
                 .add_modifier(Modifier::BOLD)
         } else if delegated {
             Style::default().fg(palette.mauve).bg(palette.surface0)
         } else if tab.focused {
             let base = Style::default()
-                .fg(panel_contrast_fg(palette))
+                .fg(palette.accent_foreground())
                 .bg(palette.accent);
             if tab.custom_label {
                 base.add_modifier(Modifier::BOLD)
@@ -295,7 +295,7 @@ fn render_tab_bar_status(
         let width = display_width(&segment.text);
         let style = if segment.accent {
             Style::default()
-                .fg(panel_contrast_fg(palette))
+                .fg(palette.accent_foreground())
                 .bg(palette.accent)
                 .add_modifier(Modifier::BOLD)
         } else {

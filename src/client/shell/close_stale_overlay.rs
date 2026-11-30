@@ -205,7 +205,7 @@ pub(super) fn render_close_stale_overlay(
         *ok,
         " ↵ close selected ",
         Style::default()
-            .fg(contrast(p))
+            .fg(p.fill_foreground())
             .bg(p.peach)
             .add_modifier(Modifier::BOLD),
     );

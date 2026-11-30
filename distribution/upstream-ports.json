@@ -318,6 +318,12 @@
       "subject": "fix: stop queuing stale screens for tui clients that stop reading (#6097)",
       "status": "ported",
       "pr": 6097
+    },
+    {
+      "sha": "8734523b92deae6749188475532b8f51104d6799",
+      "subject": "fix: keep the terminal theme readable on light terminals (#6092)",
+      "status": "ported",
+      "pr": 6092
     }
   ]
 }

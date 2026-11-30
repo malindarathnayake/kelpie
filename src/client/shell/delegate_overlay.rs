@@ -66,7 +66,7 @@ pub(super) fn render_delegate_overlay(
         *ok,
         " ↵ apply ",
         Style::default()
-            .fg(contrast(p))
+            .fg(p.fill_foreground())
             .bg(p.mauve)
             .add_modifier(Modifier::BOLD),
     );
