@@ -312,6 +312,12 @@
       "subject": "ci: fix windows checks (pin windows-2022, worktree remove race) (#6093)",
       "status": "ported",
       "pr": 6093
+    },
+    {
+      "sha": "489872956bc894fed8d03661fff4146f63ace687",
+      "subject": "fix: stop queuing stale screens for tui clients that stop reading (#6097)",
+      "status": "ported",
+      "pr": 6097
     }
   ]
 }
