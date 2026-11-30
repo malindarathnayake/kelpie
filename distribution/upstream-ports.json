@@ -324,6 +324,12 @@
       "subject": "fix: keep the terminal theme readable on light terminals (#6092)",
       "status": "ported",
       "pr": 6092
+    },
+    {
+      "sha": "e8d7d9705a7a2c89cef4dd42079379f05685af87",
+      "subject": "fix: retry interrupted handoff reads; reap pane shells in 500+ pane sessions (#6107)",
+      "status": "ported",
+      "pr": 6107
     }
   ]
 }
