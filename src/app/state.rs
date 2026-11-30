@@ -1,7 +1,7 @@
 use crate::config::{Keybinds, NewTerminalCwdConfig, SoundConfig, ToastConfig};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier, Style};
 
 use crate::detect::AgentState;
 use crate::layout::{PaneId, PaneInfo};
@@ -87,6 +87,25 @@ impl Palette {
         match self.panel_bg {
             Color::Reset => self.surface_dim,
             color => color,
+        }
+    }
+
+    /// Fork: mauve doubles as the fill of a focused delegated tab and the delegate
+    /// overlay's apply button. `terminal_for_host` resets mauve on light hosts whose
+    /// ANSI 7 is unreadable, which would erase the fill, so use reversed video there.
+    pub(crate) fn delegate_fill(&self) -> Style {
+        match self.mauve {
+            Color::Reset => Style::default().add_modifier(Modifier::REVERSED),
+            mauve => Style::default().fg(self.fill_foreground()).bg(mauve),
+        }
+    }
+
+    /// Fork: delegated text marker. With mauve reset it would match plain text, so
+    /// underline it to keep delegation visible.
+    pub(crate) fn delegate_text(&self) -> Style {
+        match self.mauve {
+            Color::Reset => Style::default().add_modifier(Modifier::UNDERLINED),
+            mauve => Style::default().fg(mauve),
         }
     }
 
@@ -1953,6 +1972,35 @@ mod tests {
             Palette::terminal_for_host(&TerminalTheme::default()),
             Palette::terminal()
         );
+    }
+
+    #[test]
+    fn delegate_fill_stays_visible_when_a_light_host_resets_mauve() {
+        use crate::terminal_theme::{RgbColor, TerminalTheme};
+
+        let rgb = |r, g, b| RgbColor { r, g, b };
+        let mut host = TerminalTheme {
+            foreground: Some(rgb(0, 0, 0)),
+            background: Some(rgb(255, 255, 255)),
+            ..TerminalTheme::default()
+        };
+        host.palette[7] = Some(rgb(229, 229, 229));
+        let palette = Palette::terminal_for_host(&host);
+        assert_eq!(palette.mauve, Color::Reset);
+        let fill = palette.delegate_fill();
+        assert!(fill.add_modifier.contains(Modifier::REVERSED));
+        assert_ne!(fill, Style::default());
+        let text = palette.delegate_text();
+        assert!(text.add_modifier.contains(Modifier::UNDERLINED));
+
+        let terminal = Palette::terminal();
+        assert_eq!(terminal.delegate_fill().bg, Some(Color::Gray));
+        assert_eq!(
+            terminal.delegate_fill().fg,
+            Some(terminal.fill_foreground())
+        );
+        assert_eq!(terminal.delegate_text().fg, Some(Color::Gray));
+        assert!(terminal.delegate_text().add_modifier.is_empty());
     }
 
     #[test]

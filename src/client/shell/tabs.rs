@@ -109,12 +109,9 @@ pub(crate) fn render_tab_bar(
                     .is_some_and(|d| d.expires_at_ms.is_none_or(|expires| expires > now_ms))
         });
         let style = if delegated && tab.focused {
-            Style::default()
-                .fg(palette.fill_foreground())
-                .bg(palette.mauve)
-                .add_modifier(Modifier::BOLD)
+            palette.delegate_fill().add_modifier(Modifier::BOLD)
         } else if delegated {
-            Style::default().fg(palette.mauve).bg(palette.surface0)
+            palette.delegate_text().bg(palette.surface0)
         } else if tab.focused {
             let base = Style::default()
                 .fg(palette.accent_foreground())

@@ -65,10 +65,7 @@ pub(super) fn render_delegate_overlay(
         b,
         *ok,
         " ↵ apply ",
-        Style::default()
-            .fg(p.fill_foreground())
-            .bg(p.mauve)
-            .add_modifier(Modifier::BOLD),
+        p.delegate_fill().add_modifier(Modifier::BOLD),
     );
     button(
         b,
