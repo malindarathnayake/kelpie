@@ -306,6 +306,12 @@
       "subject": "chore: point agents at the source instead of agent-guide and llms.txt",
       "status": "skipped",
       "reason": "owner-decision: Kelpie hosts its own live agent-guide.md and llms.txt at kelpie.multicastbits.com, so upstream's removal does not fit; a separate Kelpie commit fixes the dead links."
+    },
+    {
+      "sha": "33bc163856d0657700b3b933480dc58715851a7a",
+      "subject": "ci: fix windows checks (pin windows-2022, worktree remove race) (#6093)",
+      "status": "ported",
+      "pr": 6093
     }
   ]
 }
