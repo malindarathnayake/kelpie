@@ -12,6 +12,8 @@ use tracing::{debug, warn};
 
 use crate::pty::fd;
 
+use super::{MAX_PENDING_INPUT_BYTES, MAX_PENDING_RESPONSE_BYTES};
+
 // Actor handle methods must call wake_actor() after queuing work. The idle
 // timeout is only a fallback for missed wakes; PTY and wake readiness drive
 // normal responsiveness.
@@ -434,6 +436,8 @@ impl PtyIoActor {
                 ActorState::Running
             },
             pending_writes: VecDeque::new(),
+            pending_bytes: 0,
+            dropping_responses: false,
             current_write_offset: 0,
             active_submission: None,
             pending_handoff: None,
@@ -468,6 +472,12 @@ struct PtyIoActorRunner {
     control_rx: std_mpsc::Receiver<PtyIoControlCommand>,
     state: ActorState,
     pending_writes: VecDeque<PendingWrite>,
+    /// Bytes in `pending_writes` not yet fully written. Charged on enqueue and
+    /// released when a write completes or the queue is cleared.
+    pending_bytes: usize,
+    /// Set while terminal responses are being dropped over the response cap,
+    /// so the drop is logged once per stall.
+    dropping_responses: bool,
     current_write_offset: usize,
     active_submission: Option<ActiveSubmission>,
     pending_handoff: Option<std_mpsc::Sender<std::io::Result<()>>>,
@@ -510,6 +520,7 @@ enum SubmissionPhase {
 impl PtyIoActorRunner {
     fn enqueue_write(&mut self, bytes: Bytes) {
         if !bytes.is_empty() {
+            self.pending_bytes += bytes.len();
             self.pending_writes.push_back(PendingWrite {
                 bytes,
                 boundary: None,
@@ -519,11 +530,34 @@ impl PtyIoActorRunner {
 
     fn enqueue_submission_write(&mut self, bytes: Bytes, boundary: SubmissionBoundary) {
         if !bytes.is_empty() {
+            self.pending_bytes += bytes.len();
             self.pending_writes.push_back(PendingWrite {
                 bytes,
                 boundary: Some(boundary),
             });
         }
+    }
+
+    fn pop_pending_write(&mut self) -> Option<PendingWrite> {
+        let write = self.pending_writes.pop_front()?;
+        self.pending_bytes = self.pending_bytes.saturating_sub(write.bytes.len());
+        if self.pending_bytes < MAX_PENDING_INPUT_BYTES {
+            self.dropping_responses = false;
+        }
+        Some(write)
+    }
+
+    fn clear_pending_writes(&mut self) {
+        self.pending_writes.clear();
+        self.pending_bytes = 0;
+        self.dropping_responses = false;
+        self.current_write_offset = 0;
+    }
+
+    /// True while queued-but-unwritten input is at the per-pane cap. New input
+    /// then stays in the bounded command channel, so senders see it as full.
+    fn input_over_budget(&self) -> bool {
+        self.pending_bytes >= MAX_PENDING_INPUT_BYTES
     }
 
     fn run(&mut self) {
@@ -638,6 +672,11 @@ impl PtyIoActorRunner {
     fn drain_data_commands(&mut self) -> bool {
         let mut should_exit = false;
         loop {
+            if self.input_over_budget() {
+                // Leave further input in the bounded channel until the PTY
+                // drains; a blocked writer must not grow server memory.
+                break;
+            }
             match self.data_rx.try_recv() {
                 Ok(command) => {
                     if self.handle_data_command(command) {
@@ -732,7 +771,7 @@ impl PtyIoActorRunner {
             }
             PtyIoControlCommand::ReleaseAfterCommit(reply) => {
                 self.state = ActorState::Released;
-                self.pending_writes.clear();
+                self.clear_pending_writes();
                 let _ = reply.send(Ok(()));
                 return true;
             }
@@ -879,6 +918,19 @@ impl PtyIoActorRunner {
             return;
         }
         for bytes in terminal_responses {
+            if self.pending_bytes >= MAX_PENDING_RESPONSE_BYTES {
+                // The child is not reading its input, so it cannot be waiting
+                // on this reply; drop it rather than grow without bound.
+                if !self.dropping_responses {
+                    warn!(
+                        pane = self.pane_id,
+                        pending_bytes = self.pending_bytes,
+                        "PTY input stalled; dropping terminal responses"
+                    );
+                    self.dropping_responses = true;
+                }
+                continue;
+            }
             self.enqueue_write(bytes);
         }
     }
@@ -972,7 +1024,7 @@ impl PtyIoActorRunner {
                         .and_then(|submission| submission.fence.as_ref()),
                 )
             {
-                self.pending_writes.pop_front();
+                self.pop_pending_write();
                 return Ok(Some(SubmissionBoundary::Fenced));
             }
             let chunk = &write.bytes[self.current_write_offset..];
@@ -986,7 +1038,7 @@ impl PtyIoActorRunner {
                 Ok(written) => {
                     self.current_write_offset += written;
                     if self.current_write_offset >= write.bytes.len() {
-                        let completed = self.pending_writes.pop_front().unwrap();
+                        let completed = self.pop_pending_write().unwrap();
                         self.current_write_offset = 0;
                         if let Some(boundary) = completed.boundary {
                             self.file.as_ref().flush()?;
@@ -998,8 +1050,7 @@ impl PtyIoActorRunner {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => return Ok(None),
                 Err(err) => {
                     warn!(pane = self.pane_id, err = %err, "PTY actor write failed");
-                    self.pending_writes.clear();
-                    self.current_write_offset = 0;
+                    self.clear_pending_writes();
                     return Err(err);
                 }
             }
@@ -1148,6 +1199,8 @@ mod tests {
             control_rx,
             state: ActorState::Running,
             pending_writes: VecDeque::new(),
+            pending_bytes: 0,
+            dropping_responses: false,
             current_write_offset: 0,
             active_submission: None,
             pending_handoff: None,
@@ -1159,6 +1212,65 @@ mod tests {
             poll_observer: None,
         };
         (runner, peer)
+    }
+
+    #[test]
+    fn stalled_writer_stops_draining_input_at_the_byte_cap() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        let (data_tx, data_rx) = mpsc::channel(ACTOR_COMMAND_BUFFER);
+        runner.data_rx = data_rx;
+        let chunk = Bytes::from(vec![b'x'; 1024 * 1024]);
+        let chunks = MAX_PENDING_INPUT_BYTES / chunk.len() + 4;
+        for _ in 0..chunks {
+            data_tx
+                .try_send(PtyIoDataCommand::WriteUserInput(chunk.clone()))
+                .expect("channel has room");
+        }
+
+        // Nothing is written (the peer never reads), so the drain stops at the cap.
+        assert!(!runner.drain_data_commands());
+        assert_eq!(runner.pending_bytes, MAX_PENDING_INPUT_BYTES);
+        assert_eq!(
+            runner.pending_writes.len(),
+            MAX_PENDING_INPUT_BYTES / chunk.len()
+        );
+        assert!(
+            runner.data_rx.try_recv().is_ok(),
+            "input over the cap stays in the bounded channel"
+        );
+        assert!(!runner.drain_data_commands());
+        assert_eq!(runner.pending_bytes, MAX_PENDING_INPUT_BYTES);
+
+        // Completing a write releases its bytes and draining resumes.
+        runner.pop_pending_write();
+        assert!(!runner.drain_data_commands());
+        assert_eq!(runner.pending_bytes, MAX_PENDING_INPUT_BYTES);
+    }
+
+    #[test]
+    fn terminal_responses_queue_past_input_cap_but_drop_at_response_cap() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        runner.enqueue_write(Bytes::from(vec![b'x'; MAX_PENDING_INPUT_BYTES]));
+        runner.enqueue_terminal_responses(vec![Bytes::from_static(b"[1;1R")]);
+        assert_eq!(
+            runner.pending_writes.len(),
+            2,
+            "replies still queue over the input cap"
+        );
+
+        let fill = MAX_PENDING_RESPONSE_BYTES - runner.pending_bytes;
+        runner.enqueue_write(Bytes::from(vec![b'y'; fill]));
+        runner.enqueue_terminal_responses(vec![Bytes::from_static(b"[1;1R")]);
+        assert_eq!(
+            runner.pending_writes.len(),
+            3,
+            "reply over the response cap is dropped"
+        );
+        assert!(runner.dropping_responses);
+
+        runner.clear_pending_writes();
+        assert_eq!(runner.pending_bytes, 0);
+        assert!(!runner.dropping_responses);
     }
 
     #[test]
@@ -1821,6 +1933,8 @@ mod tests {
             control_rx,
             state: ActorState::Running,
             pending_writes: VecDeque::new(),
+            pending_bytes: 0,
+            dropping_responses: false,
             current_write_offset: 0,
             active_submission: None,
             pending_handoff: None,
@@ -1958,6 +2072,8 @@ mod tests {
             control_rx,
             state: ActorState::Running,
             pending_writes: VecDeque::new(),
+            pending_bytes: 0,
+            dropping_responses: false,
             current_write_offset: 0,
             active_submission: None,
             pending_handoff: None,
