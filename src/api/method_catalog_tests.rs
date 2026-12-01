@@ -118,6 +118,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ("pane.resize", r#"{"direction":"right"}"#),
     ("pane.scroll", r#"{"pane_id":"p1","offset_from_bottom":0}"#),
     ("pane.clear", r#"{"pane_id":"p1"}"#),
+    ("pane.reset_input_modes", r#"{"pane_id":"p1"}"#),
     ("pane.edit_scrollback", r#"{"pane_id":"p1"}"#),
     (
         "pane.selection.read",
@@ -235,6 +236,7 @@ const CHANGES_UI: &[&str] = &[
     "pane.resize",
     "pane.scroll",
     "pane.clear",
+    "pane.reset_input_modes",
     "pane.edit_scrollback",
     "pane.focus",
     "pane.input.set",
@@ -310,7 +312,7 @@ const NO_UI_CHANGE: &[&str] = &[
 ];
 
 /// Number of `Method` variants; `variant_ordinal` returns 0..VARIANT_COUNT.
-const VARIANT_COUNT: usize = 111;
+const VARIANT_COUNT: usize = 112;
 
 /// Returns the declaration position of a variant. The match is exhaustive on
 /// purpose: adding a `Method` variant fails to compile here until the variant
@@ -428,6 +430,7 @@ fn variant_ordinal(method: &Method) -> usize {
         Method::PluginPaneOpen(_) => 108,
         Method::PluginPaneFocus(_) => 109,
         Method::PluginPaneClose(_) => 110,
+        Method::PaneResetInputModes(_) => 111,
     }
 }
 

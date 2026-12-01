@@ -763,6 +763,17 @@ fn pane_command() -> Command {
         )
         .subcommand(id_command("close", "pane_id", "Close a pane"))
         .subcommand(
+            Command::new("reset-input-modes")
+                .about("Turn off mouse and keyboard modes a program left on in a pane")
+                .arg(Arg::new("pane_id").value_name("PANE_ID"))
+                .args(current_pane_args())
+                .after_help(
+                    "Resets mouse tracking and encodings, focus reporting, kitty keyboard flags \
+                     and modifyOtherKeys in Kelpie's view of the pane. Keeps the screen, \
+                     bracketed paste and cursor-key mode, and sends nothing to the program.",
+                ),
+        )
+        .subcommand(
             Command::new("send-text")
                 .about("Send literal text to a pane")
                 .arg(required("pane_id", "PANE_ID"))

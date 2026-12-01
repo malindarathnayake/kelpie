@@ -179,6 +179,7 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # rename_pane = "prefix+shift+p"
 # edit_scrollback = "prefix+e"
 # clear_pane = ""                  # unbound; e.g. "prefix+ctrl+k"
+# reset_input_modes = ""           # unbound; turns off mouse/keyboard modes a program left on
 # focus_pane_left = "prefix+h"
 # focus_pane_down = "prefix+j"
 # focus_pane_up = "prefix+k"

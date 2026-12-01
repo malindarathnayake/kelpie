@@ -3593,6 +3593,14 @@ impl PaneRuntime {
         result
     }
 
+    /// Turns off the input modes a program can leave behind (mouse tracking
+    /// and encoding, focus reporting, kitty keyboard flags, modifyOtherKeys).
+    /// Feeds the pane's own parser only; nothing is sent to the child, and the
+    /// screen, bracketed paste and cursor-key mode are kept.
+    pub fn reset_input_modes(&self) {
+        self.terminal.restore_input_modes(None);
+    }
+
     /// Reset scroll to live view (offset = 0).
     pub fn scroll_reset(&self) {
         self.terminal.scroll_reset();
@@ -6207,6 +6215,17 @@ mod tests {
         runtime.test_process_pty_bytes(b"\x1b[?1002h\x1b[?1015h\x1b[>1u");
         assert!(guard.sync(&runtime.terminal, None, true));
         assert_eq!(input_modes_of(&runtime), clean);
+    }
+
+    #[tokio::test]
+    async fn reset_input_modes_clears_modes_without_writing_to_the_child() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        let clean = input_modes_of(&runtime);
+        runtime
+            .test_process_pty_bytes(b"\x1b[?9h\x1b[?1003h\x1b[?1016h\x1b[?1004h\x1b[>5u\x1b[>4;2m");
+        runtime.reset_input_modes();
+        assert_eq!(input_modes_of(&runtime), clean);
+        assert!(!runtime.mouse_reporting_enabled());
     }
 
     #[tokio::test]

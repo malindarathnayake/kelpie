@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Reset a pane's input modes when a program leaves mouse tracking, focus reporting or a keyboard protocol on: the `reset_input_modes` key action (unbound by default), `kelpie pane reset-input-modes [PANE_ID]` and the `pane.reset_input_modes` API method. It updates only Kelpie's view of the pane, keeping the screen, bracketed paste and cursor-key mode, and sends nothing to the program.
 - `kelpie status --json` reports `supervisor_v1` under the server capabilities, so an external supervisor can check that the supervisor is on before it writes.
 
 ### Changed

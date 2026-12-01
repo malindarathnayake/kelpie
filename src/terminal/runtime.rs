@@ -278,6 +278,11 @@ impl TerminalRuntime {
         self.0.clear_screen()
     }
 
+    /// See `Pane::reset_input_modes`.
+    pub fn reset_input_modes(&self) {
+        self.0.reset_input_modes();
+    }
+
     pub fn set_scroll_offset_from_bottom(&self, lines: usize) {
         self.0.set_scroll_offset_from_bottom(lines);
     }

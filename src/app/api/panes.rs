@@ -190,6 +190,28 @@ impl App {
         }
     }
 
+    /// Turns off input modes a program left enabled in the pane. Writes nothing
+    /// to the program; the next render picks up the new mouse/keyboard state.
+    pub(super) fn handle_pane_reset_input_modes(
+        &mut self,
+        id: String,
+        target: PaneTarget,
+    ) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&target.pane_id) else {
+            return pane_not_found(id, &target.pane_id);
+        };
+        let Some(runtime) =
+            self.state
+                .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
+        else {
+            return pane_not_found(id, &target.pane_id);
+        };
+        runtime.reset_input_modes();
+        self.render_dirty.request_generic();
+        self.render_notify.notify_one();
+        encode_success(id, ResponseResult::Ok {})
+    }
+
     pub(super) fn handle_pane_scroll(&mut self, id: String, params: PaneScrollParams) -> String {
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
@@ -2679,6 +2701,41 @@ mod tests {
             crate::terminal::TerminalRuntime::test_with_channel_capacity(80, 24, capacity);
         app.state.insert_test_runtime(pane_id, runtime);
         (app, public_pane_id, rx)
+    }
+
+    #[tokio::test]
+    async fn api_pane_reset_input_modes_clears_modes_and_sends_nothing() {
+        let (mut app, pane_id, mut rx) = app_with_send_key_runtime(4);
+        let runtime = app
+            .lookup_runtime_sender(0, app.state.workspaces[0].tabs[0].root_pane)
+            .expect("runtime");
+        runtime.test_process_pty_bytes(b"\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[>31u");
+        assert!(runtime.mouse_reporting_enabled());
+
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "req".into(),
+            method: crate::api::schema::Method::PaneResetInputModes(PaneTarget { pane_id }),
+        });
+
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(success.result, ResponseResult::Ok {});
+        let runtime = app
+            .lookup_runtime_sender(0, app.state.workspaces[0].tabs[0].root_pane)
+            .expect("runtime");
+        assert!(!runtime.mouse_reporting_enabled());
+        assert!(rx.try_recv().is_err(), "nothing is written to the program");
+    }
+
+    #[tokio::test]
+    async fn api_pane_reset_input_modes_reports_a_missing_pane() {
+        let (mut app, _pane_id) = app_with_test_workspace();
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "req".into(),
+            method: crate::api::schema::Method::PaneResetInputModes(PaneTarget {
+                pane_id: "nope".into(),
+            }),
+        });
+        assert!(response.contains("pane_not_found"), "{response}");
     }
 
     fn app_with_scrollback_runtime() -> (App, String, PaneId) {

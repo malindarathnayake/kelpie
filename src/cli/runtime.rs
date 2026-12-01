@@ -118,6 +118,13 @@ pub(super) fn pane_move(params: PaneMoveParams) -> std::io::Result<i32> {
     print_method_response("cli:pane:move", Method::PaneMove(params))
 }
 
+pub(super) fn pane_reset_input_modes(pane_id: String) -> std::io::Result<i32> {
+    print_method_response(
+        "cli:pane:reset-input-modes",
+        Method::PaneResetInputModes(PaneTarget { pane_id }),
+    )
+}
+
 pub(super) fn pane_close(pane_id: String) -> std::io::Result<i32> {
     print_method_response("cli:pane:close", Method::PaneClose(PaneTarget { pane_id }))
 }

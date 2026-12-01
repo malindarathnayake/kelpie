@@ -33,6 +33,7 @@ pub(super) fn run_pane_command(args: &[String]) -> std::io::Result<i32> {
         "swap" => pane_swap(&args[1..]),
         "move" => pane_move(&args[1..]),
         "close" => pane_close(&args[1..]),
+        "reset-input-modes" => pane_reset_input_modes(&args[1..]),
         "send-text" => pane_send_text(&args[1..]),
         "send-keys" => pane_send_keys(&args[1..]),
         "wait-output" => pane_wait_output(&args[1..]),
@@ -1015,6 +1016,59 @@ fn pane_close(args: &[String]) -> std::io::Result<i32> {
     super::runtime::pane_close(super::normalize_pane_id(raw_pane_id))
 }
 
+fn pane_reset_input_modes(args: &[String]) -> std::io::Result<i32> {
+    match parse_pane_reset_input_modes_args(args, super::target::caller_pane_id()) {
+        Ok(pane_id) => super::runtime::pane_reset_input_modes(pane_id),
+        Err(message) => {
+            eprintln!("{message}");
+            eprintln!("usage: kelpie pane reset-input-modes [PANE_ID | --pane <ID> | --current]");
+            Ok(2)
+        }
+    }
+}
+
+/// Pane for `pane reset-input-modes`: a positional id, `--pane <id>`, or
+/// `--current` (the default), which needs `KELPIE_PANE_ID`.
+fn parse_pane_reset_input_modes_args(
+    args: &[String],
+    env_pane_id: Option<String>,
+) -> Result<String, String> {
+    let mut pane_id = None;
+    let mut index = 0;
+    while index < args.len() {
+        let selected = match args[index].as_str() {
+            "--pane" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("missing value for --pane".into());
+                };
+                index += 2;
+                super::normalize_pane_id(value)
+            }
+            "--current" => {
+                index += 1;
+                env_pane_id
+                    .clone()
+                    .map(|id| super::normalize_pane_id(&id))
+                    .ok_or("--current requires KELPIE_PANE_ID")?
+            }
+            other if !other.starts_with("--") => {
+                index += 1;
+                super::normalize_pane_id(other)
+            }
+            other => return Err(format!("unknown option: {other}")),
+        };
+        if pane_id.replace(selected).is_some() {
+            return Err("provide only one pane selector".into());
+        }
+    }
+    match pane_id {
+        Some(pane_id) => Ok(pane_id),
+        None => env_pane_id
+            .map(|id| super::normalize_pane_id(&id))
+            .ok_or_else(|| "no pane given and KELPIE_PANE_ID is not set".into()),
+    }
+}
+
 fn pane_send_text(args: &[String]) -> std::io::Result<i32> {
     if args.len() < 2 {
         eprintln!("usage: kelpie pane send-text <pane_id> <text>");
@@ -1792,6 +1846,60 @@ fn print_pane_help() {
     eprintln!("  kelpie pane release-agent <pane_id> --source ID --agent LABEL [--seq N]");
     eprintln!("  kelpie pane report-metadata <pane_id> --source ID [--agent LABEL] [--applies-to-source ID] [--title TEXT|--clear-title] [--display-agent TEXT|--clear-display-agent] [--state-label STATUS=TEXT] [--clear-state-labels] [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]");
     eprintln!("  kelpie pane run <pane_id> <command>");
+}
+
+#[cfg(test)]
+mod reset_input_modes_args_tests {
+    use super::parse_pane_reset_input_modes_args;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn pane_selectors_resolve_like_other_pane_verbs() {
+        let env = Some("w1:p9".to_string());
+        assert_eq!(
+            parse_pane_reset_input_modes_args(&args(&["w1:p2"]), env.clone()),
+            Ok("w1:p2".into())
+        );
+        assert_eq!(
+            parse_pane_reset_input_modes_args(&args(&["--pane", "w1:p3"]), env.clone()),
+            Ok("w1:p3".into())
+        );
+        assert_eq!(
+            parse_pane_reset_input_modes_args(&args(&["--current"]), env.clone()),
+            Ok("w1:p9".into())
+        );
+        assert_eq!(
+            parse_pane_reset_input_modes_args(&[], env.clone()),
+            Ok("w1:p9".into())
+        );
+        assert!(parse_pane_reset_input_modes_args(&[], None).is_err());
+        assert!(parse_pane_reset_input_modes_args(&args(&["--current"]), None).is_err());
+        assert!(
+            parse_pane_reset_input_modes_args(&args(&["w1:p2", "--current"]), env.clone()).is_err()
+        );
+        assert!(parse_pane_reset_input_modes_args(&args(&["--pane"]), env.clone()).is_err());
+        assert!(parse_pane_reset_input_modes_args(&args(&["--bogus"]), env).is_err());
+    }
+
+    #[test]
+    fn request_round_trips_through_the_api_schema() {
+        let request = crate::api::schema::Request {
+            id: "cli:pane:reset-input-modes".into(),
+            method: crate::api::schema::Method::PaneResetInputModes(
+                crate::api::schema::PaneTarget {
+                    pane_id: "w1:p2".into(),
+                },
+            ),
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["method"], "pane.reset_input_modes");
+        assert_eq!(json["params"]["pane_id"], "w1:p2");
+        let back: crate::api::schema::Request = serde_json::from_value(json).unwrap();
+        assert_eq!(back, request);
+    }
 }
 
 #[cfg(test)]

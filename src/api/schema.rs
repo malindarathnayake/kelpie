@@ -189,6 +189,8 @@ pub enum Method {
     PaneScroll(PaneScrollParams),
     #[serde(rename = "pane.clear")]
     PaneClear(PaneTarget),
+    #[serde(rename = "pane.reset_input_modes")]
+    PaneResetInputModes(PaneTarget),
     #[serde(rename = "pane.edit_scrollback")]
     PaneEditScrollback(PaneTarget),
     #[serde(rename = "pane.selection.read")]

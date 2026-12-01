@@ -29,6 +29,7 @@ const CLIENT_SHELL_METHODS: &[&str] = &[
     "pane.link.activate",
     "pane.link.resolve",
     "pane.rename",
+    "pane.reset_input_modes",
     "pane.resize",
     "pane.scroll",
     "pane.selection.read",
@@ -292,6 +293,10 @@ mod tests {
         assert_eq!(
             actual.remove("pane.clear").as_deref(),
             Some("0301d288ba198ddaa427dd7421c71911cccaf4ea03544531efa8b67ca21b08f6")
+        );
+        assert_eq!(
+            actual.remove("pane.reset_input_modes").as_deref(),
+            Some("8acb5312080d3bc383e0fb6395cc300ec54890dd3ef441915b9c94294053f589")
         );
         assert_eq!(
             actual.remove("pane.link.resolve").as_deref(),
