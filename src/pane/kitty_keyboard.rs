@@ -426,10 +426,16 @@ impl KittyKeyboardTracker {
         }
     }
 
+    /// Mirrors `CSI > Pp ; Pv m` in libghostty's stream.zig and
+    /// stream_terminal.zig: every accepted form (no parameter, or resource 0,
+    /// 1, 2 or 4 with at most one value) turns modifyOtherKeys mode 2 off,
+    /// except `4;2`, which turns it on. Level 1 is kept for the replay only;
+    /// libghostty treats it as off.
     fn observe_modify_other_keys(&mut self, params: &[u16]) {
         match params {
-            [] | [4] => self.modify_other_keys_level = 0,
-            [4, value] => self.modify_other_keys_level = (*value).min(2) as u8,
+            [] | [0..=2] | [0..=2, _] | [4] => self.modify_other_keys_level = 0,
+            [4, value @ (1 | 2)] => self.modify_other_keys_level = *value as u8,
+            [4, _] => self.modify_other_keys_level = 0,
             _ => {}
         }
     }
@@ -498,7 +504,7 @@ mod tests {
         assert_eq!(tracker.flags(), 1);
         assert_eq!(tracker.primary.stack, vec![0]);
         assert_eq!(tracker.modify_other_keys_level(), 1);
-        tracker.observe(b"\x1b[>1m");
+        tracker.observe(b"\x1b[>5m\x1b[>4;1;1m");
         assert_eq!(tracker.modify_other_keys_level(), 1);
         tracker.observe(b"\x1b[>04n");
         assert_eq!(tracker.modify_other_keys_level(), 0);
@@ -601,6 +607,23 @@ mod tests {
         assert_eq!(tracker.modify_other_keys_level(), 2);
         tracker.observe(b"\x1b[>4;0m");
         assert_eq!(tracker.modify_other_keys_level(), 0);
+    }
+
+    #[test]
+    fn every_accepted_modify_key_format_but_4_2_clears_mode_two() {
+        for reset in ["", "0", "1", "2", "4", "0;1", "2;2", "4;0", "4;3"] {
+            let mut tracker = KittyKeyboardTracker::default();
+            tracker.observe(b"\x1b[>4;2m");
+            tracker.observe(format!("\x1b[>{reset}m").as_bytes());
+            assert_eq!(tracker.modify_other_keys_level(), 0, "CSI >{reset}m");
+        }
+        // libghostty ignores these, so mode 2 stays on.
+        for ignored in ["3", "5", "4;2;1"] {
+            let mut tracker = KittyKeyboardTracker::default();
+            tracker.observe(b"\x1b[>4;2m");
+            tracker.observe(format!("\x1b[>{ignored}m").as_bytes());
+            assert_eq!(tracker.modify_other_keys_level(), 2, "CSI >{ignored}m");
+        }
     }
 
     #[test]
