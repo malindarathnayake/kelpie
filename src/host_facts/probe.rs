@@ -77,11 +77,7 @@ impl HostProbes for SystemProbes {
     }
 
     fn file_stamp(&self, path: &Path) -> Option<FileStamp> {
-        // App Execution Alias stubs cannot be opened for metadata through the
-        // link, so fall back to the reparse point itself.
-        let meta = std::fs::metadata(path)
-            .or_else(|_| std::fs::symlink_metadata(path))
-            .ok()?;
+        let meta = candidate_metadata(path)?;
         if meta.is_dir() {
             return None;
         }
@@ -125,6 +121,20 @@ impl HostProbes for SystemProbes {
     fn windows(&self) -> bool {
         cfg!(windows)
     }
+}
+
+/// Metadata of a PATH candidate with one filesystem call when the candidate is
+/// missing or a plain file (most of a PATH sweep). The link itself is read
+/// first; only a symlink is followed, and a symlink whose target cannot be
+/// read (dangling) still counts as present, as before. App Execution Alias
+/// stubs are reparse points that are not symlinks and cannot be opened
+/// through the link, so their own metadata is used.
+fn candidate_metadata(path: &Path) -> Option<std::fs::Metadata> {
+    let link = std::fs::symlink_metadata(path).ok()?;
+    if !link.file_type().is_symlink() {
+        return Some(link);
+    }
+    Some(std::fs::metadata(path).unwrap_or(link))
 }
 
 /// Runs `program args` with a hard timeout. `configure` may only add
@@ -274,6 +284,54 @@ mod tests {
             matches!(run, ProbeRun::Exited { success: true, .. }),
             "{run:?}"
         );
+    }
+
+    fn stamp_test_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("kelpie-host-facts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
+        dir
+    }
+
+    #[test]
+    fn file_stamp_reports_files_and_skips_missing_and_dirs() {
+        let dir = stamp_test_dir("stamp");
+        let file = dir.join("tool.exe");
+        std::fs::write(&file, b"12345").expect("write file");
+        let stamp = SystemProbes.file_stamp(&file).expect("file stamp");
+        assert_eq!(stamp.len, 5);
+        assert_eq!(SystemProbes.file_stamp(&dir.join("missing.exe")), None);
+        assert_eq!(SystemProbes.file_stamp(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_stamp_follows_symlinks_and_keeps_dangling_ones() {
+        let dir = stamp_test_dir("symlink");
+        let target = dir.join("real.exe");
+        std::fs::write(&target, b"1234567").expect("write target");
+        let link = dir.join("link.exe");
+        let dangling = dir.join("dangling.exe");
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target, &link)
+            .and_then(|()| std::os::unix::fs::symlink(dir.join("gone.exe"), &dangling));
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_file(&target, &link)
+            .and_then(|()| std::os::windows::fs::symlink_file(dir.join("gone.exe"), &dangling));
+        if let Err(err) = created {
+            // Windows needs Developer Mode or elevation to create symlinks.
+            eprintln!("skipping: cannot create symlinks here: {err}");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let followed = SystemProbes.file_stamp(&link).expect("link stamp");
+        assert_eq!(followed.len, 7, "a live symlink reports its target");
+        assert!(
+            SystemProbes.file_stamp(&dangling).is_some(),
+            "a dangling symlink still counts as present"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
