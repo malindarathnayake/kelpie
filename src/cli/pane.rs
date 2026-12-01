@@ -1475,10 +1475,38 @@ const MAX_PROMPT_HOOK_INPUT_BYTES: u64 = 1024 * 1024;
 /// command exits 0 silently. Claude waits at most 10 s for the hook.
 const PROMPT_HOOK_REPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Where the Antigravity CLI prompt hook keeps the pane's last reported turn record
+/// (`AgyHookTurn::Prompt`): one small file per server socket and pane under Kelpie's
+/// state directory. It holds only the conversation id and the prompt hash.
+fn agy_turn_path(pane_id: &str) -> std::path::PathBuf {
+    let socket = crate::session::active_api_socket_path();
+    let key =
+        crate::supervisor::submit::text_sha256_16(&format!("{}\u{0}{pane_id}", socket.display()));
+    crate::config::state_dir()
+        .join("agy-prompt-turns")
+        .join(key)
+}
+
+/// Records `record` as the pane's current agy turn. False when it already was, so the
+/// model call is a repeat within a reported turn. A record that cannot be read counts as
+/// new, so a broken state directory degrades to reporting every model call.
+fn record_agy_turn(path: &std::path::Path, record: &str) -> bool {
+    if std::fs::read_to_string(path).is_ok_and(|previous| previous == record) {
+        return false;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, record);
+    true
+}
+
 /// Fork (B1): run by the Claude integration's `UserPromptSubmit` hook with the hook JSON
 /// on stdin. Sends only `prompt_ack_sha256_16` of the prompt, never the text. Prints
 /// nothing on success (Claude adds hook stdout to the prompt context). The server exchange
 /// is bounded by `PROMPT_HOOK_REPORT_TIMEOUT`; a slow or stuck server exits 0 silently.
+/// Antigravity CLI runs it on every `PreInvocation` and on `Stop`; it reports the first
+/// model call of each turn only (`agy_hook_turn`, `record_agy_turn`).
 fn pane_report_prompt_submitted(args: &[String]) -> std::io::Result<i32> {
     use std::io::Read;
 
@@ -1533,11 +1561,30 @@ fn pane_report_prompt_submitted(args: &[String]) -> std::io::Result<i32> {
     if input.len() as u64 > MAX_PROMPT_HOOK_INPUT_BYTES {
         return Ok(0);
     }
-    let Some(prompt_sha256_16) = std::str::from_utf8(&input)
-        .ok()
-        .and_then(|input| crate::supervisor::submit::hook_prompt_sha256_16(input, hook_agent))
-    else {
+    let Ok(text) = std::str::from_utf8(&input) else {
         return Ok(0);
+    };
+    let prompt_sha256_16 = if hook_agent == crate::detect::Agent::Antigravity {
+        use crate::supervisor::submit::{agy_hook_turn, AgyHookTurn};
+        let turn_path = agy_turn_path(&pane_id);
+        match agy_hook_turn(text) {
+            AgyHookTurn::Prompt { record, sha256_16 } => {
+                if !record_agy_turn(&turn_path, &record) {
+                    return Ok(0);
+                }
+                sha256_16
+            }
+            AgyHookTurn::TurnEnded => {
+                let _ = std::fs::remove_file(&turn_path);
+                return Ok(0);
+            }
+            AgyHookTurn::Ignore => return Ok(0),
+        }
+    } else {
+        let Some(hash) = crate::supervisor::submit::hook_prompt_sha256_16(text, hook_agent) else {
+            return Ok(0);
+        };
+        hash
     };
     drop(input);
     super::send_ok_request_bounded(
@@ -1908,6 +1955,28 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn agy_turn_record_reports_each_turn_once() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "kelpie-agy-turn-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let path = dir.join("nested").join("turn");
+        assert!(record_agy_turn(&path, "conv\naaaa"), "first call of a turn");
+        assert!(!record_agy_turn(&path, "conv\naaaa"), "repeat model call");
+        assert!(record_agy_turn(&path, "conv\nbbbb"), "a new prompt");
+        assert!(record_agy_turn(&path, "other\nbbbb"), "a new conversation");
+        // Stop removes the record, so an identical next prompt is reported again.
+        std::fs::remove_file(&path).unwrap();
+        assert!(record_agy_turn(&path, "other\nbbbb"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(agy_turn_path("w1:p1"), agy_turn_path("w1:p2"));
     }
 
     #[test]

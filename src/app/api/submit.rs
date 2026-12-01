@@ -1311,6 +1311,13 @@ mod tests {
             .to_vec()
     }
 
+    /// agy idle prompt box: `>` and its non-faint placeholder between rules, with the
+    /// "? for shortcuts" footer that only an empty box shows.
+    fn agy_screen() -> Vec<u8> {
+        format!("Done.\r\n{RULE}\r\n> Auto mode: edits auto-approved\r\n{RULE}\r\n? for shortcuts")
+            .into_bytes()
+    }
+
     /// Cursor idle composer: a three-row band on its background with `→` and the faint
     /// placeholder on the middle row, then a footer row.
     fn cursor_screen() -> Vec<u8> {
@@ -2012,13 +2019,21 @@ mod tests {
             (Agent::Claude, screen("❯ "), " Claude "),
             (Agent::Codex, codex_screen(), " CODEX "),
             (Agent::Cursor, cursor_screen(), " Cursor-Agent "),
+            (Agent::Antigravity, agy_screen(), " AGY "),
         ] {
             let label = crate::detect::agent_label(agent);
-            let mut ignored: Vec<_> = ["claude", "codex", "cursor", "unknown-agent", "gemini"]
-                .into_iter()
-                .filter(|reported| *reported != label)
-                .map(|reported| (reported, Some(agent)))
-                .collect();
+            let mut ignored: Vec<_> = [
+                "claude",
+                "codex",
+                "cursor",
+                "agy",
+                "unknown-agent",
+                "gemini",
+            ]
+            .into_iter()
+            .filter(|reported| *reported != label)
+            .map(|reported| (reported, Some(agent)))
+            .collect();
             ignored.extend([("gemini", Some(Agent::Gemini)), (label, None)]);
 
             for (reported, effective_agent) in ignored {

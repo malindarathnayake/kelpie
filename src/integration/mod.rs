@@ -271,16 +271,21 @@ const ANTIGRAVITY_CLI_INTEGRATION_VERSION: u32 = 5;
 /// under one Kelpie-owned block that install rewrites and uninstall removes.
 const ANTIGRAVITY_CLI_HOOK_BLOCK_NAME: &str = "kelpie";
 const ANTIGRAVITY_CLI_HOOK_TIMEOUT_SEC: u64 = 10;
-/// `(event, reported action)`. Session-only: `PreInvocation` is the only event
-/// we need because it carries `conversationId`. The others cannot express
-/// lifecycle safely — Antigravity CLI has no blocked event, `PostInvocation` is
-/// skipped on interruption, and `Stop` is end-of-turn rather than process exit.
-/// Screen detection owns agent state instead.
+/// `(event, reported action)`. No lifecycle state: Antigravity CLI has no blocked
+/// event, `PostInvocation` is skipped on interruption, and `Stop` is end-of-turn
+/// rather than process exit, so screen detection owns agent state.
+/// - `PreInvocation` (`invocation`) carries `conversationId` for the session
+///   report and `lastUserInput` for the prompt report. It fires before every
+///   model call of a turn; `kelpie pane report-prompt-submitted` reports only
+///   the first one of each turn.
+/// - `Stop` (`stop`) ends that turn, so an identical next prompt is reported.
 ///
-/// `PreInvocation` takes a flat handler list; only the `PreToolUse`/`PostToolUse`
-/// events accept a `matcher`/`hooks` wrapper, and sending one here would
-/// invalidate the whole file.
-const ANTIGRAVITY_CLI_HOOK_EVENTS: [(&str, &str); 1] = [("PreInvocation", "session")];
+/// Both take a flat handler list; only the `PreToolUse`/`PostToolUse` events
+/// accept a `matcher`/`hooks` wrapper, and sending one here would invalidate
+/// the whole file. One handler per event keeps the per-model-call cost to one
+/// hook process.
+const ANTIGRAVITY_CLI_HOOK_EVENTS: [(&str, &str); 2] =
+    [("PreInvocation", "invocation"), ("Stop", "stop")];
 const INTEGRATION_VERSION_MARKER: &str = "KELPIE_INTEGRATION_VERSION=";
 const MASTRACODE_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
     "kelpie-agent-state.ps1"

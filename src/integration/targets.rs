@@ -1698,7 +1698,13 @@ fn antigravity_cli_hook_block(hook_path: &Path) -> Value {
             "command": antigravity_cli_hook_command(hook_path, action),
             "timeout": ANTIGRAVITY_CLI_HOOK_TIMEOUT_SEC,
         });
-        block.insert(event.to_string(), json!([handler]));
+        if let Some(handlers) = block
+            .entry(event.to_string())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+        {
+            handlers.push(handler);
+        }
     }
     Value::Object(block)
 }

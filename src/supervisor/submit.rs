@@ -120,16 +120,19 @@ pub fn prompt_ack_sha256_16(text: &str) -> String {
 /// Hash the normalized prompt in a supported agent's prompt-submit hook stdin JSON.
 /// Claude and Codex use `UserPromptSubmit`; Cursor uses `beforeSubmitPrompt`. Claude
 /// rejects imported Cursor hooks, and `UserPromptSubmit` rejects subagent reports.
+/// Antigravity CLI has no prompt-submit event: its `PreInvocation` payload (camelCase)
+/// carries the latest user message as `lastUserInput` before every model call, so a
+/// caller must report one hash per turn (`agy_hook_turn`).
 /// Invalid JSON, unsupported agents/events, and empty prompts return None. The parsed
 /// prompt text is dropped here; only its hash leaves this function.
 pub fn hook_prompt_sha256_16(input: &str, agent: Agent) -> Option<String> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let value: serde_json::Value = serde_json::from_str(input).ok()?;
     let object = value.as_object()?;
-    let event = object.get("hook_event_name")?.as_str()?;
-    match agent {
+    let event = |key: &str| object.get(key).and_then(serde_json::Value::as_str);
+    let prompt = match agent {
         Agent::Claude | Agent::Codex => {
-            if event != "UserPromptSubmit"
+            if event("hook_event_name")? != "UserPromptSubmit"
                 || (agent == Agent::Claude && object.contains_key("cursor_version"))
                 || object
                     .get("agent_id")
@@ -138,13 +141,68 @@ pub fn hook_prompt_sha256_16(input: &str, agent: Agent) -> Option<String> {
             {
                 return None;
             }
+            object.get("prompt")?
         }
-        Agent::Cursor if event == "beforeSubmitPrompt" => {}
+        Agent::Cursor if event("hook_event_name") == Some("beforeSubmitPrompt") => {
+            object.get("prompt")?
+        }
+        Agent::Antigravity if event("hookEventName") == Some("PreInvocation") => {
+            object.get("lastUserInput")?
+        }
         _ => return None,
-    }
-    let prompt = object.get("prompt")?.as_str()?;
-    let normalised = prompt_ack_text(prompt);
+    };
+    let normalised = prompt_ack_text(prompt.as_str()?);
     (!normalised.is_empty()).then(|| text_sha256_16(&normalised))
+}
+
+/// What an Antigravity CLI prompt hook payload means for the pane's turn record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgyHookTurn {
+    /// `PreInvocation`: the turn record of this model call, `<conversationId>\n<hash>`.
+    /// Only a record that differs from the pane's last one is reported, so the repeated
+    /// model calls of one turn report the prompt once.
+    Prompt { record: String, sha256_16: String },
+    /// A `Stop` with no background work left: the turn is over, so an identical next
+    /// prompt is a new turn and is reported again.
+    TurnEnded,
+    /// Anything else, including a `Stop` while background tasks still run (the loop may
+    /// resume later with the same `lastUserInput`).
+    Ignore,
+}
+
+/// Classifies an Antigravity CLI hook payload for the prompt report (see `AgyHookTurn`).
+/// Like `hook_prompt_sha256_16`, only the prompt hash leaves this function.
+pub fn agy_hook_turn(input: &str) -> AgyHookTurn {
+    let classify = || -> Option<AgyHookTurn> {
+        let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+        let value: serde_json::Value = serde_json::from_str(input).ok()?;
+        let object = value.as_object()?;
+        match object.get("hookEventName")?.as_str()? {
+            "PreInvocation" => {
+                let sha256_16 = hook_prompt_sha256_16(input, Agent::Antigravity)?;
+                let conversation = object
+                    .get("conversationId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if conversation.contains('\n') {
+                    return None;
+                }
+                Some(AgyHookTurn::Prompt {
+                    record: format!("{conversation}\n{sha256_16}"),
+                    sha256_16,
+                })
+            }
+            "Stop" => Some(
+                if object.get("fullyIdle").and_then(serde_json::Value::as_bool) == Some(false) {
+                    AgyHookTurn::Ignore
+                } else {
+                    AgyHookTurn::TurnEnded
+                },
+            ),
+            _ => None,
+        }
+    };
+    classify().unwrap_or(AgyHookTurn::Ignore)
 }
 
 /// `[0-9a-f]{16}`: the shape of a reported prompt hash.
@@ -1818,6 +1876,129 @@ mod tests {
             hook_prompt_sha256_16(&payload, Agent::Codex),
             Some(prompt_ack_sha256_16("line one\nline two"))
         );
+    }
+
+    /// UNVERIFIED against a live capture: shaped from Antigravity CLI 1.5.20's bundled
+    /// hooks.md (common fields plus the `PreInvocation` arguments).
+    fn agy_payload(event: &str, extra: serde_json::Value) -> String {
+        let mut payload = serde_json::json!({
+            "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+            "workspacePaths": ["/work"],
+            "transcriptPath": "/home/u/.gemini/antigravity-cli/transcript.jsonl",
+            "modelName": "auto",
+            "lastUserInput": "  line one\r\nline two\r\n",
+            "hookEventName": event,
+            "cwd": "/work",
+        });
+        if let (Some(payload), Some(extra)) = (payload.as_object_mut(), extra.as_object()) {
+            payload.extend(extra.clone());
+        }
+        payload.to_string()
+    }
+
+    #[test]
+    fn hook_prompt_agy_docs_shaped_unverified() {
+        let pre = agy_payload(
+            "PreInvocation",
+            serde_json::json!({"invocationNum": 3, "initialNumSteps": 10}),
+        );
+        let hash = prompt_ack_sha256_16("line one\nline two");
+        assert_eq!(
+            hook_prompt_sha256_16(&pre, Agent::Antigravity),
+            Some(hash.clone())
+        );
+        assert_eq!(
+            hook_prompt_sha256_16(&format!("\u{feff}{pre}"), Agent::Antigravity),
+            Some(hash.clone())
+        );
+        // Other events carry lastUserInput too but are not a model call for the turn.
+        for event in ["PostInvocation", "PreToolUse", "SessionStart", "Stop"] {
+            let payload = agy_payload(event, serde_json::json!({}));
+            assert!(hook_prompt_sha256_16(&payload, Agent::Antigravity).is_none());
+        }
+        // Snake-case (Claude/Codex/Cursor) payloads are not agy payloads, and the reverse.
+        for (event, prompt) in [("UserPromptSubmit", "x"), ("beforeSubmitPrompt", "x")] {
+            let payload = serde_json::json!({"hook_event_name": event, "prompt": prompt});
+            assert!(hook_prompt_sha256_16(&payload.to_string(), Agent::Antigravity).is_none());
+        }
+        for agent in [Agent::Claude, Agent::Codex, Agent::Cursor] {
+            assert!(hook_prompt_sha256_16(&pre, agent).is_none(), "{agent:?}");
+        }
+        for payload in [
+            serde_json::json!({"hookEventName": "PreInvocation"}),
+            serde_json::json!({"hookEventName": "PreInvocation", "lastUserInput": ""}),
+            serde_json::json!({"hookEventName": "PreInvocation", "lastUserInput": " \r\n"}),
+            serde_json::json!({"hookEventName": "PreInvocation", "lastUserInput": 1}),
+            serde_json::json!({"hookEventName": "PreInvocation", "prompt": "x"}),
+            serde_json::json!({"hook_event_name": "PreInvocation", "lastUserInput": "x"}),
+        ] {
+            assert!(
+                hook_prompt_sha256_16(&payload.to_string(), Agent::Antigravity).is_none(),
+                "{payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn agy_hook_turn_records_one_prompt_per_turn() {
+        let hash = prompt_ack_sha256_16("line one\nline two");
+        let first = agy_hook_turn(&agy_payload(
+            "PreInvocation",
+            serde_json::json!({"invocationNum": 0, "initialNumSteps": 4}),
+        ));
+        let expected = AgyHookTurn::Prompt {
+            record: format!("ec33ebf9-0cba-4100-8142-c61503f6c587\n{hash}"),
+            sha256_16: hash.clone(),
+        };
+        assert_eq!(first, expected);
+        // A later model call of the same turn yields the same record: deduplicated.
+        let later = agy_hook_turn(&format!(
+            "\u{feff}{}",
+            agy_payload(
+                "PreInvocation",
+                serde_json::json!({"invocationNum": 5, "initialNumSteps": 9}),
+            )
+        ));
+        assert_eq!(later, expected);
+        // A new conversation (after /clear) is a new record even for the same text.
+        let mut other: serde_json::Value =
+            serde_json::from_str(&agy_payload("PreInvocation", serde_json::json!({}))).unwrap();
+        other["conversationId"] = "other".into();
+        assert_eq!(
+            agy_hook_turn(&other.to_string()),
+            AgyHookTurn::Prompt {
+                record: format!("other\n{hash}"),
+                sha256_16: hash,
+            }
+        );
+
+        assert_eq!(
+            agy_hook_turn(&agy_payload("Stop", serde_json::json!({"fullyIdle": true}))),
+            AgyHookTurn::TurnEnded
+        );
+        assert_eq!(
+            agy_hook_turn(&agy_payload("Stop", serde_json::json!({}))),
+            AgyHookTurn::TurnEnded
+        );
+        assert_eq!(
+            agy_hook_turn(&agy_payload(
+                "Stop",
+                serde_json::json!({"fullyIdle": false})
+            )),
+            AgyHookTurn::Ignore
+        );
+        for input in [
+            agy_payload("PostInvocation", serde_json::json!({})),
+            agy_payload("SessionStart", serde_json::json!({})),
+            serde_json::json!({"hookEventName": "PreInvocation", "lastUserInput": ""}).to_string(),
+            serde_json::json!({"hookEventName": "PreInvocation", "lastUserInput": "x",
+                "conversationId": "a\nb"})
+            .to_string(),
+            "not json".to_string(),
+            "{}".to_string(),
+        ] {
+            assert_eq!(agy_hook_turn(&input), AgyHookTurn::Ignore, "{input}");
+        }
     }
 
     #[test]

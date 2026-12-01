@@ -44,8 +44,8 @@ fn windows_powershell_encoded_hook_command_preserves_script_invocation() {
 fn windows_antigravity_cli_hook_command_uses_encoded_powershell() {
     let hook_path = Path::new(r"C:\Users\reporter\.gemini\config\hooks\kelpie-agent-state.ps1");
     assert_eq!(
-        antigravity_cli_hook_command(hook_path, "session"),
-        powershell_encoded_hook_command(hook_path, "session")
+        antigravity_cli_hook_command(hook_path, "invocation"),
+        powershell_encoded_hook_command(hook_path, "invocation")
     );
 }
 
@@ -5299,11 +5299,20 @@ fn install_antigravity_cli_writes_hook_and_updates_hooks_json() {
         );
     }
 
-    // The integration is session-only. Antigravity CLI cannot express blocked
+    // Exactly the session/prompt events. Antigravity CLI cannot express blocked
     // state, skips PostInvocation on interruption, and fires Stop at end of
     // turn rather than process exit, so Kelpie never claims lifecycle authority
-    // here and screen detection owns agent state.
-    for event in ["PreToolUse", "PostToolUse", "PostInvocation", "Stop"] {
+    // here and screen detection owns agent state. Stop only ends a prompt turn.
+    assert_eq!(
+        block.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["PreInvocation", "Stop"]
+    );
+    for event in [
+        "PreToolUse",
+        "PostToolUse",
+        "PostInvocation",
+        "SessionStart",
+    ] {
         assert!(
             block.get(event).is_none(),
             "{event} must not be registered; lifecycle stays with screen detection"
@@ -5327,7 +5336,7 @@ fn install_antigravity_cli_writes_hook_and_updates_hooks_json() {
 }
 
 #[test]
-fn antigravity_cli_v2_install_is_outdated_until_reinstalled() {
+fn antigravity_cli_v4_install_is_outdated_until_reinstalled() {
     let _lock = integration_env_lock();
     let base = unique_base();
     let agy_dir = base.join(".gemini").join("config");
@@ -5337,7 +5346,7 @@ fn antigravity_cli_v2_install_is_outdated_until_reinstalled() {
         hook_dir.join(ANTIGRAVITY_CLI_HOOK_INSTALL_NAME),
         ANTIGRAVITY_CLI_HOOK_ASSET.replace(
             "KELPIE_INTEGRATION_VERSION=5",
-            "KELPIE_INTEGRATION_VERSION=2",
+            "KELPIE_INTEGRATION_VERSION=4",
         ),
     )
     .unwrap();
@@ -5351,7 +5360,7 @@ fn antigravity_cli_v2_install_is_outdated_until_reinstalled() {
     };
     let outdated = status();
     assert_eq!(outdated.state, IntegrationStatusKind::Outdated);
-    assert_eq!(outdated.installed_version, Some(2));
+    assert_eq!(outdated.installed_version, Some(4));
     assert_eq!(outdated.expected_version, 5);
 
     install_antigravity_cli().unwrap();
@@ -5386,12 +5395,15 @@ fn install_antigravity_cli_rewrites_stale_kelpie_block() {
         .unwrap();
 
     // The block is Kelpie-owned and rewritten wholesale, so a stale lifecycle
-    // install is migrated to session-only rather than merged with.
+    // install is migrated rather than merged with.
     assert_eq!(
         block.keys().map(String::as_str).collect::<Vec<_>>(),
-        vec!["PreInvocation"],
+        vec!["PreInvocation", "Stop"],
         "stale lifecycle events should be gone"
     );
+    let stop = block.get("Stop").and_then(Value::as_array).unwrap();
+    assert_eq!(stop.len(), 1);
+    assert!(stop[0].get("matcher").is_none() && stop[0].get("hooks").is_none());
     let entries = block
         .get("PreInvocation")
         .and_then(Value::as_array)
@@ -5405,6 +5417,41 @@ fn install_antigravity_cli_rewrites_stale_kelpie_block() {
 
     std::env::remove_var(ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR);
     let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn antigravity_cli_assets_report_prompts_and_always_answer_json() {
+    for (name, asset) in [
+        (
+            "shell",
+            include_str!("assets/antigravity_cli/kelpie-agent-state.sh"),
+        ),
+        (
+            "powershell",
+            include_str!("assets/antigravity_cli/kelpie-agent-state.ps1"),
+        ),
+    ] {
+        // Every registered action is handled, and the prompt report goes through
+        // kelpie, which hashes the prompt and reports each turn once.
+        for (_, action) in ANTIGRAVITY_CLI_HOOK_EVENTS {
+            assert!(asset.contains(action), "{name} must handle {action}");
+        }
+        assert!(
+            asset.contains("pane report-prompt-submitted")
+                && asset.contains("--source kelpie:antigravity_cli --agent agy"),
+            "{name} must report prompts as agy"
+        );
+        // Antigravity CLI requires a JSON object on stdout for every hook.
+        assert!(
+            asset.contains("printf '{}\\n'") || asset.contains("Write-Output \"{}\""),
+            "{name} must answer {{}}"
+        );
+        // The prompt report is bounded well inside the hook timeout.
+        assert!(
+            asset.contains("sleep 5; kill -KILL") || asset.contains("5000 - [int]$deadline"),
+            "{name} must bound the prompt report"
+        );
+    }
 }
 
 #[test]

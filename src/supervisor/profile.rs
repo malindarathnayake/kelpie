@@ -113,7 +113,7 @@ static AGY: AgentProfile = AgentProfile {
     reset_text: Some("/clear"),
     reset_evidence: ResetEvidenceMode::OnNextPrompt,
     restores_on_interrupt: false,
-    prompt_ack: false,
+    prompt_ack: true,
     supports_answer: false,
 };
 
@@ -220,7 +220,7 @@ mod tests {
             reset_text: Some("/clear"),
             reset_evidence: ResetEvidenceMode::OnNextPrompt,
             restores_on_interrupt: false,
-            prompt_ack: false,
+            prompt_ack: true,
             supports_answer: false,
         };
         assert_eq!(profile_for(Agent::Antigravity), Some(&expected));
