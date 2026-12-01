@@ -540,6 +540,7 @@ enum SubmissionPhase {
 }
 
 impl PtyIoActorRunner {
+    #[cfg(test)]
     fn enqueue_write(&mut self, bytes: Bytes) {
         self.enqueue_reserved_write(bytes, None);
     }
@@ -1331,9 +1332,10 @@ mod tests {
             "input does not block replies"
         );
 
+        // Fill the rest of the reply budget; the first reply still holds its bytes.
         let held = runner
             .response_budget
-            .try_reserve(MAX_PENDING_RESPONSE_BYTES)
+            .try_reserve(MAX_PENDING_RESPONSE_BYTES - runner.response_budget.used())
             .unwrap();
         runner.enqueue_terminal_responses(vec![Bytes::from_static(b"\x1b[1;1R")]);
         assert_eq!(
