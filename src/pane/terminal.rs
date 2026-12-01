@@ -1681,6 +1681,9 @@ impl GhosttyPaneTerminal {
         };
 
         if input_state.alternate_screen {
+            // The tracker keeps per-screen kitty flags, so it must know the
+            // replayed keyboard state below lands on the alternate screen.
+            core.kitty_keyboard.observe(b"\x1b[?1049h");
             core.terminal.write(b"\x1b[?1049h");
         }
         let _ = core.terminal.mode_set(
@@ -5651,6 +5654,93 @@ mod tests {
             .map(|flags| format!("\x1b[>{}u", (flags - 1) % 31 + 1))
             .collect();
         pane.seed_history_ansi(&pushes);
+    }
+
+    fn assert_kitty_tracker_matches_libghostty(pane: &GhosttyPaneTerminal, context: &str) {
+        let core = pane.core.lock().unwrap();
+        assert_eq!(
+            core.kitty_keyboard.flags(),
+            u16::from(core.terminal.kitty_keyboard_flags().unwrap()),
+            "flags after {context:?}"
+        );
+        assert_eq!(
+            core.kitty_keyboard.alternate_screen_active(),
+            core.terminal.active_screen().unwrap() == crate::ghostty::ActiveScreen::Alternate,
+            "screen after {context:?}"
+        );
+    }
+
+    /// Pops each screen's stack one entry at a time, comparing every level.
+    fn assert_kitty_stacks_match_libghostty(pane: &GhosttyPaneTerminal) {
+        for screen in ["\x1b[?47h", "\x1b[?47l"] {
+            pane.seed_history_ansi(screen);
+            for pop in 0..9 {
+                assert_kitty_tracker_matches_libghostty(pane, &format!("{screen} pop {pop}"));
+                pane.seed_history_ansi("\x1b[<u");
+            }
+        }
+    }
+
+    #[test]
+    fn kitty_tracker_matches_libghostty_on_both_screens() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let screen_modes = [47, 1047, 1049];
+        for _ in 0..40 {
+            let pane = input_mode_test_pane();
+            for _ in 0..30 {
+                let mut chunk = String::new();
+                for _ in 0..1 + next(4) {
+                    let mode = screen_modes[next(3) as usize];
+                    let op = match next(13) {
+                        0 | 1 => format!("\x1b[>{}u", next(34)),
+                        2 => "\x1b[>u".to_string(),
+                        3 => format!("\x1b[<{}u", next(10)),
+                        4 => "\x1b[<u".to_string(),
+                        5 | 6 => format!("\x1b[={};{}u", next(34), next(5)),
+                        7 => format!("\x1b[={}u", next(34)),
+                        8 => format!("\x1b[?1004;{mode}h"),
+                        9 => format!("\x1b[?{mode}l"),
+                        10 => format!("\x1b[?{mode}s"),
+                        11 => format!("\x1b[?{mode}r"),
+                        _ if next(8) == 0 => "\x1bc".to_string(),
+                        _ => "text\r\n".to_string(),
+                    };
+                    chunk.push_str(&op);
+                }
+                // Feed the chunk in two reads split anywhere.
+                let split = next(chunk.len() as u64 + 1) as usize;
+                pane.seed_history_ansi(&chunk[..split]);
+                pane.seed_history_ansi(&chunk[split..]);
+                assert_kitty_tracker_matches_libghostty(&pane, &chunk);
+            }
+            assert_kitty_stacks_match_libghostty(&pane);
+        }
+    }
+
+    #[test]
+    fn input_mode_snapshot_and_restore_use_the_shells_kitty_flags() {
+        let pane = input_mode_test_pane();
+        pane.seed_history_ansi("\x1b[=1u\x1b[=2;2u");
+        let shell = pane.input_mode_snapshot().unwrap();
+        assert_eq!(kitty_flags(&pane), 3);
+
+        // The agent pushes flags on the alternate screen and leaves it
+        // without popping them.
+        pane.seed_history_ansi("\x1b[?1049h\x1b[>31u\x1b[?1049l\x1b[>4;2m");
+        let after_agent = pane.input_mode_snapshot().unwrap().keyboard;
+        // Only the global modifyOtherKeys level changed.
+        assert_eq!(after_agent.restore_ansi(), "\x1b[=3u\x1b[>4;2m");
+        pane.restore_input_modes(Some(&shell));
+
+        assert_eq!(pane.input_mode_snapshot().unwrap(), shell);
+        assert_eq!(kitty_flags(&pane), 3);
+        assert_kitty_stacks_match_libghostty(&pane);
     }
 
     #[test]

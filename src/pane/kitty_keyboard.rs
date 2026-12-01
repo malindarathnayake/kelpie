@@ -1,95 +1,311 @@
-/// Handoff-only record of the keyboard modes a pane's app requested, so an
-/// update handoff can replay the full Kitty keyboard stack into the new server.
-/// It is never consulted for live input: libghostty owns keyboard state and
-/// encoding. Remove once handoff restores panes from libghostty snapshots.
+/// Record of the keyboard modes a pane's app requested, kept so an agent's
+/// exit can restore the shell's keyboard state and an update handoff can
+/// replay the Kitty keyboard stack into the new server. It is never consulted
+/// for live input: libghostty owns keyboard state and encoding.
+///
+/// It mirrors libghostty: each screen (primary and alternate) has its own flag
+/// stack (`Screen.kitty_keyboard` in vendor/libghostty-vt/src/terminal/
+/// Screen.zig), modes 47, 1047 and 1049 switch screens (also through XTRESTORE
+/// of a saved mode), RIS returns to an empty primary screen, and the escape and
+/// CSI parse follows libghostty's Parser.zig and parse_table.zig. libghostty's
+/// allocation-failure fallbacks that replace or drop the alternate screen are
+/// not mirrored.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct KittyKeyboardTracker {
+    parser: SequenceParser,
+    primary: FlagStack,
+    alternate: FlagStack,
+    alternate_active: bool,
+    screen_modes: ScreenModes,
+    modify_other_keys_level: u8,
+}
+
 /// libghostty keeps a fixed ring of 8 kitty flag entries, the current flags
 /// included, and a push past that evicts the oldest (`FlagStack.len` in
 /// vendor/libghostty-vt/src/terminal/kitty/key.zig). The tracker mirrors it:
 /// at most 7 earlier entries, oldest dropped first.
 const MAX_PUSHED_FLAGS: usize = 7;
+/// A pop of the ring's length or more resets the whole ring.
+const FLAG_RING_LEN: u16 = 8;
+/// Kitty flags are 5 bits; libghostty ignores a push or set of a larger value.
+const MAX_KITTY_FLAGS: u16 = 31;
+/// libghostty's `Parser.MAX_PARAMS` and `Parser.MAX_INTERMEDIATE`.
+const MAX_CSI_PARAMS: usize = 24;
+const MAX_CSI_INTERMEDIATES: usize = 4;
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct KittyKeyboardTracker {
-    pending: Vec<u8>,
+/// One screen's kitty flags: the current entry and the entries pushed below it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FlagStack {
     stack: Vec<u16>,
     flags: u16,
-    modify_other_keys_level: u8,
+}
+
+impl FlagStack {
+    fn push(&mut self, flags: u16) {
+        if self.stack.len() >= MAX_PUSHED_FLAGS {
+            self.stack.remove(0);
+        }
+        self.stack.push(self.flags);
+        self.flags = flags;
+    }
+
+    /// libghostty clears each popped ring entry, so popping past the bottom
+    /// finds no flags.
+    fn pop(&mut self, count: u16) {
+        if count >= FLAG_RING_LEN {
+            *self = Self::default();
+            return;
+        }
+        for _ in 0..count {
+            self.flags = self.stack.pop().unwrap_or(0);
+        }
+    }
+}
+
+/// Values and XTSAVE copies of the screen-switching DEC modes 47, 1047, 1049.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScreenModes {
+    values: [bool; 3],
+    saved: [bool; 3],
+}
+
+fn screen_mode_index(mode: u16) -> Option<usize> {
+    match mode {
+        47 => Some(0),
+        1047 => Some(1),
+        1049 => Some(2),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ParseState {
+    #[default]
+    Ground,
+    Escape,
+    EscapeIntermediate,
+    CsiEntry,
+    CsiParam,
+    CsiIntermediate,
+    CsiIgnore,
+}
+
+/// The part of libghostty's VT parser the tracker needs: escape and CSI
+/// sequences, with C0 controls executed inside them and CAN, SUB and ESC
+/// ending them. OSC, DCS and other strings also end on ESC, CAN or SUB and
+/// never dispatch a CSI, so treating them as ground gives the same result.
+#[derive(Debug, Clone, Default)]
+struct SequenceParser {
+    state: ParseState,
+    intermediates: Vec<u8>,
+    params: Vec<u16>,
+    param: u16,
+    param_has_digits: bool,
+    colon_separated: bool,
+}
+
+/// One dispatched CSI sequence.
+struct Csi<'a> {
+    intermediates: &'a [u8],
+    params: &'a [u16],
+    final_byte: u8,
+}
+
+/// What one byte did to the parser.
+enum ParseEvent {
+    None,
+    FullReset,
+    Csi(u8),
+}
+
+impl SequenceParser {
+    fn clear(&mut self) {
+        self.intermediates.clear();
+        self.params.clear();
+        self.param = 0;
+        self.param_has_digits = false;
+        self.colon_separated = false;
+    }
+
+    fn collect(&mut self, byte: u8) {
+        if self.intermediates.len() < MAX_CSI_INTERMEDIATES {
+            self.intermediates.push(byte);
+        }
+    }
+
+    fn param(&mut self, byte: u8) {
+        if self.params.len() >= MAX_CSI_PARAMS {
+            return;
+        }
+        if byte == b';' || byte == b':' {
+            self.params.push(self.param);
+            self.colon_separated |= byte == b':';
+            self.param = 0;
+            self.param_has_digits = false;
+        } else {
+            self.param = self
+                .param
+                .saturating_mul(10)
+                .saturating_add(u16::from(byte - b'0'));
+            self.param_has_digits = true;
+        }
+    }
+
+    /// Finishes the CSI like libghostty's `csi_dispatch` action; `None` when
+    /// libghostty drops it.
+    fn dispatch(&mut self, final_byte: u8) -> Option<Csi<'_>> {
+        if self.params.len() >= MAX_CSI_PARAMS {
+            return None;
+        }
+        if self.param_has_digits {
+            self.params.push(self.param);
+        }
+        if final_byte != b'm' && self.colon_separated {
+            return None;
+        }
+        Some(Csi {
+            intermediates: &self.intermediates,
+            params: &self.params,
+            final_byte,
+        })
+    }
+
+    fn advance(&mut self, byte: u8) -> ParseEvent {
+        use ParseState::*;
+        // libghostty's "anywhere" transitions. In ground, bytes go through
+        // UTF-8 decoding instead, so 8-bit C1 controls do nothing there.
+        match byte {
+            0x1b => {
+                self.state = Escape;
+                self.clear();
+                return ParseEvent::None;
+            }
+            0x18 | 0x1a => {
+                self.state = Ground;
+                return ParseEvent::None;
+            }
+            0x80..=0x9f if self.state != Ground => {
+                self.clear();
+                self.state = if byte == 0x9b { CsiEntry } else { Ground };
+                return ParseEvent::None;
+            }
+            _ => {}
+        }
+        // Other C0 controls execute without leaving an escape or CSI; DEL and
+        // the rest of the high half are ignored there.
+        if !(0x20..0x7f).contains(&byte) {
+            return ParseEvent::None;
+        }
+        match self.state {
+            Ground => {}
+            Escape => match byte {
+                b'[' => {
+                    self.clear();
+                    self.state = CsiEntry;
+                }
+                0x20..=0x2f => self.state = EscapeIntermediate,
+                b'c' => {
+                    self.state = Ground;
+                    return ParseEvent::FullReset;
+                }
+                _ => self.state = Ground,
+            },
+            EscapeIntermediate => {
+                if byte >= 0x30 {
+                    self.state = Ground;
+                }
+            }
+            CsiEntry => match byte {
+                b'0'..=b'9' | b';' => {
+                    self.param(byte);
+                    self.state = CsiParam;
+                }
+                b':' => self.state = CsiIgnore,
+                b'<'..=b'?' => {
+                    self.collect(byte);
+                    self.state = CsiParam;
+                }
+                0x20..=0x2f => {
+                    self.collect(byte);
+                    self.state = CsiIntermediate;
+                }
+                _ => {
+                    self.state = Ground;
+                    return ParseEvent::Csi(byte);
+                }
+            },
+            CsiParam => match byte {
+                b'0'..=b';' => self.param(byte),
+                b'<'..=b'?' => self.state = CsiIgnore,
+                0x20..=0x2f => {
+                    self.collect(byte);
+                    self.state = CsiIntermediate;
+                }
+                _ => {
+                    self.state = Ground;
+                    return ParseEvent::Csi(byte);
+                }
+            },
+            CsiIntermediate => match byte {
+                0x20..=0x2f => self.collect(byte),
+                0x30..=0x3f => self.state = CsiIgnore,
+                _ => {
+                    self.state = Ground;
+                    return ParseEvent::Csi(byte);
+                }
+            },
+            CsiIgnore => {
+                if byte >= 0x40 {
+                    self.state = Ground;
+                }
+            }
+        }
+        ParseEvent::None
+    }
 }
 
 impl KittyKeyboardTracker {
     pub(crate) fn observe(&mut self, bytes: &[u8]) {
-        let combined;
-        let bytes = if self.pending.is_empty() {
-            bytes
-        } else {
-            combined = self
-                .pending
-                .iter()
-                .copied()
-                .chain(bytes.iter().copied())
-                .collect::<Vec<_>>();
-            self.pending.clear();
-            &combined
-        };
-        let mut index = 0;
-        while index < bytes.len() {
-            if bytes[index] != 0x1b {
-                index += 1;
-                continue;
-            }
-            if index + 1 >= bytes.len() {
-                self.store_pending(&bytes[index..]);
-                break;
-            }
-            if bytes[index + 1] == b'c' {
-                self.stack.clear();
-                self.flags = 0;
-                self.modify_other_keys_level = 0;
-            }
-            if bytes[index + 1] != b'[' {
-                index += 1;
-                continue;
-            }
-
-            let mut end = index + 2;
-            while end < bytes.len() && !(0x40..=0x7e).contains(&bytes[end]) {
-                end += 1;
-            }
-            if end >= bytes.len() {
-                self.store_pending(&bytes[index..]);
-                break;
-            }
-
-            match bytes[end] {
-                b'u' => self.observe_csi_u(&bytes[index + 2..end]),
-                b'm' => self.observe_modify_other_keys(&bytes[index + 2..end]),
-                b'n' if bytes[index + 2..end]
-                    .strip_prefix(b">")
-                    .is_some_and(|params| {
-                        !params.contains(&b';') && parse_kitty_keyboard_flags(params) == 4
-                    }) =>
-                {
-                    self.modify_other_keys_level = 0;
+        for &byte in bytes {
+            match self.parser.advance(byte) {
+                ParseEvent::None => {}
+                ParseEvent::FullReset => self.full_reset(),
+                ParseEvent::Csi(final_byte) => {
+                    let mut parser = std::mem::take(&mut self.parser);
+                    if let Some(csi) = parser.dispatch(final_byte) {
+                        self.apply_csi(&csi);
+                    }
+                    self.parser = parser;
                 }
-                _ => {}
             }
-            index = end + 1;
         }
     }
 
-    /// Sets the tracker to `snapshot`, or to no flags, an empty stack and
-    /// modifyOtherKeys off when it is `None`. Setting the state directly
-    /// instead of replaying sequences means no stack depth survives a reset.
+    /// Sets the active screen's flags and modifyOtherKeys to `snapshot`, or
+    /// to no flags, an empty stack and modifyOtherKeys off when it is `None`.
+    /// That is the screen libghostty applies the restore sequence to. Setting
+    /// the state directly instead of replaying sequences means no stack depth
+    /// survives a reset. The restore sequence also ends any sequence a PTY
+    /// read left unfinished, so the partial parse is dropped too.
     pub(crate) fn restore(&mut self, snapshot: Option<&KittyKeyboardSnapshot>) {
         let snapshot = snapshot.cloned().unwrap_or_default();
-        self.stack = snapshot.stack;
-        self.flags = snapshot.flags;
+        *self.active_mut() = FlagStack {
+            stack: snapshot.stack,
+            flags: snapshot.flags,
+        };
         self.modify_other_keys_level = snapshot.modify_other_keys_level;
+        self.parser = SequenceParser::default();
+    }
+
+    /// The active screen's current flags, the value libghostty reports.
+    #[cfg(test)]
+    pub(crate) fn flags(&self) -> u16 {
+        self.active().flags
     }
 
     #[cfg(test)]
-    pub(crate) fn flags(&self) -> u16 {
-        self.flags
+    pub(crate) fn alternate_screen_active(&self) -> bool {
+        self.alternate_active
     }
 
     #[cfg(test)]
@@ -97,88 +313,138 @@ impl KittyKeyboardTracker {
         self.modify_other_keys_level
     }
 
-    /// The keyboard state a program has set up so far, for a later restore.
+    /// The primary (shell) screen's keyboard state, for a later restore.
     pub(crate) fn snapshot(&self) -> KittyKeyboardSnapshot {
         KittyKeyboardSnapshot {
-            stack: self.stack.clone(),
-            flags: self.flags,
+            stack: self.primary.stack.clone(),
+            flags: self.primary.flags,
             modify_other_keys_level: self.modify_other_keys_level,
         }
     }
 
-    fn observe_modify_other_keys(&mut self, params: &[u8]) {
-        let Some(params) = params.strip_prefix(b">") else {
-            return;
-        };
-        if params.is_empty() {
-            self.modify_other_keys_level = 0;
-            return;
-        }
-
-        let mut parts = params.split(|byte| *byte == b';');
-        let resource = parts.next().unwrap_or_default();
-        let value = parts.next();
-        if parts.next().is_some() {
-            return;
-        }
-        if parse_kitty_keyboard_flags(resource) == 4 {
-            self.modify_other_keys_level =
-                value.map(parse_kitty_keyboard_flags).unwrap_or(0).min(2) as u8;
+    #[cfg(any(test, unix))]
+    fn active(&self) -> &FlagStack {
+        if self.alternate_active {
+            &self.alternate
+        } else {
+            &self.primary
         }
     }
 
-    fn store_pending(&mut self, bytes: &[u8]) {
-        self.pending.clear();
-        if bytes.len() <= 64 {
-            self.pending.extend_from_slice(bytes);
+    fn active_mut(&mut self) -> &mut FlagStack {
+        if self.alternate_active {
+            &mut self.alternate
+        } else {
+            &mut self.primary
         }
     }
 
-    fn observe_csi_u(&mut self, params: &[u8]) {
-        let Some((&kind, rest)) = params.split_first() else {
+    /// RIS: libghostty drops the alternate screen and resets the primary one
+    /// and every mode, saved modes included.
+    fn full_reset(&mut self) {
+        let parser = std::mem::take(&mut self.parser);
+        *self = Self {
+            parser,
+            ..Self::default()
+        };
+    }
+
+    fn apply_csi(&mut self, csi: &Csi<'_>) {
+        let [marker] = csi.intermediates else {
             return;
         };
-        match kind {
-            b'>' => {
-                let flags = parse_kitty_keyboard_flags(rest);
-                if self.stack.len() >= MAX_PUSHED_FLAGS {
-                    self.stack.remove(0);
+        match (csi.final_byte, *marker) {
+            (b'u', marker) => self.apply_kitty_keyboard(marker, csi.params),
+            (b'h' | b'l', b'?') => {
+                for &mode in csi.params {
+                    self.set_screen_mode(mode, csi.final_byte == b'h');
                 }
-                self.stack.push(self.flags);
-                self.flags = flags;
             }
-            b'=' => {
-                self.flags = parse_kitty_keyboard_flags(rest);
+            (b's', b'?') => {
+                for &mode in csi.params {
+                    if let Some(index) = screen_mode_index(mode) {
+                        self.screen_modes.saved[index] = self.screen_modes.values[index];
+                    }
+                }
+            }
+            (b'r', b'?') => {
+                for &mode in csi.params {
+                    if let Some(index) = screen_mode_index(mode) {
+                        let saved = self.screen_modes.saved[index];
+                        self.set_screen_mode(mode, saved);
+                    }
+                }
+            }
+            (b'm', b'>') => self.observe_modify_other_keys(csi.params),
+            (b'n', b'>') if csi.params == [4] => self.modify_other_keys_level = 0,
+            _ => {}
+        }
+    }
+
+    /// Mirrors libghostty's `switchScreenMode`: setting any of the three modes
+    /// shows the alternate screen and resetting one shows the primary.
+    fn set_screen_mode(&mut self, mode: u16, enabled: bool) {
+        if let Some(index) = screen_mode_index(mode) {
+            self.screen_modes.values[index] = enabled;
+            self.alternate_active = enabled;
+        }
+    }
+
+    /// Mirrors the kitty keyboard CSI handling in libghostty's stream.zig:
+    /// `CSI = flags ; mode u` sets (1), adds (2) or removes (3) flags.
+    fn apply_kitty_keyboard(&mut self, marker: u8, params: &[u16]) {
+        match marker {
+            b'>' => {
+                let flags = match params {
+                    [flags] if *flags > MAX_KITTY_FLAGS => return,
+                    [flags] => *flags,
+                    _ => 0,
+                };
+                self.active_mut().push(flags);
             }
             b'<' => {
-                let count = parse_kitty_keyboard_flags(rest).max(1);
-                for _ in 0..count {
-                    self.flags = self.stack.pop().unwrap_or(0);
+                let count = match params {
+                    [count] => *count,
+                    _ => 1,
+                };
+                self.active_mut().pop(count);
+            }
+            b'=' => {
+                let flags = params.first().copied().unwrap_or(0);
+                if flags > MAX_KITTY_FLAGS {
+                    return;
+                }
+                let current = &mut self.active_mut().flags;
+                match params.get(1).copied().unwrap_or(1) {
+                    1 => *current = flags,
+                    2 => *current |= flags,
+                    3 => *current &= !flags,
+                    _ => {}
                 }
             }
             _ => {}
         }
     }
 
+    fn observe_modify_other_keys(&mut self, params: &[u16]) {
+        match params {
+            [] | [4] => self.modify_other_keys_level = 0,
+            [4, value] => self.modify_other_keys_level = (*value).min(2) as u8,
+            _ => {}
+        }
+    }
+
+    /// ANSI that rebuilds the active screen's keyboard state on a new
+    /// terminal showing the same screen.
     #[cfg(unix)]
     pub(crate) fn replay_ansi(&self) -> Option<String> {
-        let mut ansi = String::new();
-        if self.stack.is_empty() {
-            if self.flags != 0 {
-                ansi.push_str(&format!("\x1b[={}u", self.flags));
-            }
-        } else {
-            let baseline = self.stack[0];
-            if baseline != 0 {
-                ansi.push_str(&format!("\x1b[={baseline}u"));
-            }
-            for flags in self.stack.iter().skip(1).copied().chain([self.flags]) {
-                ansi.push_str(&format!("\x1b[>{flags}u"));
-            }
+        let active = self.active();
+        let ansi = KittyKeyboardSnapshot {
+            stack: active.stack.clone(),
+            flags: active.flags,
+            modify_other_keys_level: self.modify_other_keys_level,
         }
-        if self.modify_other_keys_level > 0 {
-            ansi.push_str(&format!("\x1b[>4;{}m", self.modify_other_keys_level));
-        }
+        .restore_ansi();
         (!ansi.is_empty()).then_some(ansi)
     }
 }
@@ -217,14 +483,6 @@ impl KittyKeyboardSnapshot {
     }
 }
 
-fn parse_kitty_keyboard_flags(bytes: &[u8]) -> u16 {
-    let first_param = bytes.split(|byte| *byte == b';').next().unwrap_or_default();
-    std::str::from_utf8(first_param)
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,8 +495,8 @@ mod tests {
         tracker.observe(b"01m\x1b[>5u\x1b[<");
         tracker.observe(b"u");
 
-        assert_eq!(tracker.flags, 1);
-        assert_eq!(tracker.stack, vec![0]);
+        assert_eq!(tracker.flags(), 1);
+        assert_eq!(tracker.primary.stack, vec![0]);
         assert_eq!(tracker.modify_other_keys_level(), 1);
         tracker.observe(b"\x1b[>1m");
         assert_eq!(tracker.modify_other_keys_level(), 1);
@@ -253,12 +511,12 @@ mod tests {
             tracker.observe(format!("\x1b[>{flags}u").as_bytes());
         }
 
-        assert_eq!(tracker.stack.len(), MAX_PUSHED_FLAGS);
-        assert_eq!(tracker.stack, (13..=19).collect::<Vec<u16>>());
-        assert_eq!(tracker.flags, 20);
+        assert_eq!(tracker.primary.stack.len(), MAX_PUSHED_FLAGS);
+        assert_eq!(tracker.primary.stack, (13..=19).collect::<Vec<u16>>());
+        assert_eq!(tracker.flags(), 20);
         tracker.observe(b"\x1b[<7u");
-        assert_eq!(tracker.flags, 13);
-        assert!(tracker.stack.is_empty());
+        assert_eq!(tracker.flags(), 13);
+        assert!(tracker.primary.stack.is_empty());
     }
 
     #[test]
@@ -271,16 +529,60 @@ mod tests {
 
         assert_eq!(tracker.snapshot(), KittyKeyboardSnapshot::default());
         tracker.observe(b"\x1b[<u");
-        assert_eq!(tracker.flags, 0);
+        assert_eq!(tracker.flags(), 0);
+    }
+
+    #[test]
+    fn restore_drops_a_sequence_left_unfinished() {
+        let mut tracker = KittyKeyboardTracker::default();
+        tracker.observe(b"\x1b[=");
+
+        tracker.restore(None);
+        // libghostty sees the end of the split sequence as plain text.
+        tracker.observe(b"5u");
+
+        assert_eq!(tracker.flags(), 0);
+    }
+
+    #[test]
+    fn set_mode_two_adds_and_mode_three_removes_flags() {
+        let mut tracker = KittyKeyboardTracker::default();
+        tracker.observe(b"\x1b[=1u\x1b[=2;2u");
+        assert_eq!(tracker.flags(), 3);
+        assert_eq!(tracker.snapshot().flags, 3);
+
+        tracker.observe(b"\x1b[=3;3u");
+        assert_eq!(tracker.flags(), 0);
+
+        tracker.observe(b"\x1b[=5;1u\x1b[=4;3u\x1b[=8;4u\x1b[=32u");
+        assert_eq!(tracker.flags(), 1);
+    }
+
+    #[test]
+    fn alternate_screen_flags_never_reach_the_primary_snapshot() {
+        let mut tracker = KittyKeyboardTracker::default();
+        tracker.observe(b"\x1b[=1u");
+        let shell = tracker.snapshot();
+
+        // An agent pushes flags on the alternate screen and leaves it
+        // without popping them.
+        tracker.observe(b"\x1b[?1049h\x1b[>15u\x1b[>31u\x1b[?1049l");
+
+        assert_eq!(tracker.snapshot(), shell);
+        assert_eq!(tracker.flags(), 1);
+        // The alternate screen keeps its own stack for the next visit.
+        tracker.observe(b"\x1b[?1047h");
+        assert_eq!(tracker.flags(), 31);
     }
 
     #[test]
     fn ris_clears_kitty_flags_stack_and_modify_other_keys() {
         let mut tracker = KittyKeyboardTracker::default();
-        tracker.observe(b"\x1b[>1u\x1b[>5u\x1b[>4;2m\x1bc");
+        tracker.observe(b"\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[>4;2m\x1bc");
 
-        assert_eq!(tracker.flags, 0);
-        assert!(tracker.stack.is_empty());
+        assert_eq!(tracker.flags(), 0);
+        assert!(!tracker.alternate_screen_active());
+        assert_eq!(tracker.snapshot(), KittyKeyboardSnapshot::default());
         assert_eq!(tracker.modify_other_keys_level(), 0);
         #[cfg(unix)]
         assert_eq!(tracker.replay_ansi(), None);
@@ -320,8 +622,8 @@ mod tests {
                         0,
                         "mode {level}, sequence {sequence:?}, split {split}"
                     );
-                    assert_eq!(tracker.flags, 5);
-                    assert_eq!(tracker.stack, vec![0]);
+                    assert_eq!(tracker.flags(), 5);
+                    assert_eq!(tracker.primary.stack, vec![0]);
                     #[cfg(unix)]
                     assert_eq!(tracker.replay_ansi().as_deref(), Some("\x1b[>5u"));
                 }
