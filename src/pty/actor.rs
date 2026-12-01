@@ -388,6 +388,9 @@ mod windows {
             enter_completion: Option<std_mpsc::Sender<()>>,
             /// Fork: set only on the text part of a fenced submission.
             fence: Option<crate::supervisor::fence::SubmitFence>,
+            /// The part's share of the submission's input reservation, released
+            /// by the writer as soon as the part is written (or refused).
+            reservation: Option<ByteReservation>,
         },
     }
 
@@ -750,6 +753,7 @@ mod windows {
                     reply,
                     enter_completion,
                     fence,
+                    reservation,
                 } => {
                     let result = if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         Err(input_submission_timed_out())
@@ -763,6 +767,8 @@ mod windows {
                         err.kind() != std::io::ErrorKind::TimedOut
                             && !crate::supervisor::fence::is_fenced_error(err)
                     });
+                    // Release the part's bytes before anyone can observe the reply.
+                    drop(reservation);
                     // Wake synchronous shutdown directly; it may be blocking the executor
                     // worker that would otherwise receive the async acknowledgement.
                     drop(enter_completion);
@@ -824,9 +830,9 @@ mod windows {
                                 text_deadline,
                                 None,
                                 fence,
+                                text_reservation,
                             )
                             .await?;
-                            drop(text_reservation);
                             if enter.is_empty() {
                                 // Fork: key-only fenced write (`agent.interrupt`): the key
                                 // bytes are the fenced part; no delay and no Enter follow.
@@ -861,7 +867,7 @@ mod windows {
         deadline: Option<Instant>,
         accepting: Option<&Arc<Mutex<InputAcceptance>>>,
     ) -> std::io::Result<()> {
-        write_fenced_submission_part(write_tx, bytes, deadline, accepting, None).await
+        write_fenced_submission_part(write_tx, bytes, deadline, accepting, None, None).await
     }
 
     async fn write_fenced_submission_part(
@@ -870,6 +876,7 @@ mod windows {
         deadline: Option<Instant>,
         accepting: Option<&Arc<Mutex<InputAcceptance>>>,
         fence: Option<crate::supervisor::fence::SubmitFence>,
+        reservation: Option<ByteReservation>,
     ) -> std::io::Result<()> {
         let completion = {
             let (reply, completion) = oneshot::channel();
@@ -895,6 +902,7 @@ mod windows {
                     reply,
                     enter_completion,
                     fence,
+                    reservation,
                 })
                 .map_err(|_| pty_actor_closed())?;
             completion
@@ -1642,6 +1650,34 @@ mod windows {
                 handle.try_write_user_input(Bytes::from_static(b"after")),
                 Err(mpsc::error::TrySendError::Closed(_))
             ));
+        }
+
+        #[test]
+        fn writer_releases_a_submission_parts_bytes_before_replying() {
+            let (flushed, _flushes) = std_mpsc::channel();
+            let mut writer = RecordingWriter {
+                writes: Vec::new(),
+                flushes: Vec::new(),
+                fail_after: None,
+                flushed,
+            };
+            let budget = ByteBudget::new(MAX_PENDING_INPUT_BYTES);
+            let (write_tx, write_rx) = std_mpsc::channel();
+            let (reply, mut completion) = oneshot::channel();
+            write_tx
+                .send(PtyIoWriteCommand::SubmissionPart {
+                    bytes: Bytes::from_static(b"prompt"),
+                    deadline: None,
+                    reply,
+                    enter_completion: None,
+                    fence: None,
+                    reservation: budget.try_reserve(6),
+                })
+                .unwrap();
+            drop(write_tx);
+            run_writer(&mut writer, write_rx);
+            assert!(completion.try_recv().unwrap().is_ok());
+            assert_eq!(budget.used(), 0);
         }
 
         #[test]
