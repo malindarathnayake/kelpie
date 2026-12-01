@@ -512,12 +512,13 @@ mod windows {
                 enter_completion: None,
             }));
 
-            crate::thread_spawn::spawn_named("kelpie-pty-writer", move || {
-                // Dropping `write_rx` on exit drops every queued write and
-                // with it each reservation, so no charge outlives the writer.
-                run_writer(&mut writer, write_rx);
-                debug!(pane_id, "windows pty writer thread exiting");
-            })?;
+            {
+                let accepting = Arc::clone(&accepting);
+                crate::thread_spawn::spawn_named("kelpie-pty-writer", move || {
+                    run_writer_until_exit(&mut writer, write_rx, &accepting);
+                    debug!(pane_id, "windows pty writer thread exiting");
+                })?;
+            }
 
             {
                 let write_tx = write_tx.clone();
@@ -611,6 +612,22 @@ mod windows {
                 accepting,
             })
         }
+    }
+
+    /// Runs the writer, then closes input admission: once the writer is gone,
+    /// new input must fail as closed instead of being acknowledged and then
+    /// discarded. Dropping `write_rx` drops every queued write and with it
+    /// each reservation, so no charge outlives the writer.
+    fn run_writer_until_exit(
+        writer: &mut impl Write,
+        write_rx: std_mpsc::Receiver<PtyIoWriteCommand>,
+        accepting: &Mutex<InputAcceptance>,
+    ) {
+        run_writer(writer, write_rx);
+        accepting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .accepting = false;
     }
 
     fn run_writer(writer: &mut impl Write, write_rx: std_mpsc::Receiver<PtyIoWriteCommand>) {
@@ -1495,6 +1512,27 @@ mod windows {
                 0,
                 "a closed channel releases every queued reservation"
             );
+        }
+
+        #[test]
+        fn writer_exit_closes_admission_for_surviving_handles() {
+            let (handle, _data_rx) = test_handle(4);
+            let (flushed, _flushes) = std_mpsc::channel();
+            let mut writer = RecordingWriter {
+                writes: Vec::new(),
+                flushes: Vec::new(),
+                fail_after: Some(0),
+                flushed,
+            };
+            let (write_tx, write_rx) = std_mpsc::channel();
+            write_tx
+                .send(PtyIoWriteCommand::Write(Bytes::from_static(b"x"), None))
+                .unwrap();
+            run_writer_until_exit(&mut writer, write_rx, &handle.accepting);
+            assert!(matches!(
+                handle.try_write_user_input(Bytes::from_static(b"after")),
+                Err(mpsc::error::TrySendError::Closed(_))
+            ));
         }
 
         #[test]
