@@ -445,14 +445,12 @@ impl HeadlessServer {
     /// Clears the dirty rows of every pane a client shell can show, and of
     /// the popup pane. See `PaneTerminal::clear_render_dirty`.
     fn clear_pane_render_dirty(&self) {
-        for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
+        for workspace in &self.app.state.workspaces {
             for tab in &workspace.tabs {
                 for pane_id in tab.layout.pane_ids() {
-                    if let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
-                        &self.app.terminal_runtimes,
-                        workspace_index,
-                        pane_id,
-                    ) {
+                    if let Some(runtime) =
+                        workspace.runtime_for_pane_in_tab(&self.app.terminal_runtimes, tab, pane_id)
+                    {
                         runtime.clear_render_dirty();
                     }
                 }

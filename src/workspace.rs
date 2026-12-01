@@ -1104,6 +1104,25 @@ impl Workspace {
         self.tabs.iter().find_map(|tab| tab.terminal_id(pane_id))
     }
 
+    /// The runtime of `pane_id` in `tab`, one of this workspace's tabs. Looks
+    /// only in that tab, so a loop over every tab's panes stays linear.
+    pub(crate) fn runtime_for_pane_in_tab<'a>(
+        &'a self,
+        terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,
+        tab: &'a Tab,
+        pane_id: PaneId,
+    ) -> Option<&'a crate::terminal::TerminalRuntime> {
+        #[cfg(test)]
+        if let Some(runtime) = self
+            .test_runtimes
+            .get(&pane_id)
+            .or_else(|| tab.runtimes.get(&pane_id))
+        {
+            return Some(runtime);
+        }
+        terminal_runtimes.get(tab.terminal_id(pane_id)?)
+    }
+
     pub fn focused_pane_id(&self) -> Option<PaneId> {
         self.active_tab().map(|tab| tab.layout.focused())
     }
