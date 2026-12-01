@@ -1609,21 +1609,12 @@ impl App {
         let report_is_newer = self
             .pane_terminal(ws_idx, pane_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
-        // A state report replaces the pane's session reference, so a rejected
-        // id must not erase the accepted one: the reporter would lose the
-        // ownership its later reports need.
         let session_ref = crate::agent_resume::session_ref_from_report(
             &params.source,
             &agent_label,
             reported.session_id,
             params.agent_session_path,
-        )
-        .or_else(|| {
-            reported
-                .rejected
-                .then(|| self.accepted_session_ref(ws_idx, pane_id, &params.source, &agent_label))
-                .flatten()
-        });
+        );
         self.handle_internal_event(crate::events::AppEvent::HookStateReported {
             pane_id,
             session_ref: session_ref.clone(),
@@ -1700,21 +1691,6 @@ impl App {
             params.seq.filter(|_| applied),
             applied.then_some(resume_argv).flatten(),
         )
-    }
-
-    /// The session reference Kelpie accepted for this reporter in the pane.
-    fn accepted_session_ref(
-        &self,
-        ws_idx: usize,
-        pane_id: crate::layout::PaneId,
-        source: &str,
-        agent_label: &str,
-    ) -> Option<crate::agent_resume::AgentSessionRef> {
-        let (owner_source, owner_agent, kind, value) = self
-            .pane_terminal(ws_idx, pane_id)?
-            .current_session_identity()?;
-        (owner_source == source && owner_agent == agent_label)
-            .then_some(crate::agent_resume::AgentSessionRef { kind, value })
     }
 
     /// A resume command belongs to the session it was reported with, so it is
@@ -2443,13 +2419,11 @@ fn drop_rejected_session_id(
             ReportedSessionId {
                 session_id: None,
                 resume_argv: None,
-                rejected: true,
             }
         }
         session_id => ReportedSessionId {
             session_id,
             resume_argv,
-            rejected: false,
         },
     }
 }
@@ -2458,8 +2432,6 @@ fn drop_rejected_session_id(
 struct ReportedSessionId {
     session_id: Option<String>,
     resume_argv: Option<Vec<String>>,
-    /// The report supplied an id that was dropped.
-    rejected: bool,
 }
 
 #[cfg(test)]

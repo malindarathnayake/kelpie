@@ -734,6 +734,15 @@ impl TerminalState {
             FullLifecycleHookReportRoute::Accept { reanchor_sequence } => reanchor_sequence,
             FullLifecycleHookReportRoute::Ignore => return None,
         };
+        // A report that names no session continues the one its reporter holds.
+        let inherited_session_ref = match session_ref {
+            None if crate::detect::full_lifecycle_hook_authority(&source, &agent_label) => self
+                .anchored_full_lifecycle_session_ref(&source, &agent_label)
+                .cloned(),
+            _ => None,
+        };
+        let session_ref_inherited = inherited_session_ref.is_some();
+        let session_ref = session_ref.or(inherited_session_ref);
         if self.known_agent_label_conflicts_with_detected_agent(&agent_label) {
             return None;
         }
@@ -795,7 +804,9 @@ impl TerminalState {
                 }
             }
         }
-        self.persisted_agent_session = None;
+        if !session_ref_inherited {
+            self.persisted_agent_session = None;
+        }
         self.hook_authority = Some(HookAuthority {
             source,
             agent_label,
@@ -955,17 +966,7 @@ impl TerminalState {
         let process_present = known_agent.is_some()
             && self.detected_agent == known_agent
             && self.recent_agent_process_exit.is_none();
-        let anchored_session_ref = self
-            .hook_authority
-            .as_ref()
-            .filter(|authority| authority.source == source && authority.agent_label == agent_label)
-            .and_then(|authority| authority.session_ref.as_ref())
-            .or_else(|| {
-                self.persisted_agent_session
-                    .as_ref()
-                    .filter(|session| session.source == source && session.agent == agent_label)
-                    .map(|session| &session.session_ref)
-            });
+        let anchored_session_ref = self.anchored_full_lifecycle_session_ref(source, agent_label);
         let session_anchored = anchored_session_ref.is_some_and(|anchored| {
             session_ref
                 .as_ref()
@@ -1004,9 +1005,16 @@ impl TerminalState {
                 .suppressed_full_lifecycle_hook_reports
                 .contains_key(source)
         {
+            // Only the new session's first report restarts the sequence; once
+            // the reporter holds it, an older report is late, not fresh.
+            let session_already_held = self.hook_authority.as_ref().is_some_and(|authority| {
+                authority.source == source
+                    && authority.agent_label == agent_label
+                    && authority.session_ref.as_ref() == session_ref.as_ref()
+            });
             return FullLifecycleHookReportRoute::Accept {
-                reanchor_sequence: self
-                    .full_lifecycle_hook_report_has_fresh_session_after_stale_session(
+                reanchor_sequence: !session_already_held
+                    && self.full_lifecycle_hook_report_has_fresh_session_after_stale_session(
                         source,
                         agent_label,
                         session_ref,
@@ -1062,6 +1070,24 @@ impl TerminalState {
             });
         }
         FullLifecycleHookReportRoute::Ignore
+    }
+
+    /// The session this full-lifecycle reporter holds in the pane.
+    fn anchored_full_lifecycle_session_ref(
+        &self,
+        source: &str,
+        agent_label: &str,
+    ) -> Option<&crate::agent_resume::AgentSessionRef> {
+        self.hook_authority
+            .as_ref()
+            .filter(|authority| authority.source == source && authority.agent_label == agent_label)
+            .and_then(|authority| authority.session_ref.as_ref())
+            .or_else(|| {
+                self.persisted_agent_session
+                    .as_ref()
+                    .filter(|session| session.source == source && session.agent == agent_label)
+                    .map(|session| &session.session_ref)
+            })
     }
 
     fn full_lifecycle_hook_report_matches_stale_session(
@@ -3070,6 +3096,82 @@ mod tests {
     }
 
     #[test]
+    fn full_lifecycle_report_without_session_continues_the_held_session() {
+        use crate::agent_resume::AgentSessionRef;
+        let cases = [
+            (
+                Agent::Pi,
+                "kelpie:pi",
+                "pi",
+                AgentSessionRef::path(test_session_path("pi-held-a.jsonl")).unwrap(),
+                AgentSessionRef::path(test_session_path("pi-held-b.jsonl")).unwrap(),
+                Some(13),
+                "new",
+            ),
+            (
+                Agent::OpenCode,
+                "kelpie:opencode",
+                "opencode",
+                AgentSessionRef::id("opencode-held-a").unwrap(),
+                AgentSessionRef::id("opencode-held-b").unwrap(),
+                None,
+                "select",
+            ),
+        ];
+        for (agent, source, label, session_a, session_b, switch_seq, switch_reason) in cases {
+            let mut terminal = test_terminal();
+            anchor_full_lifecycle_session(&mut terminal, agent, source, label, session_a.clone());
+            let report = |terminal: &mut TerminalState, state, session_ref, seq| {
+                terminal.set_hook_authority_with_session_ref(
+                    source.into(),
+                    label.into(),
+                    state,
+                    None,
+                    session_ref,
+                    Some(seq),
+                )
+            };
+            assert!(report(&mut terminal, AgentState::Idle, Some(session_a.clone()), 10).is_some());
+
+            for (seq, state) in [(11, AgentState::Working), (12, AgentState::Idle)] {
+                assert!(
+                    report(&mut terminal, state, None, seq).is_some(),
+                    "{label} {seq}"
+                );
+                assert_eq!(terminal.state, state, "{label} {seq}");
+                assert!(terminal.session_ref_is_current(&session_a), "{label} {seq}");
+            }
+
+            assert!(terminal
+                .set_agent_session_ref_for_session_start(
+                    source.into(),
+                    label.into(),
+                    Some(session_b.clone()),
+                    switch_seq,
+                    Some(switch_reason.into()),
+                )
+                .is_some());
+            assert!(report(
+                &mut terminal,
+                AgentState::Working,
+                Some(session_b.clone()),
+                20
+            )
+            .is_some());
+
+            // Only B's first report restarts the sequence after A went stale.
+            for late in [Some(session_b.clone()), None] {
+                assert!(
+                    report(&mut terminal, AgentState::Idle, late.clone(), 19).is_none(),
+                    "{label} {late:?}"
+                );
+                assert_eq!(terminal.state, AgentState::Working, "{label} {late:?}");
+            }
+            assert!(terminal.session_ref_is_current(&session_b), "{label}");
+        }
+    }
+
+    #[test]
     fn pi_startup_adopts_persisted_session_without_live_authority() {
         let mut terminal = test_terminal();
         let old_session = test_session_path("pi-startup-old.jsonl");
@@ -4768,22 +4870,23 @@ mod tests {
     }
 
     #[test]
-    fn accepted_hook_report_without_session_ref_clears_previous_ref() {
+    fn accepted_hook_report_without_session_ref_keeps_previous_ref() {
         let mut terminal = test_terminal();
         let session_path = test_session_path("pi.jsonl");
+        let session_ref = crate::agent_resume::AgentSessionRef::path(session_path).unwrap();
         anchor_full_lifecycle_session(
             &mut terminal,
             Agent::Pi,
             "kelpie:pi",
             "pi",
-            crate::agent_resume::AgentSessionRef::path(session_path.clone()).unwrap(),
+            session_ref.clone(),
         );
         terminal.set_hook_authority_with_session_ref(
             "kelpie:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
-            crate::agent_resume::AgentSessionRef::path(session_path),
+            Some(session_ref.clone()),
             Some(20),
         );
 
@@ -4798,14 +4901,12 @@ mod tests {
             )
             .expect("accepted report");
 
-        assert!(mutation.session_ref_changed);
+        assert!(!mutation.session_ref_changed);
         assert!(mutation.effective_state_change.is_none());
-        assert!(terminal
-            .hook_authority
-            .as_ref()
-            .unwrap()
-            .session_ref
-            .is_none());
+        assert_eq!(
+            terminal.hook_authority.as_ref().unwrap().session_ref,
+            Some(session_ref)
+        );
     }
 
     #[test]

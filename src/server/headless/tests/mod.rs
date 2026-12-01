@@ -8894,6 +8894,90 @@ fn api_report_with_a_rejected_id_keeps_the_accepted_session() {
 }
 
 #[test]
+fn api_report_without_session_keeps_the_held_session_and_late_reports_stay_late() {
+    let (mut server, public_pane_id, terminal_id, session_a) = pi_session_server();
+
+    for (seq, state, expected) in [
+        (
+            11,
+            api::schema::PaneAgentState::Working,
+            crate::detect::AgentState::Working,
+        ),
+        (
+            12,
+            api::schema::PaneAgentState::Idle,
+            crate::detect::AgentState::Idle,
+        ),
+    ] {
+        completion_guard_api_report(
+            &mut server,
+            pi_state_report(&public_pane_id, state, seq, None, None),
+        );
+        let terminal = &server.app.state.terminals[&terminal_id];
+        assert_eq!(terminal.state, expected, "seq {seq}");
+        assert!(terminal.session_ref_is_current(&session_a), "seq {seq}");
+    }
+
+    let session_b = std::env::current_dir()
+        .unwrap()
+        .join("pi-held-next.jsonl")
+        .display()
+        .to_string();
+    completion_guard_api_report(
+        &mut server,
+        api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
+            pane_id: public_pane_id.clone(),
+            source: "kelpie:pi".into(),
+            agent: "pi".into(),
+            seq: Some(13),
+            agent_session_id: None,
+            agent_session_path: Some(session_b.clone()),
+            session_start_source: Some("new".into()),
+            resume_argv: None,
+        }),
+    );
+    let report_b = |state, seq, session_id: Option<&str>, path: Option<String>| {
+        api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
+            pane_id: public_pane_id.clone(),
+            source: "kelpie:pi".into(),
+            agent: "pi".into(),
+            state,
+            message: None,
+            seq: Some(seq),
+            agent_session_id: session_id.map(String::from),
+            agent_session_path: path,
+            resume_argv: None,
+        })
+    };
+    completion_guard_api_report(
+        &mut server,
+        report_b(
+            api::schema::PaneAgentState::Working,
+            20,
+            None,
+            Some(session_b.clone()),
+        ),
+    );
+
+    // A late report must not pass as B's first one, whether it names B or
+    // carries an id Kelpie rejects.
+    for (session_id, path) in [(None, Some(session_b.clone())), (Some("bad.id"), None)] {
+        completion_guard_api_report(
+            &mut server,
+            report_b(api::schema::PaneAgentState::Idle, 19, session_id, path),
+        );
+        let terminal = &server.app.state.terminals[&terminal_id];
+        assert_eq!(
+            terminal.state,
+            crate::detect::AgentState::Working,
+            "{session_id:?}"
+        );
+    }
+    assert!(server.app.state.terminals[&terminal_id]
+        .session_ref_is_current(&crate::agent_resume::AgentSessionRef::path(session_b).unwrap()));
+}
+
+#[test]
 fn api_session_change_without_resume_forgets_the_old_sessions_resume() {
     let (mut server, public_pane_id, terminal_id, session_a) = pi_session_server();
     completion_guard_api_report(
