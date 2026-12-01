@@ -8868,6 +8868,32 @@ fn api_report_with_a_rejected_id_is_not_failed_by_its_dropped_resume() {
 }
 
 #[test]
+fn api_report_with_a_rejected_id_keeps_the_accepted_session() {
+    let (mut server, public_pane_id, terminal_id, session) = pi_session_server();
+
+    for (seq, state, expected) in [
+        (
+            11,
+            api::schema::PaneAgentState::Working,
+            crate::detect::AgentState::Working,
+        ),
+        (
+            12,
+            api::schema::PaneAgentState::Idle,
+            crate::detect::AgentState::Idle,
+        ),
+    ] {
+        completion_guard_api_report(
+            &mut server,
+            pi_state_report(&public_pane_id, state, seq, Some("bad.id"), None),
+        );
+        let terminal = &server.app.state.terminals[&terminal_id];
+        assert_eq!(terminal.state, expected, "seq {seq}");
+        assert!(terminal.session_ref_is_current(&session), "seq {seq}");
+    }
+}
+
+#[test]
 fn api_report_keeps_the_resume_of_a_report_without_session_id() {
     let (writer, _control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);
