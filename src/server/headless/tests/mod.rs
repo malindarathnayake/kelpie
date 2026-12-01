@@ -9063,3 +9063,59 @@ fn no_handle_internal_event_bypass_in_module() {
         bypass_lines.join("\n  ")
     );
 }
+
+#[test]
+fn failed_release_keeps_its_held_record_for_disconnect_cleanup() {
+    let key = |kind| protocol::ClientPaneInputEvent::Key {
+        code: protocol::ClientKeyCode::Char('a'),
+        modifiers: 0,
+        kind,
+        repeat_count: 1,
+        shifted_codepoint: None,
+        generated_text: None,
+        tracks_release: true,
+        physical_key_id: Some(30),
+        windows_record: None,
+    };
+    let target = || ClientShellInputTarget::Pane("w1:p1".into());
+    let mut client = ClientConnection::new(
+        (80, 24),
+        crate::kitty_graphics::HostCellSize::default(),
+        1,
+        RenderEncoding::SemanticFrame,
+        None,
+    );
+
+    track_applied_shell_input(
+        &mut client,
+        target(),
+        &[key(protocol::ClientKeyKind::Press)],
+        true,
+    );
+    // The release hit a full input queue: it was not delivered.
+    track_applied_shell_input(
+        &mut client,
+        target(),
+        &[key(protocol::ClientKeyKind::Release)],
+        false,
+    );
+    let held = client.drain_shell_held_inputs();
+    assert_eq!(held.len(), 1, "cleanup still owes the program this release");
+
+    track_applied_shell_input(
+        &mut client,
+        target(),
+        &[key(protocol::ClientKeyKind::Press)],
+        false,
+    );
+    track_applied_shell_input(
+        &mut client,
+        target(),
+        &[key(protocol::ClientKeyKind::Release)],
+        true,
+    );
+    assert!(
+        client.drain_shell_held_inputs().is_empty(),
+        "a delivered release clears the record"
+    );
+}

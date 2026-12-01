@@ -2503,33 +2503,32 @@ impl HeadlessServer {
                     if releases.is_empty() {
                         return false;
                     }
-                    if let Some(client) = self.clients.get_mut(&client_id) {
-                        client.track_shell_input(
-                            ClientShellInputTarget::Pane(pane_id.clone()),
-                            &releases,
-                        );
-                    }
                     let scroll_before = runtime.scroll_metrics();
                     // Fork: a release the encoder turns into bytes (kitty release reporting)
                     // is owner input; fence and latch before those bytes are queued.
                     let activity = runtime.supervisor_activity();
                     let mut keyboard_forwarded = false;
-                    if let Err(err) = apply_client_terminal_input_events(
+                    let result = apply_client_terminal_input_events(
                         runtime,
                         &releases,
                         true,
                         &mut keyboard_forwarded,
                         &mut || activity.before_owner_bytes(),
-                    ) {
+                    );
+                    if let Some(client) = self.clients.get_mut(&client_id) {
+                        track_applied_shell_input(
+                            client,
+                            ClientShellInputTarget::Pane(pane_id.clone()),
+                            &releases,
+                            result.is_ok(),
+                        );
+                    }
+                    if let Err(err) = result {
                         warn!(client_id, pane_id, err = %err, "targeted client shell release failed");
                     }
                     return runtime.scroll_metrics() != scroll_before;
                 }
                 let interaction = client_pane_input_has_interaction(&events);
-                if let Some(client) = self.clients.get_mut(&client_id) {
-                    client
-                        .track_shell_input(ClientShellInputTarget::Pane(pane_id.clone()), &events);
-                }
                 let foreground_changed =
                     interaction && self.promote_client_to_foreground(client_id);
                 let geometry_changed =
@@ -2555,6 +2554,14 @@ impl HeadlessServer {
                     &mut || activity.before_owner_bytes(),
                 );
                 let scroll_changed = runtime.scroll_metrics() != scroll_before;
+                if let Some(client) = self.clients.get_mut(&client_id) {
+                    track_applied_shell_input(
+                        client,
+                        ClientShellInputTarget::Pane(pane_id.clone()),
+                        &events,
+                        input_result.is_ok(),
+                    );
+                }
                 if keyboard_forwarded {
                     self.note_interactive_input(runtime_pane_id, Instant::now());
                 }
@@ -2609,25 +2616,22 @@ impl HeadlessServer {
                     if releases.is_empty() {
                         return false;
                     }
+                    let scroll_before = runtime.scroll_metrics();
+                    let result = apply_client_popup_input_events(runtime, &releases);
                     if let Some(client) = self.clients.get_mut(&client_id) {
-                        client.track_shell_input(
+                        track_applied_shell_input(
+                            client,
                             ClientShellInputTarget::Popup(terminal_id.clone()),
                             &releases,
+                            result.is_ok(),
                         );
                     }
-                    let scroll_before = runtime.scroll_metrics();
-                    if let Err(err) = apply_client_popup_input_events(runtime, &releases) {
+                    if let Err(err) = result {
                         warn!(client_id, terminal_id, err = %err, "targeted client popup release failed");
                     }
                     return runtime.scroll_metrics() != scroll_before;
                 }
                 let interaction = client_pane_input_has_interaction(&events);
-                if let Some(client) = self.clients.get_mut(&client_id) {
-                    client.track_shell_input(
-                        ClientShellInputTarget::Popup(terminal_id.clone()),
-                        &events,
-                    );
-                }
                 let foreground_changed =
                     interaction && self.promote_client_to_foreground(client_id);
                 let geometry_changed =
@@ -2645,6 +2649,14 @@ impl HeadlessServer {
                     &mut || {},
                 );
                 let scroll_changed = runtime.scroll_metrics() != scroll_before;
+                if let Some(client) = self.clients.get_mut(&client_id) {
+                    track_applied_shell_input(
+                        client,
+                        ClientShellInputTarget::Popup(terminal_id.clone()),
+                        &events,
+                        input_result.is_ok(),
+                    );
+                }
                 if keyboard_forwarded {
                     self.note_interactive_input(popup_pane_id, Instant::now());
                 }
@@ -3492,6 +3504,28 @@ impl HeadlessServer {
         }
         changed
     }
+}
+
+/// Records held presses and their releases once `events` were applied. When
+/// applying failed (for example the pane's input queue was full), a release
+/// may not have reached the program, so its held record is kept and the
+/// disconnect cleanup still sends it.
+fn track_applied_shell_input(
+    client: &mut ClientConnection,
+    target: ClientShellInputTarget,
+    events: &[protocol::ClientPaneInputEvent],
+    delivered: bool,
+) {
+    if delivered {
+        client.track_shell_input(target, events);
+        return;
+    }
+    let presses = events
+        .iter()
+        .filter(|event| !client_pane_input_releases_press(event))
+        .cloned()
+        .collect::<Vec<_>>();
+    client.track_shell_input(target, &presses);
 }
 
 fn client_pane_input_releases_press(event: &protocol::ClientPaneInputEvent) -> bool {
