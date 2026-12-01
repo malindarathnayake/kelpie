@@ -184,6 +184,8 @@ pub struct HeldWrite {
     pub enter: bytes::Bytes,
     pub delay: Duration,
     pub deadline: std::time::Instant,
+    /// The write's byte reservation, taken at accept and spent at release.
+    pub(crate) reservation: Option<crate::pty::actor::InputReservation>,
 }
 
 /// Result of looking up a submit id before validation.

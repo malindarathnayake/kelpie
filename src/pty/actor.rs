@@ -79,25 +79,108 @@ impl ByteReservation {
     }
 }
 
-/// Input bytes reserved for one automated request (API send or supervisor
-/// submit). Dropping it releases the bytes; queueing the request hands it to
-/// the write, which releases it once written or discarded.
-pub(crate) struct InputReservation(Option<ByteReservation>);
+#[cfg(unix)]
+type DataCommand = unix::PtyIoDataCommand;
+#[cfg(windows)]
+type DataCommand = windows::PtyIoDataCommand;
 
-impl InputReservation {
-    /// A reservation that holds nothing (test channels without a budget).
-    #[cfg(test)]
-    pub(crate) fn empty() -> Self {
-        Self(None)
+/// Admission for one automated request (API send or supervisor submit): its
+/// bytes against the pane's input budget and one slot in the actor's bounded
+/// command channel. Taken before any side effect of the request, so queueing
+/// it afterwards cannot fail for capacity. Dropping it releases both; queueing
+/// spends the slot and hands the bytes to the write, which releases them once
+/// written or discarded.
+pub(crate) struct InputReservation {
+    bytes: Option<ByteReservation>,
+    slot: Option<tokio::sync::mpsc::OwnedPermit<DataCommand>>,
+}
+
+impl std::fmt::Debug for InputReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InputReservation")
+            .field("bytes", &self.bytes)
+            .field("slot", &self.slot.is_some())
+            .finish()
     }
 }
 
-/// Reserves the whole of an automated request up front. Fails with
-/// `InvalidInput` when the request alone exceeds the cap, and with
-/// `WouldBlock` ("pane input queue is full") when it does not fit now.
-fn reserve_api_input(budget: &Arc<ByteBudget>, len: usize) -> std::io::Result<InputReservation> {
+impl InputReservation {
+    /// Admission for interactive input: no bytes, no held slot.
+    fn none() -> Self {
+        Self {
+            bytes: None,
+            slot: None,
+        }
+    }
+
+    /// A reservation that holds nothing (test channels without a budget).
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Self::none()
+    }
+
+    /// Keeps the bytes but gives the channel slot back, for a request that
+    /// is parked for a while before it is queued.
+    #[cfg(debug_assertions)]
+    pub(crate) fn release_slot(mut self) -> Self {
+        self.slot = None;
+        self
+    }
+}
+
+/// Queues `command` through the held slot, or tries the channel when no slot
+/// is held (interactive input, or a parked request that gave its slot back).
+// The error hands the command back, as `try_send` does, so callers can return
+// the caller's bytes.
+#[allow(clippy::result_large_err)]
+fn send_data(
+    data_tx: &tokio::sync::mpsc::Sender<DataCommand>,
+    slot: Option<tokio::sync::mpsc::OwnedPermit<DataCommand>>,
+    command: DataCommand,
+) -> Result<(), tokio::sync::mpsc::error::TrySendError<DataCommand>> {
+    match slot {
+        Some(slot) => {
+            slot.send(command);
+            Ok(())
+        }
+        None => data_tx.try_send(command),
+    }
+}
+
+/// Reserves the whole of an automated request up front: its bytes and a
+/// command-channel slot. Fails with `InvalidInput` when the request alone
+/// exceeds the cap, with `WouldBlock` ("pane input queue is full") when the
+/// bytes or a slot are not available now, and with `BrokenPipe` when the
+/// actor is gone.
+fn reserve_api_input(
+    budget: &Arc<ByteBudget>,
+    data_tx: &tokio::sync::mpsc::Sender<DataCommand>,
+    len: usize,
+) -> std::io::Result<InputReservation> {
+    let bytes = reserve_api_bytes(budget, len)?;
+    let slot = data_tx
+        .clone()
+        .try_reserve_owned()
+        .map_err(|err| match err {
+            tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, PANE_INPUT_FULL)
+            }
+            tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pty actor closed")
+            }
+        })?;
+    Ok(InputReservation {
+        bytes,
+        slot: Some(slot),
+    })
+}
+
+fn reserve_api_bytes(
+    budget: &Arc<ByteBudget>,
+    len: usize,
+) -> std::io::Result<Option<ByteReservation>> {
     if len == 0 {
-        return Ok(InputReservation(None));
+        return Ok(None);
     }
     if len > budget.cap {
         return Err(std::io::Error::new(
@@ -110,7 +193,7 @@ fn reserve_api_input(budget: &Arc<ByteBudget>, len: usize) -> std::io::Result<In
     }
     budget
         .try_reserve(len)
-        .map(|reservation| InputReservation(Some(reservation)))
+        .map(Some)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::WouldBlock, PANE_INPUT_FULL))
 }
 
@@ -157,17 +240,31 @@ mod budget_tests {
     #[test]
     fn oversized_request_is_refused_even_when_empty() {
         let budget = ByteBudget::new(10);
+        let (data_tx, _data_rx) = tokio::sync::mpsc::channel::<DataCommand>(4);
         assert!(budget.try_reserve(11).is_none());
-        let err = reserve_api_input(&budget, 11)
-            .err()
-            .expect("oversize refused");
+        let err = reserve_api_input(&budget, &data_tx, 11).expect_err("oversize refused");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert_eq!(budget.used(), 0);
-        let held = reserve_api_input(&budget, 10).expect("fits exactly");
-        let err = reserve_api_input(&budget, 1).err().expect("full");
+        let held = reserve_api_input(&budget, &data_tx, 10).expect("fits exactly");
+        let err = reserve_api_input(&budget, &data_tx, 1).expect_err("full");
         assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
         drop(held);
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn automated_request_also_holds_a_channel_slot() {
+        let budget = ByteBudget::new(100);
+        let (data_tx, data_rx) = tokio::sync::mpsc::channel::<DataCommand>(1);
+        let held = reserve_api_input(&budget, &data_tx, 5).expect("slot and bytes");
+        let err = reserve_api_input(&budget, &data_tx, 5).expect_err("no slot left");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(budget.used(), 5, "a refused request leaves no byte charge");
+        drop(held);
+        assert!(reserve_api_input(&budget, &data_tx, 5).is_ok());
+        drop(data_rx);
+        let err = reserve_api_input(&budget, &data_tx, 5).expect_err("closed");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     #[test]
@@ -213,8 +310,8 @@ mod windows {
     use tracing::{debug, warn};
 
     use super::{
-        reserve_api_input, ByteBudget, ByteReservation, InputReservation, MAX_PENDING_INPUT_BYTES,
-        MAX_PENDING_RESPONSE_BYTES,
+        reserve_api_input, send_data, ByteBudget, ByteReservation, InputReservation,
+        MAX_PENDING_INPUT_BYTES, MAX_PENDING_RESPONSE_BYTES,
     };
 
     /// Queues a terminal response for the writer. Returns false if the writer
@@ -264,7 +361,7 @@ mod windows {
         pub on_reader_exit: Option<ReaderExitCallback>,
     }
 
-    enum PtyIoDataCommand {
+    pub(super) enum PtyIoDataCommand {
         /// User input with its admission reservation (`None` only in tests).
         WriteUserInput(Bytes, Option<ByteReservation>),
         SubmitUserInput {
@@ -323,13 +420,13 @@ mod windows {
             &self,
             bytes: Bytes,
         ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-            self.try_write_reserved_input(bytes, InputReservation(None))
+            self.try_write_reserved_input(bytes, InputReservation::none())
         }
 
-        /// Reserves an automated request's whole size against the pane's input
-        /// budget, before any side effect of sending it.
+        /// Reserves an automated request's whole size and a command slot,
+        /// before any side effect of sending it.
         pub(crate) fn reserve_api_input(&self, len: usize) -> std::io::Result<InputReservation> {
-            reserve_api_input(&self.input_budget, len)
+            reserve_api_input(&self.input_budget, &self.data_tx, len)
         }
 
         /// Queues input that holds `reservation` until it is written.
@@ -350,22 +447,29 @@ mod windows {
                 // Nothing to write; never let an empty payload take a queue slot.
                 return Ok(());
             }
-            self.data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(bytes, reservation.0))
-                .map_err(|err| match err {
-                    mpsc::error::TrySendError::Full(command) => {
-                        let PtyIoDataCommand::WriteUserInput(bytes, _) = command else {
-                            unreachable!("queued write returned another command")
-                        };
-                        mpsc::error::TrySendError::Full(bytes)
-                    }
-                    mpsc::error::TrySendError::Closed(command) => {
-                        let PtyIoDataCommand::WriteUserInput(bytes, _) = command else {
-                            unreachable!("queued write returned another command")
-                        };
-                        mpsc::error::TrySendError::Closed(bytes)
-                    }
-                })
+            let InputReservation {
+                bytes: byte_reservation,
+                slot,
+            } = reservation;
+            send_data(
+                &self.data_tx,
+                slot,
+                PtyIoDataCommand::WriteUserInput(bytes, byte_reservation),
+            )
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(command) => {
+                    let PtyIoDataCommand::WriteUserInput(bytes, _) = command else {
+                        unreachable!("queued write returned another command")
+                    };
+                    mpsc::error::TrySendError::Full(bytes)
+                }
+                mpsc::error::TrySendError::Closed(command) => {
+                    let PtyIoDataCommand::WriteUserInput(bytes, _) = command else {
+                        unreachable!("queued write returned another command")
+                    };
+                    mpsc::error::TrySendError::Closed(bytes)
+                }
+            })
         }
 
         pub(crate) fn queue_user_input_submission(
@@ -412,10 +516,15 @@ mod windows {
                     "pty actor closed",
                 ));
             }
-            let reservation = reservation.0;
+            let InputReservation {
+                bytes: reservation,
+                slot,
+            } = reservation;
             let (reply_tx, reply_rx) = std_mpsc::channel();
-            self.data_tx
-                .try_send(PtyIoDataCommand::SubmitUserInput {
+            send_data(
+                &self.data_tx,
+                slot,
+                PtyIoDataCommand::SubmitUserInput {
                     text,
                     enter,
                     delay,
@@ -423,16 +532,16 @@ mod windows {
                     reply: reply_tx,
                     reservation,
                     fence,
-                })
-                .map_err(|err| match err {
-                    mpsc::error::TrySendError::Full(_) => std::io::Error::new(
-                        std::io::ErrorKind::WouldBlock,
-                        "pty input queue is full",
-                    ),
-                    mpsc::error::TrySendError::Closed(_) => {
-                        std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pty actor closed")
-                    }
-                })?;
+                },
+            )
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => {
+                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "pty input queue is full")
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pty actor closed")
+                }
+            })?;
             Ok(reply_rx)
         }
 

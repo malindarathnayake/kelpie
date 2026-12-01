@@ -424,6 +424,25 @@ impl App {
             }
             return reject(id, "draft_not_clean", OWNER_TYPED_RESUME_MESSAGE.into());
         }
+        // Check the start and reserve its pane input before anything is recorded or
+        // consumed, so a full pane refuses with no side effect. Other start failures
+        // are still recorded on the receipt below, as before.
+        let prepared = match self.prepare_agent_start(crate::api::schema::AgentStartParams {
+            name,
+            kind: resume_label.to_string(),
+            pane_id: params.pane_id.clone(),
+            args,
+            timeout_ms: None,
+        }) {
+            Err(
+                err @ (crate::app::agents::AgentStartError::InputFull(_)
+                | crate::app::agents::AgentStartError::InputTooLarge(_)),
+            ) => {
+                let body = self.agent_start_error_body(err);
+                return reject(id, &body.code, body.message);
+            }
+            prepared => prepared,
+        };
         // Consume the handoff before anything is recorded or sent. Owner input cancels it
         // on this same thread, so a failed consume means owner input won.
         if let Some(handoff) = operator_handoff {
@@ -461,13 +480,7 @@ impl App {
                 "submit receipt ledger is full for this server process".into(),
             );
         };
-        let started = self.start_agent(crate::api::schema::AgentStartParams {
-            name,
-            kind: resume_label.to_string(),
-            pane_id: params.pane_id.clone(),
-            args,
-            timeout_ms: None,
-        });
+        let started = prepared.and_then(|prepared| self.launch_prepared_agent(prepared));
         let receipt = match started {
             Ok(_) => self
                 .state
@@ -835,10 +848,10 @@ impl App {
                 match runtime.reserve_api_input(text.len() + enter.len()) {
                     Ok(reservation) => Some(reservation),
                     Err(err) => {
-                        let code = if err.kind() == std::io::ErrorKind::InvalidInput {
-                            "pane_input_too_large"
-                        } else {
-                            "pane_input_full"
+                        let code = match err.kind() {
+                            std::io::ErrorKind::InvalidInput => "pane_input_too_large",
+                            std::io::ErrorKind::WouldBlock => "pane_input_full",
+                            _ => "pane_send_failed",
                         };
                         return reject(id, code, err.to_string());
                     }
@@ -929,6 +942,9 @@ impl App {
                     enter: Bytes::from(enter),
                     delay,
                     deadline,
+                    // Keep the bytes charged while parked; give the command
+                    // slot back so a long hold does not hold the queue.
+                    reservation: reservation.map(crate::pty::actor::InputReservation::release_slot),
                 },
             );
             self.state
@@ -1221,15 +1237,25 @@ impl App {
             self.state
                 .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane)
         });
-        let queued = match runtime {
-            Some(runtime) => runtime.queue_fenced_user_input_submission(
+        // The held reservation is spent here, never taken again, so the
+        // spawn-failure fallback that releases at once does not charge twice.
+        let queued = match (runtime, held.reservation) {
+            (Some(runtime), Some(reservation)) => runtime.queue_reserved_user_input_submission(
+                held.text,
+                held.enter,
+                held.delay,
+                Some(held.deadline),
+                fence,
+                reservation,
+            ),
+            (Some(runtime), None) => runtime.queue_fenced_user_input_submission(
                 held.text,
                 held.enter,
                 held.delay,
                 Some(held.deadline),
                 fence,
             ),
-            None => Err(std::io::Error::new(
+            (None, _) => Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "pane runtime is gone",
             )),
@@ -3750,27 +3776,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resume_start_failure_is_failed_with_the_start_error() {
-        // A full PTY input queue refuses the start command (pane_input_full).
+    async fn resume_on_a_full_pane_is_refused_before_anything_is_recorded() {
+        // A full PTY input queue refuses the start command before the receipt is
+        // recorded or a handoff is consumed (pane_input_full).
         let mut f = shell_fixture_with_capacity(1);
         f.app
             .lookup_runtime_sender(0, f.pane_id)
             .unwrap()
             .try_send_bytes(Bytes::from_static(b"occupied"))
             .unwrap();
-        let r = receipt(&f.resume("r-fail", "sess"));
-        assert_eq!(
-            (r.state, r.reason),
-            (SubmitState::Failed, Some(SubmitReason::StartFailed))
-        );
-        assert_eq!(r.start_error.as_deref(), Some("pane_input_full"));
-        assert_eq!(r.resume, Some(ResumeEvidence::Pending));
-        assert!(r.launched_at_ms.is_none());
+        assert_eq!(error_code(&f.resume("r-fail", "sess")), "pane_input_full");
+        assert_eq!(error_code(&f.status("r-fail")), "submit_not_found");
         assert_eq!(f.next_write().await, Bytes::from_static(b"occupied"));
         f.assert_no_write().await;
-        // Idempotent: the failed receipt is returned, nothing is retried.
-        assert_eq!(receipt(&f.resume("r-fail", "sess")), r);
-        f.assert_no_write().await;
+        // With room again the same id is accepted and launched.
+        receipt(&f.resume("r-fail", "sess"));
+        assert_ne!(f.next_write().await, Bytes::from_static(b"occupied"));
+    }
+
+    #[tokio::test]
+    async fn submit_on_a_full_pane_is_refused_before_anything_is_recorded() {
+        let mut f = fixture();
+        // The fixture's input queue holds 8 commands; fill it.
+        for _ in 0..8 {
+            f.app
+                .lookup_runtime_sender(0, f.pane_id)
+                .unwrap()
+                .try_send_bytes(Bytes::from_static(b"x"))
+                .unwrap();
+        }
+        let params = f.params("s-full", "hello");
+        assert_eq!(error_code(&f.submit(params)), "pane_input_full");
+        assert_eq!(error_code(&f.status("s-full")), "submit_not_found");
     }
 
     #[tokio::test]

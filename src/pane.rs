@@ -1719,8 +1719,17 @@ impl PaneRuntimeIo {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.reserve_api_input(len),
             #[cfg(test)]
-            PaneRuntimeIo::TestChannel { .. } => {
+            PaneRuntimeIo::TestChannel { sender, .. } => {
+                // Mirror the actor's slot check: no budget, but a full channel
+                // refuses before any side effect. A closed channel is left to
+                // the send, so tests can still model a write that fails late.
                 let _ = len;
+                if sender.capacity() == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "pane input queue is full",
+                    ));
+                }
                 Ok(crate::pty::actor::InputReservation::empty())
             }
         }

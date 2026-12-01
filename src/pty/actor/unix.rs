@@ -13,8 +13,8 @@ use tracing::{debug, warn};
 use crate::pty::fd;
 
 use super::{
-    reserve_api_input, ByteBudget, ByteReservation, InputReservation, MAX_PENDING_INPUT_BYTES,
-    MAX_PENDING_RESPONSE_BYTES,
+    reserve_api_input, send_data, ByteBudget, ByteReservation, InputReservation,
+    MAX_PENDING_INPUT_BYTES, MAX_PENDING_RESPONSE_BYTES,
 };
 
 // Actor handle methods must call wake_actor() after queuing work. The idle
@@ -76,7 +76,7 @@ pub(crate) struct PtyIoActorConfig {
     pub on_reader_exit: Option<ReaderExitCallback>,
 }
 
-enum PtyIoDataCommand {
+pub(super) enum PtyIoDataCommand {
     /// User input with its admission reservation (`None` only in tests).
     WriteUserInput(Bytes, Option<ByteReservation>),
     SubmitUserInput {
@@ -129,13 +129,13 @@ impl PtyIoActorHandle {
         &self,
         bytes: Bytes,
     ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-        self.try_write_reserved_input(bytes, InputReservation(None))
+        self.try_write_reserved_input(bytes, InputReservation::none())
     }
 
-    /// Reserves an automated request's whole size against the pane's input
-    /// budget, before any side effect of sending it.
+    /// Reserves an automated request's whole size and a command slot, before
+    /// any side effect of sending it.
     pub(crate) fn reserve_api_input(&self, len: usize) -> std::io::Result<InputReservation> {
-        reserve_api_input(&self.input_budget, len)
+        reserve_api_input(&self.input_budget, &self.data_tx, len)
     }
 
     /// Queues input that holds `reservation` until it is written.
@@ -155,10 +155,15 @@ impl PtyIoActorHandle {
             // Nothing to write; never let an empty payload take a queue slot.
             return Ok(());
         }
-        match self
-            .data_tx
-            .try_send(PtyIoDataCommand::WriteUserInput(bytes, reservation.0))
-        {
+        let InputReservation {
+            bytes: byte_reservation,
+            slot,
+        } = reservation;
+        match send_data(
+            &self.data_tx,
+            slot,
+            PtyIoDataCommand::WriteUserInput(bytes, byte_reservation),
+        ) {
             Ok(()) => {
                 self.wake_actor();
                 Ok(())
@@ -219,25 +224,31 @@ impl PtyIoActorHandle {
                 "pty actor closed",
             ));
         }
-        let reservation = reservation.0;
+        let InputReservation {
+            bytes: reservation,
+            slot,
+        } = reservation;
         let (reply_tx, reply_rx) = std_mpsc::channel();
-        self.data_tx
-            .try_send(PtyIoDataCommand::SubmitUserInput {
+        send_data(
+            &self.data_tx,
+            slot,
+            PtyIoDataCommand::SubmitUserInput {
                 text,
                 enter,
                 delay,
                 reply: reply_tx,
                 reservation,
                 fence,
-            })
-            .map_err(|err| match err {
-                mpsc::error::TrySendError::Full(_) => {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "pty input queue is full")
-                }
-                mpsc::error::TrySendError::Closed(_) => {
-                    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pty actor closed")
-                }
-            })?;
+            },
+        )
+        .map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => {
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, "pty input queue is full")
+            }
+            mpsc::error::TrySendError::Closed(_) => {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pty actor closed")
+            }
+        })?;
         self.wake_actor();
         Ok(reply_rx)
     }

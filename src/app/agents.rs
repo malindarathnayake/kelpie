@@ -146,6 +146,17 @@ impl App {
         &mut self,
         params: AgentStartParams,
     ) -> Result<(crate::api::schema::AgentInfo, Vec<String>), AgentStartError> {
+        let prepared = self.prepare_agent_start(params)?;
+        self.launch_prepared_agent(prepared)
+    }
+
+    /// Checks an agent start and reserves its start command's pane input,
+    /// without changing anything. `agent.resume` calls it before it records or
+    /// consumes anything, so a full pane refuses with no side effect.
+    pub(super) fn prepare_agent_start(
+        &self,
+        params: AgentStartParams,
+    ) -> Result<PreparedAgentStart, AgentStartError> {
         let name = params.name;
         if !valid_agent_name(&name) {
             return Err(AgentStartError::InvalidName);
@@ -216,13 +227,49 @@ impl App {
         let reservation = runtime
             .reserve_api_input(bytes.len())
             .map_err(AgentStartError::from_input_error)?;
+        Ok(PreparedAgentStart {
+            name,
+            kind,
+            persisted_agent_session,
+            ws_idx,
+            pane_id,
+            terminal_id,
+            public_pane_id: params.pane_id,
+            bytes,
+            timeout,
+            argv,
+            reservation,
+        })
+    }
 
+    /// Sends a prepared start command and marks the agent as starting.
+    pub(super) fn launch_prepared_agent(
+        &mut self,
+        prepared: PreparedAgentStart,
+    ) -> Result<(crate::api::schema::AgentInfo, Vec<String>), AgentStartError> {
+        let PreparedAgentStart {
+            name,
+            kind,
+            persisted_agent_session,
+            ws_idx,
+            pane_id,
+            terminal_id,
+            public_pane_id,
+            bytes,
+            timeout,
+            argv,
+            reservation,
+        } = prepared;
+        let runtime = self
+            .terminal_runtimes
+            .get(&terminal_id)
+            .ok_or_else(|| AgentStartError::TargetUnavailable(public_pane_id.clone()))?;
         let now = Instant::now();
         let terminal = self
             .state
             .terminals
             .get_mut(&terminal_id)
-            .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
+            .ok_or_else(|| AgentStartError::TargetUnavailable(public_pane_id.clone()))?;
         terminal.begin_managed_agent(name.clone(), kind, now, AGENT_START_SETTLE_DELAY, timeout);
         if let Err(err) = runtime.try_send_reserved_bytes(Bytes::from(bytes), reservation) {
             terminal.clear_agent_name();
@@ -243,7 +290,7 @@ impl App {
 
         let agent = self
             .agent_info(ws_idx, pane_id)
-            .ok_or(AgentStartError::UnavailableAfterSend(params.pane_id))?;
+            .ok_or(AgentStartError::UnavailableAfterSend(public_pane_id))?;
         Ok((agent, argv))
     }
 
@@ -476,6 +523,22 @@ fn live_runtime_agent(runtime: &crate::terminal::TerminalRuntime) -> Option<crat
                 .iter()
                 .find_map(|process| crate::platform::process_agent_hint(process.pid))
         })
+}
+
+/// An agent start that passed every check and holds its pane input
+/// reservation; `launch_prepared_agent` sends it.
+pub(super) struct PreparedAgentStart {
+    name: String,
+    kind: crate::detect::Agent,
+    persisted_agent_session: Option<crate::agent_resume::PersistedAgentSession>,
+    ws_idx: usize,
+    pane_id: crate::layout::PaneId,
+    terminal_id: crate::terminal::TerminalId,
+    public_pane_id: String,
+    bytes: Vec<u8>,
+    timeout: Duration,
+    argv: Vec<String>,
+    reservation: crate::pty::actor::InputReservation,
 }
 
 pub(super) enum AgentStartError {
