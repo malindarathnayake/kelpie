@@ -8894,6 +8894,54 @@ fn api_report_with_a_rejected_id_keeps_the_accepted_session() {
 }
 
 #[test]
+fn api_session_change_without_resume_forgets_the_old_sessions_resume() {
+    let (mut server, public_pane_id, terminal_id, session_a) = pi_session_server();
+    completion_guard_api_report(
+        &mut server,
+        api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
+            pane_id: public_pane_id.clone(),
+            source: "kelpie:pi".into(),
+            agent: "pi".into(),
+            state: api::schema::PaneAgentState::Idle,
+            message: None,
+            seq: Some(11),
+            agent_session_id: None,
+            agent_session_path: Some(session_a.value.clone()),
+            resume_argv: Some(vec!["pi".into(), "--session".into(), "a".into()]),
+        }),
+    );
+    assert!(server.app.state.terminals[&terminal_id]
+        .reported_resume()
+        .is_some());
+
+    let session_b = std::env::current_dir()
+        .unwrap()
+        .join("pi-next.jsonl")
+        .display()
+        .to_string();
+    completion_guard_api_report(
+        &mut server,
+        api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
+            pane_id: public_pane_id,
+            source: "kelpie:pi".into(),
+            agent: "pi".into(),
+            seq: Some(12),
+            agent_session_id: Some("b.dotted".into()),
+            agent_session_path: Some(session_b.clone()),
+            session_start_source: Some("new".into()),
+            resume_argv: Some(vec!["pi".into(), "--session".into(), "b".into()]),
+        }),
+    );
+
+    // B's command went with its rejected id; A's command must not survive
+    // to reopen A on restore, where it would win over B's accepted path.
+    let terminal = &server.app.state.terminals[&terminal_id];
+    assert!(terminal
+        .session_ref_is_current(&crate::agent_resume::AgentSessionRef::path(session_b).unwrap()));
+    assert!(terminal.reported_resume().is_none());
+}
+
+#[test]
 fn api_report_keeps_the_resume_of_a_report_without_session_id() {
     let (writer, _control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);

@@ -1742,6 +1742,7 @@ impl AppState {
             let previous_agent_name = terminal.agent_name.clone();
             let had_completion = terminal.last_agent_completion_seq.is_some() || !previous_seen;
             let resume_revision = terminal.reported_resume_revision();
+            let resume_session = terminal.reported_resume_session();
             let session_ref = |terminal: &crate::terminal::TerminalState| {
                 terminal
                     .current_session_identity()
@@ -1749,7 +1750,7 @@ impl AppState {
             };
             let session_before = supervisor_on.then(|| session_ref(&*terminal)).flatten();
             let mutation = update(terminal);
-            terminal.reconcile_reported_resume();
+            terminal.reconcile_reported_resume(resume_session.as_ref());
             // Resume-only changes return no mutation but must still be saved.
             if terminal.reported_resume_revision() != resume_revision {
                 self.session_dirty = true;
