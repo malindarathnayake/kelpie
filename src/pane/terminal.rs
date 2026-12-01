@@ -256,11 +256,17 @@ pub(crate) struct GhosttyPaneCore {
 
 pub(crate) struct PaneTerminal {
     pub(crate) ghostty: GhosttyPaneTerminal,
+    /// Counts manual input-mode resets, so a saved shell baseline taken
+    /// before one can tell it no longer applies.
+    input_mode_reset_generation: std::sync::atomic::AtomicU64,
 }
 
 impl PaneTerminal {
     pub(crate) fn new(ghostty: GhosttyPaneTerminal) -> Self {
-        Self { ghostty }
+        Self {
+            ghostty,
+            input_mode_reset_generation: std::sync::atomic::AtomicU64::new(0),
+        }
     }
 
     pub fn process_pty_bytes(
@@ -681,6 +687,19 @@ impl PaneTerminal {
     /// all off when it is `None`. Writes nothing to the child process.
     pub(crate) fn restore_input_modes(&self, snapshot: Option<&InputModeSnapshot>) {
         self.ghostty.restore_input_modes(snapshot);
+    }
+
+    /// A user-requested reset of every input mode. Unlike a restore, it also
+    /// advances `input_mode_reset_generation`.
+    pub(crate) fn reset_input_modes(&self) {
+        self.ghostty.restore_input_modes(None);
+        self.input_mode_reset_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    pub(crate) fn input_mode_reset_generation(&self) -> u64 {
+        self.input_mode_reset_generation
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn keyboard_protocol(

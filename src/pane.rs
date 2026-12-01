@@ -532,6 +532,8 @@ struct AgentInputModeGuard {
     /// The shell's modes from just before the current agent was detected.
     before_agent: Option<crate::pane::terminal::InputModeSnapshot>,
     agent_present: bool,
+    /// The terminal's manual reset generation when the snapshots were taken.
+    reset_generation: u64,
 }
 
 impl AgentInputModeGuard {
@@ -551,6 +553,14 @@ impl AgentInputModeGuard {
         agent: Option<Agent>,
         foreground_is_pane_shell: bool,
     ) -> bool {
+        // A manual reset turned every input mode off, so snapshots taken
+        // before it no longer describe the shell; its baseline is now off.
+        let reset_generation = terminal.input_mode_reset_generation();
+        if reset_generation != self.reset_generation {
+            self.reset_generation = reset_generation;
+            self.shell_modes = None;
+            self.before_agent = None;
+        }
         match (self.agent_present, agent.is_some()) {
             (false, true) => {
                 self.before_agent = self.shell_modes.take();
@@ -3617,7 +3627,7 @@ impl PaneRuntime {
     /// Feeds the pane's own parser only; nothing is sent to the child, and the
     /// screen, bracketed paste and cursor-key mode are kept.
     pub fn reset_input_modes(&self) {
-        self.terminal.restore_input_modes(None);
+        self.terminal.reset_input_modes();
     }
 
     /// Reset scroll to live view (offset = 0).
@@ -6241,6 +6251,27 @@ mod tests {
             assert!(guard.sync(&runtime.terminal, None, true));
             assert_eq!(input_modes_of(&runtime), shell, "after {agent:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_manual_reset_is_not_undone_by_the_next_agent_exit() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        let mut guard = AgentInputModeGuard::default();
+        let clean = input_modes_of(&runtime);
+        runtime.test_process_pty_bytes(b"\x1b[=1u");
+        guard.sync(&runtime.terminal, None, true);
+        guard.sync(&runtime.terminal, Some(Agent::Claude), false);
+        runtime.test_process_pty_bytes(b"\x1b[>15u");
+        assert!(guard.sync(&runtime.terminal, None, true));
+        assert_ne!(input_modes_of(&runtime), clean);
+
+        runtime.reset_input_modes();
+        // The next agent starts with no shell-only probe after the reset.
+        guard.sync(&runtime.terminal, Some(Agent::Codex), false);
+        runtime.test_process_pty_bytes(b"\x1b[?1003h\x1b[>7u");
+        assert!(guard.sync(&runtime.terminal, None, true));
+
+        assert_eq!(input_modes_of(&runtime), clean);
     }
 
     #[tokio::test]
