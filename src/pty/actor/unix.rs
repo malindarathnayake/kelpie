@@ -618,6 +618,7 @@ impl PtyIoActorRunner {
 
             self.apply_pending_controls();
 
+            let submission_was_active = self.active_submission.is_some();
             if !self.pending_writes.is_empty() {
                 match self.flush_pending_writes_once() {
                     Ok(Some(boundary)) => self.complete_submission_boundary(boundary),
@@ -629,6 +630,11 @@ impl PtyIoActorRunner {
                 }
             }
             self.schedule_submission_enter();
+            if submission_was_active && self.active_submission.is_none() {
+                // Input that arrived during the submission was not drained and
+                // its wake was already consumed; drain it now rather than poll.
+                continue;
+            }
             if self.active_submission.is_none() && self.pending_handoff.is_some() {
                 continue;
             }
