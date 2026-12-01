@@ -35,6 +35,11 @@ pub(crate) struct HandoffRuntimeState {
     pub initial_history_ansi: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_state: Option<crate::terminal::state::HandoffAgentState>,
+    /// The shell's input modes kept while an agent runs, so the agent's exit
+    /// on the new server restores them. Absent from servers before this
+    /// field, which then restore none, and ignored by them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_input_modes: Option<crate::pane::AgentInputModeHandoff>,
 }
 
 #[cfg(unix)]
@@ -72,6 +77,7 @@ mod tests {
             terminal_title: None,
             initial_history_ansi: None,
             agent_state: None,
+            agent_input_modes: Some(crate::pane::AgentInputModeHandoff::default()),
         }
     }
 
@@ -112,5 +118,62 @@ mod tests {
         let older: PrePrimaryStackState = serde_json::from_slice(&encoded).unwrap();
 
         assert_eq!(older.keyboard_protocol_ansi.as_deref(), Some("\x1b[>7u"));
+    }
+
+    #[test]
+    fn a_state_from_a_server_without_the_input_mode_guard_still_loads() {
+        let mut value = serde_json::to_value(state_with_primary_stack()).unwrap();
+        assert!(value
+            .as_object_mut()
+            .unwrap()
+            .remove("agent_input_modes")
+            .is_some());
+
+        let older: HandoffRuntimeState = serde_json::from_value(value).unwrap();
+
+        assert!(older.agent_input_modes.is_none());
+        assert_eq!(
+            older.primary_keyboard_protocol_ansi.as_deref(),
+            Some("\x1b[=1u")
+        );
+    }
+
+    #[test]
+    fn an_older_server_ignores_the_input_mode_guard() {
+        /// The fields servers before `agent_input_modes` decode, frozen here
+        /// so the new field stays ignorable by them.
+        #[derive(Deserialize)]
+        #[allow(dead_code)] // Only decoding is under test.
+        struct PreInputModeGuardState {
+            pane_id: u32,
+            child_pid: u32,
+            rows: u16,
+            cols: u16,
+            cell_width_px: u32,
+            cell_height_px: u32,
+            #[serde(default)]
+            keyboard_protocol_flags: u16,
+            #[serde(default)]
+            keyboard_protocol_ansi: Option<String>,
+            #[serde(default)]
+            primary_keyboard_protocol_ansi: Option<String>,
+            #[serde(default)]
+            input_state: Option<crate::pane::InputState>,
+            #[serde(default)]
+            terminal_title: Option<String>,
+            #[serde(default)]
+            initial_history_ansi: Option<String>,
+            #[serde(default)]
+            agent_state: Option<serde_json::Value>,
+        }
+
+        let encoded = serde_json::to_vec(&state_with_primary_stack()).unwrap();
+        assert!(String::from_utf8_lossy(&encoded).contains("agent_input_modes"));
+        let older: PreInputModeGuardState = serde_json::from_slice(&encoded).unwrap();
+
+        assert_eq!(
+            older.primary_keyboard_protocol_ansi.as_deref(),
+            Some("\x1b[=1u")
+        );
     }
 }

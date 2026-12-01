@@ -154,7 +154,8 @@ const SHOW_ALTERNATE_SCREEN_ANSI: &str = "\x1b[?47h";
 
 /// The input modes a pane's programs have set: the enabled modes from
 /// `INPUT_MODE_DEC_MODES` plus kitty keyboard flags and modifyOtherKeys.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct InputModeSnapshot {
     enabled_dec_modes: Vec<u16>,
     keyboard: super::kitty_keyboard::KittyKeyboardSnapshot,

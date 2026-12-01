@@ -539,7 +539,8 @@ impl KittyKeyboardTracker {
 
 /// Kitty keyboard flags (with their push stack) and the modifyOtherKeys level
 /// at one moment.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct KittyKeyboardSnapshot {
     stack: Vec<u16>,
     flags: u16,

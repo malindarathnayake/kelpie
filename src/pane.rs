@@ -536,10 +536,44 @@ struct AgentInputModeGuard {
     reset_generation: u64,
 }
 
+/// The part of `AgentInputModeGuard` a server handoff carries, so an agent
+/// that exits after the handoff still gets the shell's modes back. Snapshots
+/// of the shell taken with no agent present are not carried: the new server
+/// takes its own at its first probe.
+#[cfg(unix)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct AgentInputModeHandoff {
+    agent_present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before_agent: Option<crate::pane::terminal::InputModeSnapshot>,
+}
+
 impl AgentInputModeGuard {
     fn for_initial_agent(agent: Option<Agent>) -> Self {
         Self {
             agent_present: agent.is_some(),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(unix)]
+    fn handoff(&self) -> AgentInputModeHandoff {
+        AgentInputModeHandoff {
+            agent_present: self.agent_present,
+            before_agent: self.before_agent.clone(),
+        }
+    }
+
+    /// The guard for a pane imported from `handoff`, or for one from a server
+    /// that carries none. The new server's terminal starts at reset
+    /// generation 0, as does this.
+    #[cfg(unix)]
+    fn from_handoff(handoff: Option<AgentInputModeHandoff>) -> Self {
+        let handoff = handoff.unwrap_or_default();
+        Self {
+            agent_present: handoff.agent_present,
+            before_agent: handoff.before_agent,
             ..Self::default()
         }
     }
@@ -1006,6 +1040,7 @@ fn spawn_basic_detection_task(
     detection_content_seq: Arc<AtomicU64>,
     full_lifecycle_authority_active: Arc<AtomicBool>,
     self_reported_agent_active: Arc<AtomicBool>,
+    input_modes: Arc<Mutex<AgentInputModeGuard>>,
     state_events: mpsc::Sender<AppEvent>,
 ) -> (
     tokio::task::AbortHandle,
@@ -1039,7 +1074,6 @@ fn spawn_basic_detection_task(
         let mut last_codex_prompt_ready = false;
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
-        let mut input_modes = AgentInputModeGuard::default();
 
         loop {
             let sleep_duration = if pending_idle.active() {
@@ -1157,11 +1191,13 @@ fn spawn_basic_detection_task(
                     pane_id,
                 );
                 last_foreground_pgid = tracked_process_group_id;
-                if input_modes.sync(
-                    &terminal,
-                    agent_presence.current_agent(),
-                    foreground_is_pane_shell,
-                ) {
+                if input_modes.lock().is_ok_and(|mut input_modes| {
+                    input_modes.sync(
+                        &terminal,
+                        agent_presence.current_agent(),
+                        foreground_is_pane_shell,
+                    )
+                }) {
                     info!(
                         pane = pane_id.raw(),
                         "restored shell input modes after agent exit"
@@ -1598,6 +1634,9 @@ pub struct PaneRuntime {
     self_reported_agent_active: Arc<AtomicBool>,
     detect_reset_notify: Arc<Notify>,
     pending_release: Arc<Mutex<Option<PendingAgentRelease>>>,
+    /// Shared with the detection task; read by a Unix server handoff.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    input_mode_guard: Arc<Mutex<AgentInputModeGuard>>,
     supervisor_activity: Arc<crate::supervisor::activity::PaneActivity>,
     preserve_processes_on_drop: bool,
     // Task handles for deterministic shutdown
@@ -2508,6 +2547,11 @@ impl PaneRuntime {
             terminal_title: self.terminal_title(),
             initial_history_ansi: None,
             agent_state: None,
+            agent_input_modes: self
+                .input_mode_guard
+                .lock()
+                .ok()
+                .map(|guard| guard.handoff()),
         }
     }
 
@@ -2720,6 +2764,7 @@ impl PaneRuntime {
             terminal_title,
             initial_history_ansi,
             agent_state: _,
+            agent_input_modes,
         } = state;
         let pane_id = PaneId::from_raw(pane_id);
         use std::os::fd::FromRawFd;
@@ -2854,6 +2899,9 @@ impl PaneRuntime {
 
         let full_lifecycle_authority_active = Arc::new(AtomicBool::new(false));
         let self_reported_agent_active = Arc::new(AtomicBool::new(false));
+        let input_mode_guard = Arc::new(Mutex::new(AgentInputModeGuard::from_handoff(
+            agent_input_modes,
+        )));
         let (detect_handle, detect_reset_notify, pending_release) = spawn_basic_detection_task(
             pane_id,
             child_pid.clone(),
@@ -2862,6 +2910,7 @@ impl PaneRuntime {
             detection_content_seq.clone(),
             full_lifecycle_authority_active.clone(),
             self_reported_agent_active.clone(),
+            input_mode_guard.clone(),
             events,
         );
 
@@ -2883,6 +2932,7 @@ impl PaneRuntime {
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
+            input_mode_guard,
             supervisor_activity,
             preserve_processes_on_drop: true,
             compression,
@@ -3054,6 +3104,12 @@ impl PaneRuntime {
         };
 
         // --- Detection task ---
+        // The detection task updates the guard; a server handoff reads it.
+        let input_mode_guard = Arc::new(Mutex::new(AgentInputModeGuard::for_initial_agent(
+            initial_state
+                .detected_agent
+                .filter(|_| agent_detection == AgentDetection::Enabled),
+        )));
         let (detect_handle, detect_reset_notify, pending_release) = if agent_detection
             == AgentDetection::Enabled
         {
@@ -3077,6 +3133,7 @@ impl PaneRuntime {
             let detect_reset = detect_reset_notify.clone();
             let pending_release = Arc::new(Mutex::new(None));
             let pending_release_for_task = pending_release.clone();
+            let input_modes = input_mode_guard.clone();
 
             let handle = tokio::spawn(async move {
                 let mut agent_presence =
@@ -3104,8 +3161,6 @@ impl PaneRuntime {
                 let mut last_codex_prompt_ready = false;
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
-                let mut input_modes =
-                    AgentInputModeGuard::for_initial_agent(initial_state.detected_agent);
 
                 tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -3268,11 +3323,13 @@ impl PaneRuntime {
                                 pane_id,
                             );
                             last_foreground_pgid = tracked_process_group_id;
-                            if input_modes.sync(
-                                &terminal,
-                                agent_presence.current_agent(),
-                                foreground_is_pane_shell,
-                            ) {
+                            if input_modes.lock().is_ok_and(|mut input_modes| {
+                                input_modes.sync(
+                                    &terminal,
+                                    agent_presence.current_agent(),
+                                    foreground_is_pane_shell,
+                                )
+                            }) {
                                 info!(
                                     pane = pane_id.raw(),
                                     "restored shell input modes after agent exit"
@@ -3513,6 +3570,7 @@ impl PaneRuntime {
             self_reported_agent_active,
             detect_reset_notify,
             pending_release,
+            input_mode_guard,
             supervisor_activity,
             preserve_processes_on_drop: false,
             compression,
@@ -4224,6 +4282,7 @@ impl PaneRuntime {
             self.detection_content_seq.clone(),
             self.full_lifecycle_authority_active.clone(),
             self.self_reported_agent_active.clone(),
+            self.input_mode_guard.clone(),
             events,
         );
         self.detect_handle = Some(handle);
@@ -4374,6 +4433,7 @@ impl PaneRuntime {
                 self_reported_agent_active: Arc::new(AtomicBool::new(false)),
                 detect_reset_notify: Arc::new(Notify::new()),
                 pending_release: Arc::new(Mutex::new(None)),
+                input_mode_guard: Arc::default(),
                 supervisor_activity: Arc::new(Default::default()),
                 preserve_processes_on_drop: true,
                 compression,
@@ -5783,6 +5843,7 @@ mod tests {
             full_lifecycle_authority_active: Arc::new(AtomicBool::new(false)),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
+            input_mode_guard: Arc::default(),
             supervisor_activity: Arc::new(Default::default()),
             preserve_processes_on_drop: true,
             compression,
@@ -5824,6 +5885,7 @@ mod tests {
             full_lifecycle_authority_active: Arc::new(AtomicBool::new(false)),
             detect_reset_notify: Arc::new(Notify::new()),
             pending_release: Arc::new(Mutex::new(None)),
+            input_mode_guard: Arc::default(),
             supervisor_activity: Arc::new(Default::default()),
             preserve_processes_on_drop: true,
             compression,
@@ -6279,6 +6341,33 @@ mod tests {
         assert!(guard.sync(&runtime.terminal, None, true));
 
         assert_eq!(input_modes_of(&runtime), clean);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_exit_after_a_handoff_restores_the_shells_input_modes() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        runtime.test_process_pty_bytes(b"\x1b[=1u");
+        let shell = input_modes_of(&runtime);
+        {
+            let mut guard = runtime.input_mode_guard.lock().unwrap();
+            guard.sync(&runtime.terminal, None, true);
+            guard.sync(&runtime.terminal, Some(Agent::Claude), false);
+        }
+        runtime.test_process_pty_bytes(b"\x1b[?1003h\x1b[>15u");
+        let encoded = serde_json::to_vec(&runtime.handoff_runtime_state(1)).unwrap();
+        let state: crate::handoff_runtime::HandoffRuntimeState =
+            serde_json::from_slice(&encoded).unwrap();
+
+        // The new server's terminal holds the handed-over modes, and the agent
+        // is still running at its first probe before it exits.
+        let replacement =
+            PaneRuntime::test_with_screen_bytes(80, 24, b"\x1b[=1u\x1b[?1003h\x1b[>15u");
+        let mut guard = AgentInputModeGuard::from_handoff(state.agent_input_modes);
+        assert!(!guard.sync(&replacement.terminal, Some(Agent::Claude), false));
+        assert!(guard.sync(&replacement.terminal, None, true));
+
+        assert_eq!(input_modes_of(&replacement), shell);
     }
 
     #[tokio::test]
