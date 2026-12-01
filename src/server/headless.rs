@@ -53,6 +53,7 @@ use crate::server::client_accept::{
 use crate::server::client_shell::{
     render_pane_surface as render_client_shell_pane_surface,
     snapshot_with_completions as client_shell_snapshot,
+    snapshot_with_completions_from as client_shell_snapshot_from,
 };
 use crate::server::client_transport::ServerEvent;
 use crate::server::clients::{

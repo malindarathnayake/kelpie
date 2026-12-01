@@ -15,6 +15,7 @@
 - On Linux, sessions with 500 or more panes keep reaping closed pane shells, and on Linux and macOS an interrupted handoff read is retried instead of failing the handoff. (herdr #6107)
 - Host facts retry a failed tool `--version` or PowerShell probe after five minutes, and on a forced refresh, instead of reporting the tool as failed until its executable changes.
 - A pane whose program stops reading its input no longer makes the server buffer typed or sent input without limit. Each pane holds at most 16 MiB of unwritten input; past that, new input waits in the pane's bounded queue, and once that fills, typing, `pane.send_text`, `pane.send_input` and supervised submits fail with a full-queue error until the program reads again, and terminal replies are dropped (and logged) once 32 MiB is pending.
+- A direct terminal observer or attach no longer forces every TUI client onto the full renderer: TUI clients keep sending only changed rows while the observer gets its own frame, and a full render builds the session metadata (which on Linux and macOS queries every pane's working directory) once per pass instead of once per client.
 
 ## [0.2.1] - 2026-11-04
 

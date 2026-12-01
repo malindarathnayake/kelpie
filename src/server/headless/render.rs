@@ -443,17 +443,33 @@ impl HeadlessServer {
     }
 
     pub(super) fn render_and_stream(&mut self) {
-        self.render_and_stream_with_graphics_limit(MAX_GRAPHICS_FRAME_SIZE);
+        self.render_and_stream_with_graphics_limit(MAX_GRAPHICS_FRAME_SIZE, None);
+    }
+
+    /// Full render for only `client_ids`. The retained path uses it for direct
+    /// terminal clients while client-shell recipients stay on retained patches.
+    pub(super) fn render_and_stream_clients(&mut self, client_ids: &HashSet<u64>) {
+        self.render_and_stream_with_graphics_limit(MAX_GRAPHICS_FRAME_SIZE, Some(client_ids));
     }
 
     #[cfg(all(test, unix))]
     pub(super) fn render_and_stream_with_test_graphics_limit(&mut self, max: usize) {
-        self.render_and_stream_with_graphics_limit(max);
+        self.render_and_stream_with_graphics_limit(max, None);
     }
 
-    fn render_and_stream_with_graphics_limit(&mut self, graphics_frame_limit: usize) {
+    fn render_and_stream_with_graphics_limit(
+        &mut self,
+        graphics_frame_limit: usize,
+        only_clients: Option<&HashSet<u64>>,
+    ) {
         let full_started = crate::render_prof::timer();
-        let render_targets = render_targets(&self.clients, self.foreground_client_id);
+        let mut render_targets = render_targets(&self.clients, self.foreground_client_id);
+        if let Some(only_clients) = only_clients {
+            render_targets.retain(|target| only_clients.contains(&target.0));
+            if render_targets.is_empty() {
+                return;
+            }
+        }
 
         if render_targets.is_empty() {
             let (cols, rows) = self.effective_size;
@@ -558,6 +574,9 @@ impl HeadlessServer {
         }
 
         let mut broken_clients: Vec<u64> = Vec::new();
+        // Built on first use and shared by every client-shell recipient of this
+        // pass; rendering pane surfaces does not change session metadata.
+        let mut session_metadata: Option<crate::api::schema::SessionSnapshot> = None;
         for (client_id, (cols, rows), cell_size, _is_foreground, mode) in render_targets {
             #[cfg(unix)]
             if matches!(mode, ClientConnectionMode::TerminalObserve { .. })
@@ -632,8 +651,12 @@ impl HeadlessServer {
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     continue;
                 };
-                let (mut candidate, mut completions) = client_shell_snapshot(
+                let metadata = session_metadata
+                    .get_or_insert_with(|| self.app.session_metadata_snapshot())
+                    .clone();
+                let (mut candidate, mut completions) = client_shell_snapshot_from(
                     &self.app,
+                    metadata,
                     &self.client_shell_boot_id,
                     client.shell_projection_revision,
                     None,

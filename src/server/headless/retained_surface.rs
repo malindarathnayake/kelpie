@@ -224,7 +224,36 @@ fn has_synchronized_pane(app: &app::App, surface: &protocol::PaneSurfaceFrame) -
 impl HeadlessServer {
     /// Applies terminal dirty rows to the committed origin-relative pane surface.
     /// Any presentation or geometry uncertainty falls back to the complete renderer.
+    /// Direct terminal clients (attach/observe) have no retained surface; when
+    /// client-shell recipients take the retained path, those clients alone get
+    /// a full render instead of forcing every recipient onto it.
     pub(super) fn render_retained_pane_surface_and_stream(
+        &mut self,
+        pty_sources: &HashSet<crate::layout::PaneId>,
+    ) -> bool {
+        let terminal_clients: HashSet<u64> =
+            render_targets(&self.clients, self.foreground_client_id)
+                .into_iter()
+                .filter(|target| {
+                    matches!(
+                        target.4,
+                        ClientConnectionMode::TerminalAttach { .. }
+                            | ClientConnectionMode::TerminalObserve { .. }
+                    )
+                })
+                .map(|target| target.0)
+                .collect();
+        if !self.render_retained_shell_surfaces(pty_sources) {
+            return false;
+        }
+        if !terminal_clients.is_empty() {
+            crate::render_prof::event("retained_surface.terminal_clients_full_render");
+            self.render_and_stream_clients(&terminal_clients);
+        }
+        true
+    }
+
+    fn render_retained_shell_surfaces(
         &mut self,
         pty_sources: &HashSet<crate::layout::PaneId>,
     ) -> bool {
@@ -264,10 +293,10 @@ impl HeadlessServer {
         if targets.is_empty() {
             success!("no_active_surface");
         }
-        if targets
-            .iter()
-            .any(|target| !matches!(target.4, ClientConnectionMode::ClientShell))
-        {
+        // Non-shell targets are rendered by the caller; only shell recipients
+        // are patched here. With no shell recipient there is nothing to retain.
+        targets.retain(|target| matches!(target.4, ClientConnectionMode::ClientShell));
+        if targets.is_empty() {
             fallback!("non_shell_target");
         }
 

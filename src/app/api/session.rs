@@ -3,6 +3,11 @@ use crate::app::App;
 
 use super::responses::encode_success;
 
+#[cfg(test)]
+thread_local! {
+    static METADATA_SNAPSHOT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl App {
     pub(super) fn handle_session_snapshot(&mut self, id: String) -> String {
         encode_success(
@@ -18,7 +23,15 @@ impl App {
     }
 
     pub(crate) fn session_metadata_snapshot(&self) -> SessionSnapshot {
+        #[cfg(test)]
+        METADATA_SNAPSHOT_BUILDS.with(|builds| builds.set(builds.get() + 1));
         self.session_snapshot_with_pane_info(Self::pane_metadata)
+    }
+
+    /// Session metadata snapshots built on this thread so far.
+    #[cfg(test)]
+    pub(crate) fn test_metadata_snapshot_builds() -> usize {
+        METADATA_SNAPSHOT_BUILDS.with(std::cell::Cell::get)
     }
 
     fn session_snapshot_with_pane_info(
