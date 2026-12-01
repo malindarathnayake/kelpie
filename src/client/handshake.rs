@@ -112,7 +112,6 @@ fn read_handshake_response(
             stream,
             stopped,
             deadline: Some(deadline),
-            final_peek_used: false,
         },
         MAX_FRAME_SIZE,
     );
