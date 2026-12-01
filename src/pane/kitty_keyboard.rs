@@ -76,6 +76,15 @@ impl KittyKeyboardTracker {
         self.modify_other_keys_level
     }
 
+    /// The keyboard state a program has set up so far, for a later restore.
+    pub(crate) fn snapshot(&self) -> KittyKeyboardSnapshot {
+        KittyKeyboardSnapshot {
+            stack: self.stack.clone(),
+            flags: self.flags,
+            modify_other_keys_level: self.modify_other_keys_level,
+        }
+    }
+
     fn observe_modify_other_keys(&mut self, params: &[u8]) {
         let Some(params) = params.strip_prefix(b">") else {
             return;
@@ -147,6 +156,40 @@ impl KittyKeyboardTracker {
             ansi.push_str(&format!("\x1b[>4;{}m", self.modify_other_keys_level));
         }
         (!ansi.is_empty()).then_some(ansi)
+    }
+}
+
+/// Kitty keyboard flags (with their push stack) and the modifyOtherKeys level
+/// at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct KittyKeyboardSnapshot {
+    stack: Vec<u16>,
+    flags: u16,
+    modify_other_keys_level: u8,
+}
+
+impl KittyKeyboardSnapshot {
+    /// ANSI that rebuilds this state on a terminal whose kitty stack is empty,
+    /// flags are 0 and modifyOtherKeys is off.
+    pub(crate) fn restore_ansi(&self) -> String {
+        let mut ansi = String::new();
+        if self.stack.is_empty() {
+            if self.flags != 0 {
+                ansi.push_str(&format!("\x1b[={}u", self.flags));
+            }
+        } else {
+            let baseline = self.stack[0];
+            if baseline != 0 {
+                ansi.push_str(&format!("\x1b[={baseline}u"));
+            }
+            for flags in self.stack.iter().skip(1).copied().chain([self.flags]) {
+                ansi.push_str(&format!("\x1b[>{flags}u"));
+            }
+        }
+        if self.modify_other_keys_level > 0 {
+            ansi.push_str(&format!("\x1b[>4;{}m", self.modify_other_keys_level));
+        }
+        ansi
     }
 }
 

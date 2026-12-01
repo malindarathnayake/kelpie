@@ -518,6 +518,61 @@ fn clear_osc_evidence_for_agent_transition(terminal: &PaneTerminal, previous_age
     }
 }
 
+/// Keeps the pane shell's input modes across a detected agent's lifetime.
+/// A TUI agent (Claude Code, Codex, Cursor, ...) turns on mouse tracking,
+/// focus reports and keyboard protocols; if it exits without turning them
+/// off, the shell prompt fills with raw mouse and key reports. The modes last
+/// seen while the shell was in front with no agent are kept when an agent is
+/// first detected, and restored once the agent is gone and the shell is in
+/// front again, so modes the shell set itself survive.
+#[derive(Debug, Default)]
+struct AgentInputModeGuard {
+    /// The shell's modes at its most recent probe without an agent.
+    shell_modes: Option<crate::pane::terminal::InputModeSnapshot>,
+    /// The shell's modes from just before the current agent was detected.
+    before_agent: Option<crate::pane::terminal::InputModeSnapshot>,
+    agent_present: bool,
+}
+
+impl AgentInputModeGuard {
+    fn for_initial_agent(agent: Option<Agent>) -> Self {
+        Self {
+            agent_present: agent.is_some(),
+            ..Self::default()
+        }
+    }
+
+    /// Applies one foreground probe. Returns true when it restored modes.
+    /// With no earlier shell snapshot (the pane started with the agent), the
+    /// restore leaves every input mode off.
+    fn sync(
+        &mut self,
+        terminal: &PaneTerminal,
+        agent: Option<Agent>,
+        foreground_is_pane_shell: bool,
+    ) -> bool {
+        match (self.agent_present, agent.is_some()) {
+            (false, true) => {
+                self.before_agent = self.shell_modes.take();
+                self.agent_present = true;
+                false
+            }
+            (true, false) if foreground_is_pane_shell => {
+                self.agent_present = false;
+                terminal.restore_input_modes(self.before_agent.take().as_ref());
+                true
+            }
+            (false, false) if foreground_is_pane_shell => {
+                self.shell_modes = terminal.input_mode_snapshot();
+                false
+            }
+            // An agent stays (or is replaced by another), or a non-shell job is
+            // in front: wait for the shell before touching the modes.
+            _ => false,
+        }
+    }
+}
+
 fn apply_foreground_shell_agent_action(
     agent_presence: &mut AgentDetectionPresence,
     action: ForegroundShellAgentAction,
@@ -970,6 +1025,7 @@ fn spawn_basic_detection_task(
         let mut last_codex_prompt_ready = false;
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
+        let mut input_modes = AgentInputModeGuard::default();
 
         loop {
             let sleep_duration = if pending_idle.active() {
@@ -1087,6 +1143,16 @@ fn spawn_basic_detection_task(
                     pane_id,
                 );
                 last_foreground_pgid = tracked_process_group_id;
+                if input_modes.sync(
+                    &terminal,
+                    agent_presence.current_agent(),
+                    foreground_is_pane_shell,
+                ) {
+                    info!(
+                        pane = pane_id.raw(),
+                        "restored shell input modes after agent exit"
+                    );
+                }
                 if new_agent.is_some() {
                     acquisition_started_at = None;
                     last_content_change_at = None;
@@ -3002,6 +3068,8 @@ impl PaneRuntime {
                 let mut last_codex_prompt_ready = false;
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
+                let mut input_modes =
+                    AgentInputModeGuard::for_initial_agent(initial_state.detected_agent);
 
                 tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -3164,6 +3232,16 @@ impl PaneRuntime {
                                 pane_id,
                             );
                             last_foreground_pgid = tracked_process_group_id;
+                            if input_modes.sync(
+                                &terminal,
+                                agent_presence.current_agent(),
+                                foreground_is_pane_shell,
+                            ) {
+                                info!(
+                                    pane = pane_id.raw(),
+                                    "restored shell input modes after agent exit"
+                                );
+                            }
                             if new_agent.is_some() {
                                 acquisition_started_at = None;
                                 last_content_change_at = None;
@@ -6076,6 +6154,59 @@ mod tests {
 
         assert!(since_check >= PROCESS_RECHECK_IDENTIFIED);
         pane.assert_exit_reported_then_cleared();
+    }
+
+    fn input_modes_of(runtime: &PaneRuntime) -> crate::pane::terminal::InputModeSnapshot {
+        runtime.terminal.input_mode_snapshot().expect("input modes")
+    }
+
+    #[tokio::test]
+    async fn agent_exit_restores_the_shells_input_modes() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        let mut guard = AgentInputModeGuard::default();
+        let clean = input_modes_of(&runtime);
+
+        assert!(!guard.sync(&runtime.terminal, None, true));
+        assert!(!guard.sync(&runtime.terminal, Some(Agent::Claude), false));
+        // The agent turns on any-motion SGR mouse, focus and kitty keyboard
+        // flags, then exits without turning them off.
+        runtime.test_process_pty_bytes(b"\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[>31u");
+        assert_ne!(input_modes_of(&runtime), clean);
+        // Not yet: a non-shell job is in front.
+        assert!(!guard.sync(&runtime.terminal, None, false));
+        assert_ne!(input_modes_of(&runtime), clean);
+
+        assert!(guard.sync(&runtime.terminal, None, true));
+        assert_eq!(input_modes_of(&runtime), clean);
+        assert!(!runtime.mouse_reporting_enabled());
+    }
+
+    #[tokio::test]
+    async fn agent_exit_keeps_modes_the_shell_had_before_the_agent() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        let mut guard = AgentInputModeGuard::default();
+        // The shell itself uses focus reports and kitty flag 1.
+        runtime.test_process_pty_bytes(b"\x1b[?1004h\x1b[=1u");
+        let shell = input_modes_of(&runtime);
+
+        guard.sync(&runtime.terminal, None, true);
+        guard.sync(&runtime.terminal, Some(Agent::Codex), false);
+        runtime.test_process_pty_bytes(b"\x1b[?1000h\x1b[?1006h\x1b[>15u\x1b[>4;2m");
+        // A replacement agent keeps the original pre-agent snapshot.
+        guard.sync(&runtime.terminal, Some(Agent::Claude), false);
+        assert!(guard.sync(&runtime.terminal, None, true));
+
+        assert_eq!(input_modes_of(&runtime), shell);
+    }
+
+    #[tokio::test]
+    async fn agent_present_from_start_exits_to_all_input_modes_off() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        let clean = input_modes_of(&runtime);
+        let mut guard = AgentInputModeGuard::for_initial_agent(Some(Agent::Claude));
+        runtime.test_process_pty_bytes(b"\x1b[?1002h\x1b[?1015h\x1b[>1u");
+        assert!(guard.sync(&runtime.terminal, None, true));
+        assert_eq!(input_modes_of(&runtime), clean);
     }
 
     #[tokio::test]

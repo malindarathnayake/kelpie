@@ -9,6 +9,7 @@
 - The bundled Kelpie skill (`kelpie --skill`) now serves two roles: an agent inside a Kelpie pane and an external supervisor connecting through the CLI. It no longer tells an agent outside a pane to stop. It documents every supervised-write refusal and receipt state, treats pane output as untrusted data, explains the Windows Low-integrity refusal, and tells a supervisor that cannot see the TUI how to ask the owner for a hand-over.
 
 ### Fixed
+- A pane no longer fills with raw mouse and key reports (`[555;12;7M`, `[99;5u`) at the shell prompt after a detected agent such as Claude Code or Codex exits without turning its mouse tracking, focus reporting or keyboard protocol off. When the agent leaves and the shell is back in front, Kelpie restores the input modes the shell had before the agent started.
 - A client that stops reading, such as a suspended attach or a stalled SSH session, no longer makes the server queue stale screens without limit. The server keeps only the latest screen per client and disconnects a client that falls more than 64 MiB behind. (herdr #6097)
 - The built-in terminal theme stays readable on light terminal backgrounds, including the active sidebar row, accent fills and grey labels. Kelpie's delegated tab and the delegate overlay's apply button stay visible too. (herdr #6092)
 - On Windows, removing a worktree that is already being removed reports `worktree_operation_in_progress` instead of telling the caller to retry with force. (herdr #6093)

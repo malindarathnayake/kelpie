@@ -130,6 +130,40 @@ fn decscusr_cursor_shape(style: crate::ghostty::CursorVisualStyle, blinking: boo
     }
 }
 
+/// DEC private modes a program can leave enabled that change how Kelpie
+/// encodes mouse and focus input: X10, normal, button-event and any-event
+/// tracking, UTF-8, SGR, urxvt and SGR-pixel encodings, and focus reporting.
+/// Bracketed paste and application cursor keys are deliberately excluded.
+const INPUT_MODE_DEC_MODES: [u16; 9] = [9, 1000, 1002, 1003, 1005, 1006, 1015, 1016, 1004];
+
+/// Turns every input mode in `INPUT_MODE_DEC_MODES` off, empties the kitty
+/// keyboard stack and sets its flags to 0 (`CSI < 64 u` pops past any stack
+/// a program can build; `CSI = 0 ; 1 u` sets the current flags), and turns
+/// modifyOtherKeys off. No RIS: the screen and other modes are kept.
+const INPUT_MODE_RESET_ANSI: &str = "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?1004l\x1b[<64u\x1b[=0;1u\x1b[>4;0m";
+
+/// The input modes a pane's programs have set: the enabled modes from
+/// `INPUT_MODE_DEC_MODES` plus kitty keyboard flags and modifyOtherKeys.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct InputModeSnapshot {
+    enabled_dec_modes: Vec<u16>,
+    keyboard: super::kitty_keyboard::KittyKeyboardSnapshot,
+}
+
+impl InputModeSnapshot {
+    /// ANSI that resets the input modes and then re-applies this snapshot.
+    fn restore_ansi(snapshot: Option<&Self>) -> String {
+        let mut ansi = String::from(INPUT_MODE_RESET_ANSI);
+        if let Some(snapshot) = snapshot {
+            for mode in &snapshot.enabled_dec_modes {
+                ansi.push_str(&format!("\x1b[?{mode}h"));
+            }
+            ansi.push_str(&snapshot.keyboard.restore_ansi());
+        }
+        ansi
+    }
+}
+
 #[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputState {
@@ -637,6 +671,17 @@ impl PaneTerminal {
     /// Clears retained OSC title/progress evidence on foreground agent change.
     pub fn clear_agent_osc_state(&self) {
         self.ghostty.clear_agent_osc_state()
+    }
+
+    /// The pane's current input modes (see `InputModeSnapshot`).
+    pub(crate) fn input_mode_snapshot(&self) -> Option<InputModeSnapshot> {
+        self.ghostty.input_mode_snapshot()
+    }
+
+    /// Resets the pane's input modes and re-applies `snapshot`, or leaves them
+    /// all off when it is `None`. Writes nothing to the child process.
+    pub(crate) fn restore_input_modes(&self, snapshot: Option<&InputModeSnapshot>) {
+        self.ghostty.restore_input_modes(snapshot);
     }
 
     pub fn keyboard_protocol(
@@ -1350,6 +1395,33 @@ impl GhosttyPaneTerminal {
             .lock()
             .map(|core| core.agent_osc_state.latest_progress().to_owned())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn input_mode_snapshot(&self) -> Option<InputModeSnapshot> {
+        let core = self.core.lock().ok()?;
+        let enabled_dec_modes = INPUT_MODE_DEC_MODES
+            .into_iter()
+            .filter(|mode| core.terminal.mode_get(*mode).unwrap_or(false))
+            .collect();
+        Some(InputModeSnapshot {
+            enabled_dec_modes,
+            keyboard: core.kitty_keyboard.snapshot(),
+        })
+    }
+
+    /// Feeds the reset (and the snapshot's modes) to the pane's own parser,
+    /// like `seed_history_ansi`, so libghostty, the kitty tracker and the key
+    /// encoder agree. Nothing reaches the child process.
+    pub(crate) fn restore_input_modes(&self, snapshot: Option<&InputModeSnapshot>) {
+        let ansi = InputModeSnapshot::restore_ansi(snapshot);
+        let Ok(mut core) = self.core.lock() else {
+            return;
+        };
+        core.kitty_keyboard.observe(ansi.as_bytes());
+        core.terminal.write(ansi.as_bytes());
+        if let Ok(mut key_encoder) = self.key_encoder.lock() {
+            configure_key_encoder(&mut key_encoder, &core.terminal);
+        }
     }
 
     /// Clears retained OSC title/progress evidence when the pane's foreground
@@ -5479,6 +5551,89 @@ mod tests {
             let key = crate::input::TerminalKey::new(crossterm::event::KeyCode::Enter, modifiers);
             assert_eq!(pane.encode_terminal_key(key), expected, "{modifiers:?}");
         }
+    }
+
+    fn input_mode_test_pane() -> GhosttyPaneTerminal {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        GhosttyPaneTerminal::new(terminal, tx).unwrap()
+    }
+
+    fn mode_on(pane: &GhosttyPaneTerminal, mode: u16) -> bool {
+        pane.core
+            .lock()
+            .unwrap()
+            .terminal
+            .mode_get(mode)
+            .unwrap_or(false)
+    }
+
+    fn kitty_flags(pane: &GhosttyPaneTerminal) -> u8 {
+        pane.core
+            .lock()
+            .unwrap()
+            .terminal
+            .kitty_keyboard_flags()
+            .unwrap()
+    }
+
+    #[test]
+    fn libghostty_accepts_every_input_mode_reset_sequence() {
+        let pane = input_mode_test_pane();
+        for mode in INPUT_MODE_DEC_MODES {
+            pane.seed_history_ansi(&format!("\x1b[?{mode}h"));
+            assert!(
+                mode_on(&pane, mode),
+                "libghostty does not track mode {mode}"
+            );
+        }
+        pane.seed_history_ansi("\x1b[>1u\x1b[>5u\x1b[>4;2m");
+        assert_eq!(kitty_flags(&pane), 5);
+        assert_eq!(pane.modify_other_keys_level(), 2);
+
+        pane.restore_input_modes(None);
+
+        for mode in INPUT_MODE_DEC_MODES {
+            assert!(!mode_on(&pane, mode), "mode {mode} survived the reset");
+        }
+        assert_eq!(kitty_flags(&pane), 0);
+        assert_eq!(pane.modify_other_keys_level(), 0);
+        // The kitty stack is empty too: a program's later pop finds no flags.
+        pane.seed_history_ansi("\x1b[<u");
+        assert_eq!(kitty_flags(&pane), 0);
+        let snapshot = pane.input_mode_snapshot().unwrap();
+        assert_eq!(snapshot, InputModeSnapshot::default());
+    }
+
+    #[test]
+    fn input_mode_reset_keeps_screen_bracketed_paste_and_cursor_keys() {
+        let pane = input_mode_test_pane();
+        pane.seed_history_ansi("KEEP\x1b[?2004h\x1b[?1h\x1b[?1003h");
+        pane.restore_input_modes(None);
+        assert!(mode_on(&pane, crate::ghostty::MODE_BRACKETED_PASTE));
+        assert!(mode_on(&pane, crate::ghostty::MODE_APPLICATION_CURSOR_KEYS));
+        assert!(!mode_on(&pane, 1003));
+        let text = pane.visible_text();
+        assert!(text.contains("KEEP"), "{text:?}");
+    }
+
+    #[test]
+    fn input_mode_restore_reapplies_a_snapshot() {
+        let pane = input_mode_test_pane();
+        pane.seed_history_ansi("\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[=1u\x1b[>3u");
+        let shell = pane.input_mode_snapshot().unwrap();
+
+        pane.seed_history_ansi("\x1b[?1003h\x1b[?1016h\x1b[>31u\x1b[>4;2m");
+        pane.restore_input_modes(Some(&shell));
+
+        assert_eq!(pane.input_mode_snapshot().unwrap(), shell);
+        assert!(mode_on(&pane, 1000) && mode_on(&pane, 1006) && mode_on(&pane, 1004));
+        assert!(!mode_on(&pane, 1003) && !mode_on(&pane, 1016));
+        assert_eq!(kitty_flags(&pane), 3);
+        assert_eq!(pane.modify_other_keys_level(), 0);
+        // The shell's own pop still lands on its baseline flags.
+        pane.seed_history_ansi("\x1b[<u");
+        assert_eq!(kitty_flags(&pane), 1);
     }
 
     #[test]
