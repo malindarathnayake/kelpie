@@ -42,7 +42,23 @@ struct SharedState {
     snapshot: Option<Arc<HostFacts>>,
     generation: u64,
     refresh_requested: bool,
+    /// Sequence of the latest forced-refresh request.
+    refresh_seq: u64,
+    /// Highest request sequence a forced collect has served. A waiter returns
+    /// only once this reaches its own request, so a non-forced pass already in
+    /// flight when it asked cannot satisfy it.
+    refreshed_seq: u64,
     stop: bool,
+}
+
+/// Publishes a snapshot; `served_refresh` is the request sequence a forced
+/// collect consumed before it ran.
+fn publish_snapshot(state: &mut SharedState, facts: Arc<HostFacts>, served_refresh: Option<u64>) {
+    state.snapshot = Some(facts);
+    state.generation = state.generation.wrapping_add(1);
+    if let Some(seq) = served_refresh {
+        state.refreshed_seq = state.refreshed_seq.max(seq);
+    }
 }
 
 impl Shared {
@@ -127,6 +143,7 @@ fn run_worker(shared: &Shared, probes: &dyn HostProbes, interval: Duration, stat
     }
     let mut collector = Collector::new(probes, interval.as_secs(), state_dir.to_path_buf());
     let mut force = false;
+    let mut serving: Option<u64> = None;
     loop {
         let mono_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let facts = Arc::new(collector.collect(probes, mono_ms, wall_clock_ms(), force));
@@ -134,8 +151,7 @@ fn run_worker(shared: &Shared, probes: &dyn HostProbes, interval: Duration, stat
             tracing::debug!(err = %err, "failed to write host facts file");
         }
         let mut state = shared.lock();
-        state.snapshot = Some(facts);
-        state.generation = state.generation.wrapping_add(1);
+        publish_snapshot(&mut state, facts, serving.take());
         shared.changed.notify_all();
 
         let deadline = Instant::now() + interval;
@@ -145,6 +161,7 @@ fn run_worker(shared: &Shared, probes: &dyn HostProbes, interval: Duration, stat
             }
             if state.refresh_requested {
                 state.refresh_requested = false;
+                serving = Some(state.refresh_seq);
                 force = true;
                 break;
             }
@@ -225,14 +242,17 @@ pub(crate) fn api_response(id: String, refresh: bool) -> String {
 fn wait_for_snapshot(shared: &Shared, refresh: bool, wait: Duration) -> Option<Arc<HostFacts>> {
     let deadline = Instant::now() + wait;
     let mut state = shared.lock();
-    let start_generation = state.generation;
-    if refresh {
+    let wanted_refresh = if refresh {
+        state.refresh_seq = state.refresh_seq.wrapping_add(1);
         state.refresh_requested = true;
         shared.changed.notify_all();
-    }
+        state.refresh_seq
+    } else {
+        0
+    };
     loop {
         let fresh_enough = if refresh {
-            state.generation != start_generation
+            state.refreshed_seq >= wanted_refresh
         } else {
             state.snapshot.is_some()
         };

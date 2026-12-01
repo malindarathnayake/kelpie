@@ -180,15 +180,65 @@ fn refresh_wait_returns_new_generation() {
                 .0;
         }
         state.refresh_requested = false;
+        let served = state.refresh_seq;
         let mut facts = sample_facts();
         facts.refreshed_at_ms += 1;
-        state.snapshot = Some(Arc::new(facts));
-        state.generation += 1;
+        publish_snapshot(&mut state, Arc::new(facts), Some(served));
         worker.changed.notify_all();
     });
     let facts = wait_for_snapshot(&shared, true, Duration::from_secs(10)).expect("snapshot");
     assert_eq!(facts.refreshed_at_ms, sample_facts().refreshed_at_ms + 1);
     handle.join().expect("worker");
+}
+
+#[test]
+fn forced_refresh_ignores_a_non_forced_pass_already_in_flight() {
+    let shared = Arc::new(Shared::default());
+    shared.lock().snapshot = Some(Arc::new(sample_facts()));
+    let waiter_shared = Arc::clone(&shared);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let facts = wait_for_snapshot(&waiter_shared, true, Duration::from_secs(10));
+        done_tx.send(facts).expect("report");
+    });
+    let started = Instant::now();
+    while shared.lock().refresh_seq == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "waiter never asked"
+        );
+        std::thread::yield_now();
+    }
+
+    // A non-forced collect that started before the request publishes first.
+    let mut stale = sample_facts();
+    stale.refreshed_at_ms += 1;
+    {
+        let mut state = shared.lock();
+        publish_snapshot(&mut state, Arc::new(stale), None);
+        shared.changed.notify_all();
+    }
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a non-forced pass must not answer a forced refresh"
+    );
+
+    // The worker then consumes the request and publishes the forced pass.
+    let mut forced = sample_facts();
+    forced.refreshed_at_ms += 2;
+    {
+        let mut state = shared.lock();
+        state.refresh_requested = false;
+        let served = state.refresh_seq;
+        publish_snapshot(&mut state, Arc::new(forced), Some(served));
+        shared.changed.notify_all();
+    }
+    let facts = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("waiter returns")
+        .expect("snapshot");
+    assert_eq!(facts.refreshed_at_ms, sample_facts().refreshed_at_ms + 2);
+    waiter.join().expect("waiter joins");
 }
 
 #[test]
