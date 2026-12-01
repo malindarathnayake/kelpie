@@ -790,7 +790,19 @@ mod windows {
         write_tx: std_mpsc::Sender<PtyIoWriteCommand>,
         accepting: Arc<Mutex<InputAcceptance>>,
     ) {
-        while let Some(command) = data_rx.recv().await {
+        // Input that arrives while a submission is in flight waits here, in
+        // order, so the bounded command channel keeps draining and typing is
+        // not refused behind a submission stalled on a child that is not
+        // reading. Interactive input is unbounded by design.
+        let mut deferred = std::collections::VecDeque::new();
+        loop {
+            let command = match deferred.pop_front() {
+                Some(command) => command,
+                None => match data_rx.recv().await {
+                    Some(command) => command,
+                    None => break,
+                },
+            };
             match command {
                 PtyIoDataCommand::WriteUserInput(bytes, reservation) => {
                     // The reservation travels with the bytes to the writer.
@@ -823,7 +835,7 @@ mod windows {
                     } else {
                         let text_deadline =
                             deadline.and_then(|deadline| deadline.checked_sub(delay));
-                        async {
+                        let submission = async {
                             write_fenced_submission_part(
                                 &write_tx,
                                 text,
@@ -844,8 +856,15 @@ mod windows {
                                 tokio::time::sleep(delay).await;
                             }
                             write_submission_part(&write_tx, enter, None, Some(&accepting)).await
+                        };
+                        tokio::pin!(submission);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                result = &mut submission => break result,
+                                Some(command) = data_rx.recv() => deferred.push_back(command),
+                            }
                         }
-                        .await
                     };
                     let failed = result.as_ref().is_err_and(|err| {
                         err.kind() != std::io::ErrorKind::TimedOut
@@ -1678,6 +1697,73 @@ mod windows {
             run_writer(&mut writer, write_rx);
             assert!(completion.try_recv().unwrap().is_ok());
             assert_eq!(budget.used(), 0);
+        }
+
+        #[tokio::test]
+        async fn input_behind_a_stalled_submission_keeps_draining_in_order() {
+            let (data_tx, mut data_rx) = mpsc::channel(2);
+            let (write_tx, write_rx) = std_mpsc::channel();
+            let (reply_tx, reply_rx) = std_mpsc::channel();
+            data_tx
+                .try_send(PtyIoDataCommand::SubmitUserInput {
+                    text: Bytes::from_static(b"prompt"),
+                    enter: Bytes::from_static(b"\r"),
+                    delay: Duration::ZERO,
+                    deadline: None,
+                    reply: reply_tx,
+                    reservation: None,
+                    fence: None,
+                })
+                .unwrap();
+            let forwarder = tokio::spawn(async move {
+                run_input_forwarder(&mut data_rx, write_tx, input_acceptance(true)).await
+            });
+            let PtyIoWriteCommand::SubmissionPart { bytes, reply, .. } =
+                next_write_command(&write_rx).await
+            else {
+                panic!("the submission text comes first");
+            };
+            assert_eq!(bytes, b"prompt".as_slice());
+
+            // The text write is stalled. Far more input than the channel holds
+            // still gets in.
+            for index in 0..10u8 {
+                let give_up = Instant::now() + Duration::from_secs(2);
+                loop {
+                    match data_tx.try_send(user_input(Bytes::from(vec![b'a' + index]))) {
+                        Ok(()) => break,
+                        Err(mpsc::error::TrySendError::Full(_)) if Instant::now() < give_up => {
+                            tokio::task::yield_now().await;
+                        }
+                        Err(err) => panic!("typed input refused behind a submission: {err}"),
+                    }
+                }
+            }
+            assert!(
+                write_rx.try_recv().is_err(),
+                "input waits behind the submission"
+            );
+
+            reply.send(Ok(())).unwrap();
+            let PtyIoWriteCommand::SubmissionPart { bytes, reply, .. } =
+                next_write_command(&write_rx).await
+            else {
+                panic!("Enter follows the text");
+            };
+            assert_eq!(bytes, b"\r".as_slice());
+            reply.send(Ok(())).unwrap();
+            for index in 0..10u8 {
+                let PtyIoWriteCommand::Write(bytes, _) = next_write_command(&write_rx).await else {
+                    panic!("typed input follows the submission");
+                };
+                assert_eq!(bytes, Bytes::from(vec![b'a' + index]), "order is kept");
+            }
+            assert!(reply_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .is_ok());
+            drop(data_tx);
+            forwarder.await.unwrap();
         }
 
         #[test]

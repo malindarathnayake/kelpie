@@ -1792,7 +1792,14 @@ impl PaneRuntimeIo {
                         reservation,
                     );
                     #[cfg(unix)]
-                    return actor.queue_reserved_submission(text, enter, delay, fence, reservation);
+                    return actor.queue_reserved_submission(
+                        text,
+                        enter,
+                        delay,
+                        deadline,
+                        fence,
+                        reservation,
+                    );
                 }
                 #[cfg(windows)]
                 return match fence {
@@ -1807,16 +1814,7 @@ impl PaneRuntimeIo {
                 };
                 #[cfg(unix)]
                 {
-                    let _ = deadline;
-                    match fence {
-                        None => actor.queue_user_input_submission(text, enter, delay),
-                        Some(fence) => actor.queue_fenced_user_input_submission(
-                            text,
-                            enter,
-                            delay,
-                            Some(fence),
-                        ),
-                    }
+                    actor.queue_fenced_user_input_submission(text, enter, delay, deadline, fence)
                 }
             }
             #[cfg(test)]

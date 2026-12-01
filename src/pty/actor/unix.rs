@@ -83,6 +83,9 @@ pub(super) enum PtyIoDataCommand {
         text: Bytes,
         enter: Bytes,
         delay: Duration,
+        /// The caller stops waiting here; a submission that cannot start its
+        /// text by `deadline - delay` is refused instead of written late.
+        deadline: Option<Instant>,
         reply: std_mpsc::Sender<std::io::Result<()>>,
         /// Admission reservation for text and Enter, held until the reply.
         reservation: Option<ByteReservation>,
@@ -189,7 +192,7 @@ impl PtyIoActorHandle {
         enter: Bytes,
         delay: Duration,
     ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
-        self.queue_fenced_user_input_submission(text, enter, delay, None)
+        self.queue_fenced_user_input_submission(text, enter, delay, None, None)
     }
 
     /// Fork: as `queue_user_input_submission`, with an optional write-boundary fence.
@@ -198,10 +201,11 @@ impl PtyIoActorHandle {
         text: Bytes,
         enter: Bytes,
         delay: Duration,
+        deadline: Option<Instant>,
         fence: Option<crate::supervisor::fence::SubmitFence>,
     ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
         let reservation = self.reserve_api_input(text.len() + enter.len())?;
-        self.queue_reserved_submission(text, enter, delay, fence, reservation)
+        self.queue_reserved_submission(text, enter, delay, deadline, fence, reservation)
     }
 
     /// As `queue_fenced_user_input_submission`, with text and Enter already
@@ -211,6 +215,7 @@ impl PtyIoActorHandle {
         text: Bytes,
         enter: Bytes,
         delay: Duration,
+        deadline: Option<Instant>,
         fence: Option<crate::supervisor::fence::SubmitFence>,
         reservation: InputReservation,
     ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
@@ -236,6 +241,7 @@ impl PtyIoActorHandle {
                 text,
                 enter,
                 delay,
+                deadline,
                 reply: reply_tx,
                 reservation,
                 fence,
@@ -493,6 +499,7 @@ impl PtyIoActor {
                 ActorState::Running
             },
             pending_writes: VecDeque::new(),
+            deferred_data: VecDeque::new(),
             response_budget: ByteBudget::new(MAX_PENDING_RESPONSE_BYTES),
             current_write_offset: 0,
             active_submission: None,
@@ -528,6 +535,11 @@ struct PtyIoActorRunner {
     control_rx: std_mpsc::Receiver<PtyIoControlCommand>,
     state: ActorState,
     pending_writes: VecDeque<PendingWrite>,
+    /// Commands taken off `data_rx` while a submission is active, in arrival
+    /// order. They run after the submission, so the bounded channel keeps
+    /// draining (typing is not refused behind a stalled submission) and order
+    /// is kept. Interactive input is unbounded by design.
+    deferred_data: VecDeque<PtyIoDataCommand>,
     /// Budget for terminal responses, separate from user input so input never
     /// crowds out a reply. Each queued response holds a reservation.
     response_budget: Arc<ByteBudget>,
@@ -545,6 +557,9 @@ struct PtyIoActorRunner {
 struct ActiveSubmission {
     enter: Bytes,
     delay: Duration,
+    /// The text must start writing by then (the caller's deadline minus the
+    /// Enter delay), as on Windows; later it is refused with `TimedOut`.
+    text_deadline: Option<Instant>,
     phase: SubmissionPhase,
     reply: std_mpsc::Sender<std::io::Result<()>>,
     fence: Option<crate::supervisor::fence::SubmitFence>,
@@ -566,6 +581,9 @@ enum SubmissionBoundary {
     Enter,
     /// Fork: the text part was dropped by its fence before any byte was written.
     Fenced,
+    /// The text could not start before the submission's deadline; dropped
+    /// with no byte written.
+    Expired,
 }
 
 enum SubmissionPhase {
@@ -705,6 +723,7 @@ impl PtyIoActorRunner {
             return true;
         }
         if self.active_submission.is_some() {
+            self.defer_data_commands();
             return false;
         }
         if let Some(reply) = self.pending_handoff.take() {
@@ -734,12 +753,27 @@ impl PtyIoActorRunner {
         should_exit
     }
 
+    /// Moves everything queued on `data_rx` behind the active submission.
+    fn defer_data_commands(&mut self) {
+        while let Ok(command) = self.data_rx.try_recv() {
+            self.deferred_data.push_back(command);
+        }
+    }
+
+    /// The next data command: deferred ones first, in order, then the channel.
+    fn next_data_command(&mut self) -> Result<PtyIoDataCommand, DataTryRecvError> {
+        match self.deferred_data.pop_front() {
+            Some(command) => Ok(command),
+            None => self.data_rx.try_recv(),
+        }
+    }
+
     fn drain_data_commands(&mut self) -> bool {
         let mut should_exit = false;
         loop {
-            // Input is bounded at admission (`try_write_user_input`), so the
-            // whole channel can be drained without growing past the cap.
-            match self.data_rx.try_recv() {
+            // Automated input is bounded at admission (`reserve_api_input`);
+            // interactive input is unbounded by design.
+            match self.next_data_command() {
                 Ok(command) => {
                     if self.handle_data_command(command) {
                         should_exit = true;
@@ -770,11 +804,18 @@ impl PtyIoActorRunner {
                 text,
                 enter,
                 delay,
+                deadline,
                 reply,
                 reservation,
                 fence,
             } => {
-                if self.state == ActorState::Running {
+                if deadline.is_some_and(|deadline| {
+                    deadline.saturating_duration_since(Instant::now()) <= delay
+                }) {
+                    // Too late to write the text and wait out the delay before
+                    // the caller gives up: refuse, releasing the reservation.
+                    let _ = reply.send(Err(input_submission_timed_out()));
+                } else if self.state == ActorState::Running {
                     // The text part travels with the text write and is released
                     // once it is written; the Enter part stays with the submission.
                     let mut reservation = reservation;
@@ -794,6 +835,7 @@ impl PtyIoActorRunner {
                     self.active_submission = Some(ActiveSubmission {
                         enter,
                         delay,
+                        text_deadline: deadline.and_then(|deadline| deadline.checked_sub(delay)),
                         phase,
                         reply,
                         fence,
@@ -917,7 +959,7 @@ impl PtyIoActorRunner {
     }
 
     fn drain_pre_quiesce_commands(&mut self) {
-        while let Ok(command) = self.data_rx.try_recv() {
+        while let Ok(command) = self.next_data_command() {
             if self.handle_data_command(command) {
                 break;
             }
@@ -1033,6 +1075,11 @@ impl PtyIoActorRunner {
                         .send(Err(crate::supervisor::fence::fenced_error()));
                 }
             }
+            SubmissionBoundary::Expired => {
+                if let Some(submission) = self.active_submission.take() {
+                    let _ = submission.reply.send(Err(input_submission_timed_out()));
+                }
+            }
         }
     }
 
@@ -1081,6 +1128,11 @@ impl PtyIoActorRunner {
     fn close_input_queue(&mut self) {
         self.data_rx.close();
         self.fail_active_submission(input_submission_closed_error());
+        for command in std::mem::take(&mut self.deferred_data) {
+            if let PtyIoDataCommand::SubmitUserInput { reply, .. } = command {
+                let _ = reply.send(Err(input_submission_closed_error()));
+            }
+        }
         while let Some(command) = self.data_rx.blocking_recv() {
             if let PtyIoDataCommand::SubmitUserInput { reply, .. } = command {
                 let _ = reply.send(Err(input_submission_closed_error()));
@@ -1101,6 +1153,19 @@ impl PtyIoActorRunner {
             {
                 self.pop_pending_write();
                 return Ok(Some(SubmissionBoundary::Fenced));
+            }
+            // A text queued behind other writes past its start deadline is
+            // dropped with no byte written, like the Windows writer does.
+            if self.current_write_offset == 0
+                && write.boundary == Some(SubmissionBoundary::Text)
+                && self
+                    .active_submission
+                    .as_ref()
+                    .and_then(|submission| submission.text_deadline)
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                self.pop_pending_write();
+                return Ok(Some(SubmissionBoundary::Expired));
             }
             let chunk = &write.bytes[self.current_write_offset..];
             match self.file.as_ref().write(chunk) {
@@ -1197,6 +1262,13 @@ impl PtyIoActorRunner {
     }
 }
 
+fn input_submission_timed_out() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "input submission timed out before the write started",
+    )
+}
+
 fn input_submission_closed_error() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::BrokenPipe,
@@ -1278,6 +1350,7 @@ mod tests {
             control_rx,
             state: ActorState::Running,
             pending_writes: VecDeque::new(),
+            deferred_data: VecDeque::new(),
             response_budget: ByteBudget::new(MAX_PENDING_RESPONSE_BYTES),
             current_write_offset: 0,
             active_submission: None,
@@ -1365,6 +1438,114 @@ mod tests {
     }
 
     #[test]
+    fn input_behind_an_active_submission_is_drained_and_kept_in_order() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        let (data_tx, data_rx) = mpsc::channel(2);
+        runner.data_rx = data_rx;
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        assert!(
+            !runner.handle_data_command(PtyIoDataCommand::SubmitUserInput {
+                text: Bytes::new(),
+                enter: Bytes::from_static(b"\r"),
+                delay: Duration::from_secs(60),
+                deadline: None,
+                reply: reply_tx,
+                reservation: None,
+                fence: None,
+            })
+        );
+        // More input than the channel holds arrives while the submission waits.
+        for byte in b"abcde" {
+            data_tx
+                .try_send(user_input(Bytes::copy_from_slice(&[*byte])))
+                .expect("the actor keeps draining behind the submission");
+            // What `drain_commands` does while a submission is active.
+            runner.defer_data_commands();
+        }
+        assert!(
+            runner.pending_writes.is_empty(),
+            "nothing passes the submission"
+        );
+        assert_eq!(runner.deferred_data.len(), 5);
+
+        // The submission finishes; the deferred input follows, in order.
+        let submission = runner.active_submission.take().unwrap();
+        let _ = submission.reply.send(Ok(()));
+        assert!(reply_rx.try_recv().unwrap().is_ok());
+        assert!(!runner.drain_data_commands());
+        let written: Vec<Bytes> = runner
+            .pending_writes
+            .iter()
+            .map(|write| write.bytes.clone())
+            .collect();
+        assert_eq!(
+            written,
+            vec![
+                Bytes::from_static(b"a"),
+                Bytes::from_static(b"b"),
+                Bytes::from_static(b"c"),
+                Bytes::from_static(b"d"),
+                Bytes::from_static(b"e"),
+            ]
+        );
+    }
+
+    #[test]
+    fn expired_submission_is_refused_without_writing() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        let budget = ByteBudget::new(MAX_PENDING_INPUT_BYTES);
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        assert!(
+            !runner.handle_data_command(PtyIoDataCommand::SubmitUserInput {
+                text: Bytes::from_static(b"late"),
+                enter: Bytes::from_static(b"\r"),
+                delay: Duration::from_millis(100),
+                deadline: Some(Instant::now() + Duration::from_millis(50)),
+                reply: reply_tx,
+                reservation: budget.try_reserve(5),
+                fence: None,
+            })
+        );
+        assert_eq!(
+            reply_rx.try_recv().unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert!(runner.active_submission.is_none());
+        assert!(runner.pending_writes.is_empty());
+        assert_eq!(
+            budget.used(),
+            0,
+            "the refused submission releases its bytes"
+        );
+    }
+
+    #[test]
+    fn submission_text_queued_past_its_deadline_is_dropped_unwritten() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        let (reply_tx, reply_rx) = std_mpsc::channel();
+        assert!(
+            !runner.handle_data_command(PtyIoDataCommand::SubmitUserInput {
+                text: Bytes::from_static(b"late"),
+                enter: Bytes::from_static(b"\r"),
+                delay: Duration::ZERO,
+                deadline: Some(Instant::now() + Duration::from_millis(20)),
+                reply: reply_tx,
+                reservation: None,
+                fence: None,
+            })
+        );
+        std::thread::sleep(Duration::from_millis(40));
+        let boundary = runner.flush_pending_writes_once().unwrap();
+        assert_eq!(boundary, Some(SubmissionBoundary::Expired));
+        runner.complete_submission_boundary(SubmissionBoundary::Expired);
+        assert_eq!(
+            reply_rx.try_recv().unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert!(runner.pending_writes.is_empty());
+    }
+
+    #[test]
     fn submission_text_reservation_is_released_at_its_write_boundary() {
         let (mut runner, _peer) = actor_runner_for_unit_test();
         let budget = ByteBudget::new(MAX_PENDING_INPUT_BYTES);
@@ -1374,6 +1555,7 @@ mod tests {
                 text: Bytes::from_static(b"prompt"),
                 enter: Bytes::from_static(b"\r"),
                 delay: Duration::from_secs(60),
+                deadline: None,
                 reply: reply_tx,
                 reservation: budget.try_reserve(7),
                 fence: None,
@@ -1498,6 +1680,7 @@ mod tests {
                 Bytes::from_static(b"fenced"),
                 Bytes::from_static(b"\r"),
                 Duration::ZERO,
+                None,
                 Some(fence),
             )
             .expect("submission queued");
@@ -1527,6 +1710,7 @@ mod tests {
         assert!(
             !runner.handle_data_command(PtyIoDataCommand::SubmitUserInput {
                 reservation: None,
+                deadline: None,
                 text: Bytes::from_static(b"fenced"),
                 enter: Bytes::from_static(b"\r"),
                 delay: Duration::ZERO,
@@ -2108,6 +2292,7 @@ mod tests {
             control_rx,
             state: ActorState::Running,
             pending_writes: VecDeque::new(),
+            deferred_data: VecDeque::new(),
             response_budget: ByteBudget::new(MAX_PENDING_RESPONSE_BYTES),
             current_write_offset: 0,
             active_submission: None,
@@ -2242,6 +2427,7 @@ mod tests {
             control_rx,
             state: ActorState::Running,
             pending_writes: VecDeque::new(),
+            deferred_data: VecDeque::new(),
             response_budget: ByteBudget::new(MAX_PENDING_RESPONSE_BYTES),
             current_write_offset: 0,
             active_submission: None,
