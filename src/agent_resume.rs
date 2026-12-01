@@ -372,7 +372,7 @@ pub fn valid_resume_session_id(id: &str) -> bool {
 /// [`valid_resume_session_id`], or for Letta only `default:<agent id>` with a valid agent
 /// id: the Letta hook reports its default conversation that way, and `plan` splits it into
 /// separate arguments.
-fn valid_agent_session_id(agent: &str, id: &str) -> bool {
+pub(crate) fn valid_agent_session_id(agent: &str, id: &str) -> bool {
     valid_resume_session_id(id)
         || (agent == "letta"
             && id

@@ -8699,6 +8699,84 @@ fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     );
 }
 
+fn api_report_response(server: &mut HeadlessServer, method: api::schema::Method) -> String {
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: "session-id-probe".into(),
+            method,
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+    response_rx
+        .recv_timeout(Duration::from_millis(100))
+        .unwrap()
+}
+
+#[test]
+fn api_report_rejects_a_supplied_invalid_session_id_and_records_nothing() {
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, pane_id) = completion_guard_server(writer);
+    let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+    let state_report = |source: &str, agent: &str, seq: u64, session_id: Option<&str>| {
+        api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
+            pane_id: public_pane_id.clone(),
+            source: source.into(),
+            agent: agent.into(),
+            state: api::schema::PaneAgentState::Idle,
+            message: None,
+            seq: Some(seq),
+            agent_session_id: session_id.map(String::from),
+            agent_session_path: None,
+            resume_argv: Some(vec![agent.into(), "--resume".into(), "next".into()]),
+        })
+    };
+
+    // The dotted id would otherwise be dropped while the report still
+    // succeeded and kept its resume command.
+    let response = api_report_response(
+        &mut server,
+        state_report("prime-agent", "prime-agent", 1, Some("bad.id")),
+    );
+    assert!(response.contains("invalid_session_id"), "{response}");
+    assert!(server.app.state.terminals[&terminal_id]
+        .reported_resume()
+        .is_none());
+    let session_report =
+        api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
+            pane_id: public_pane_id.clone(),
+            source: "kelpie:codex".into(),
+            agent: "codex".into(),
+            seq: Some(2),
+            agent_session_id: Some("-flag".into()),
+            agent_session_path: None,
+            session_start_source: None,
+            resume_argv: Some(vec!["codex".into(), "resume".into(), "x".into()]),
+        });
+    let response = api_report_response(&mut server, session_report);
+    assert!(response.contains("invalid_session_id"), "{response}");
+    let terminal = &server.app.state.terminals[&terminal_id];
+    assert!(terminal.current_session_identity().is_none());
+    assert!(terminal.reported_resume().is_none());
+
+    // An omitted id is still fine, and its resume command is kept.
+    completion_guard_api_report(
+        &mut server,
+        state_report("prime-agent", "prime-agent", 3, None),
+    );
+    assert_eq!(
+        server.app.state.terminals[&terminal_id]
+            .reported_resume()
+            .unwrap()
+            .argv,
+        vec!["prime-agent", "--resume", "next"]
+    );
+}
+
 #[test]
 fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
     let (writer, _control_rx, _render_rx) = test_client_writer();

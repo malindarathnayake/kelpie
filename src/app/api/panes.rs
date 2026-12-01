@@ -1596,6 +1596,11 @@ impl App {
         if let Err(message) = validate_optional_resume_argv(params.resume_argv.as_deref()) {
             return encode_error(id, "invalid_resume_argv", message);
         }
+        if let Err(message) =
+            validate_optional_session_id(&agent_label, params.agent_session_id.as_deref())
+        {
+            return encode_error(id, "invalid_session_id", message);
+        }
         let report_is_newer = self
             .pane_terminal(ws_idx, pane_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
@@ -1640,6 +1645,11 @@ impl App {
         };
         if let Err(message) = validate_optional_resume_argv(params.resume_argv.as_deref()) {
             return encode_error(id, "invalid_resume_argv", message);
+        }
+        if let Err(message) =
+            validate_optional_session_id(&agent_label, params.agent_session_id.as_deref())
+        {
+            return encode_error(id, "invalid_session_id", message);
         }
         let report_is_newer = self
             .pane_terminal(ws_idx, pane_id)
@@ -2372,6 +2382,17 @@ fn invalid_agent(id: String) -> String {
 
 fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> {
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
+}
+
+/// A supplied session id must be one Kelpie can keep; the report is refused
+/// rather than applied without it. An omitted id is fine.
+fn validate_optional_session_id(agent: &str, session_id: Option<&str>) -> Result<(), String> {
+    match session_id {
+        Some(session_id) if !crate::agent_resume::valid_agent_session_id(agent, session_id) => {
+            Err("agent_session_id must be 1 to 256 letters, digits, '_' or '-' and must not start with '-'".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
