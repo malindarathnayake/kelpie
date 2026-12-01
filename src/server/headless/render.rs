@@ -803,13 +803,13 @@ impl HeadlessServer {
                         continue;
                     }
                     let render_started = crate::render_prof::timer();
-                    // Beside retained client-shell recipients, leave the dirty
-                    // rows for their next patch instead of consuming them here.
+                    // Direct terminal clients never consume the pane's dirty rows:
+                    // they redraw the whole viewport anyway, and a TUI client's
+                    // next retained patch depends on rows written after its own
+                    // draw, in this pass or a filtered one.
                     let (buffer, cursor) =
                         crate::server::render_stream::render_terminal_virtual_with_dirty(
-                            runtime,
-                            area,
-                            only_clients.is_none(),
+                            runtime, area, false,
                         );
                     crate::render_prof::duration_since(
                         "full_render.render_terminal_virtual",
