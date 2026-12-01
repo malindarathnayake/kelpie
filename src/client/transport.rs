@@ -115,6 +115,9 @@ pub(super) fn server_reader_thread(
 
 /// Base poll interval for `PollBackoff` on platforms that poll client streams.
 const CLIENT_STREAM_POLL_BASE: Duration = Duration::from_millis(2);
+/// Longest idle poll for a client stream: its first frame after an idle
+/// stretch (for example the echo of a keystroke) waits at most this long.
+const CLIENT_STREAM_POLL_MAX: Duration = Duration::from_millis(4);
 
 pub(super) struct EndpointReader<'a> {
     pub(super) stream: &'a mut LocalStream,
@@ -126,26 +129,29 @@ impl io::Read for EndpointReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         // Each read starts at the short poll interval (data just arrived or a
         // frame is in progress) and backs off only while the stream stays idle.
-        let backoff = crate::platform::PollBackoff::new(CLIENT_STREAM_POLL_BASE);
+        let backoff =
+            crate::platform::PollBackoff::with_max(CLIENT_STREAM_POLL_BASE, CLIENT_STREAM_POLL_MAX);
         let mut send_epoch = CLIENT_SEND_EPOCH.load(Ordering::Relaxed);
         loop {
             if self.stopped.load(Ordering::Acquire) {
                 return Ok(0);
             }
-            let remaining = match self.deadline {
-                Some(deadline) => {
-                    deadline
-                        .checked_duration_since(Instant::now())
-                        .ok_or_else(|| {
-                            io::Error::new(io::ErrorKind::TimedOut, "handshake response timed out")
-                        })?
-                }
-                None => Duration::from_millis(100),
-            };
+            // Peek before checking the deadline, so data that arrived during
+            // the last sleep is read even when that sleep ended at the deadline.
+            let remaining = self
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()));
             match crate::ipc::poll_local_stream_read_count(self.stream, buffer)? {
                 crate::ipc::LocalStreamReadCount::Data(count) => return Ok(count),
                 crate::ipc::LocalStreamReadCount::Closed => return Ok(0),
                 crate::ipc::LocalStreamReadCount::Pending => {
+                    if remaining.is_some_and(|remaining| remaining.is_zero()) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "handshake response timed out",
+                        ));
+                    }
+                    let remaining = remaining.unwrap_or(Duration::from_millis(100));
                     let current_epoch = CLIENT_SEND_EPOCH.load(Ordering::Relaxed);
                     if current_epoch != send_epoch {
                         send_epoch = current_epoch;
@@ -190,6 +196,54 @@ pub(super) fn write_to_server(
     msg: &ClientMessage,
 ) -> io::Result<()> {
     stream.send_client_message(msg)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    #[cfg(unix)]
+    use interprocess::local_socket::traits::Listener as _;
+    use std::io::{Read as _, Write as _};
+
+    #[test]
+    fn data_already_waiting_is_read_even_at_the_deadline() {
+        let path = std::env::temp_dir().join(format!(
+            "kelpie-deadline-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
+        let mut client = crate::ipc::connect_local_stream(&path).unwrap();
+        let mut server = listener.accept().unwrap();
+        let _ = std::fs::remove_file(&path);
+        server.write_all(b"hello").unwrap();
+        server.flush().unwrap();
+        crate::ipc::set_local_stream_polling(&mut client, true).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut buffer = [0u8; 16];
+        // Give the bytes time to arrive, then read with a deadline already past.
+        std::thread::sleep(Duration::from_millis(50));
+        let count = EndpointReader {
+            stream: &mut client,
+            stopped: &stopped,
+            deadline: Some(Instant::now()),
+        }
+        .read(&mut buffer)
+        .expect("data waiting at the deadline is still read");
+        assert_eq!(&buffer[..count], b"hello");
+
+        let err = EndpointReader {
+            stream: &mut client,
+            stopped: &stopped,
+            deadline: Some(Instant::now()),
+        }
+        .read(&mut buffer)
+        .expect_err("an empty stream past its deadline times out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
 }
 
 #[cfg(all(test, unix))]

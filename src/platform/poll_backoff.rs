@@ -20,8 +20,18 @@ pub(crate) const FAST_EMPTY_POLLS: u32 = 50;
 /// Sleep before the next peek after `empty_polls` consecutive empty peeks:
 /// `base` for the first `FAST_EMPTY_POLLS`, then doubling up to
 /// `MAX_POLL_INTERVAL` (never below `base`).
+#[cfg(test)]
 pub(crate) fn poll_backoff_delay(base: Duration, empty_polls: u32) -> Duration {
-    let max = MAX_POLL_INTERVAL.max(base);
+    poll_backoff_delay_capped(base, MAX_POLL_INTERVAL, empty_polls)
+}
+
+/// As `poll_backoff_delay`, growing only up to `max` (never below `base`).
+pub(crate) fn poll_backoff_delay_capped(
+    base: Duration,
+    max: Duration,
+    empty_polls: u32,
+) -> Duration {
+    let max = max.max(base);
     if empty_polls < FAST_EMPTY_POLLS {
         return base;
     }
@@ -33,13 +43,21 @@ pub(crate) fn poll_backoff_delay(base: Duration, empty_polls: u32) -> Duration {
 #[derive(Debug)]
 pub(crate) struct PollBackoff {
     base: Duration,
+    max: Duration,
     empty_polls: AtomicU32,
 }
 
 impl PollBackoff {
     pub(crate) const fn new(base: Duration) -> Self {
+        Self::with_max(base, MAX_POLL_INTERVAL)
+    }
+
+    /// A backoff that grows only to `max`, for readers whose first byte after
+    /// an idle stretch is latency sensitive.
+    pub(crate) const fn with_max(base: Duration, max: Duration) -> Self {
         Self {
             base,
+            max,
             empty_polls: AtomicU32::new(0),
         }
     }
@@ -52,7 +70,7 @@ impl PollBackoff {
                 Some(count.saturating_add(1))
             })
             .unwrap_or(u32::MAX);
-        poll_backoff_delay(self.base, empty_polls)
+        poll_backoff_delay_capped(self.base, self.max, empty_polls)
     }
 
     /// Data moved: return to the base interval.
@@ -94,6 +112,16 @@ mod tests {
     fn base_above_the_cap_is_kept() {
         let base = Duration::from_millis(100);
         assert_eq!(poll_backoff_delay(base, FAST_EMPTY_POLLS + 10), base);
+    }
+
+    #[test]
+    fn capped_backoff_stops_at_its_own_maximum() {
+        let backoff = PollBackoff::with_max(BASE, Duration::from_millis(4));
+        for _ in 0..FAST_EMPTY_POLLS {
+            backoff.next_delay();
+        }
+        assert_eq!(backoff.next_delay(), Duration::from_millis(4));
+        assert_eq!(backoff.next_delay(), Duration::from_millis(4));
     }
 
     #[test]
