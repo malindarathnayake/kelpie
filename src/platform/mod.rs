@@ -568,6 +568,9 @@ pub(crate) use unix_common::{
 mod client_state;
 pub(crate) use client_state::{create_private_state_file, replace_file, sync_parent_directory};
 
+mod poll_backoff;
+pub(crate) use poll_backoff::PollBackoff;
+
 mod host_probe;
 #[cfg(windows)]
 pub(crate) use host_probe::classify_docker_ping_response;

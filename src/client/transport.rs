@@ -1,5 +1,15 @@
 use super::*;
+use std::sync::atomic::AtomicU64;
 use std::time::Instant;
+
+/// Bumped whenever this client sends a message. Endpoint readers drop back to
+/// the short poll interval when it changes, so the server's reply to a
+/// keystroke after an idle stretch is not picked up late.
+static CLIENT_SEND_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(in crate::client) fn note_client_send() {
+    CLIENT_SEND_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
 
 pub(super) fn start_endpoint_transport(
     stream: LocalStream,
@@ -103,6 +113,9 @@ pub(super) fn server_reader_thread(
     }
 }
 
+/// Base poll interval for `PollBackoff` on platforms that poll client streams.
+const CLIENT_STREAM_POLL_BASE: Duration = Duration::from_millis(2);
+
 pub(super) struct EndpointReader<'a> {
     pub(super) stream: &'a mut LocalStream,
     pub(super) stopped: &'a AtomicBool,
@@ -111,6 +124,10 @@ pub(super) struct EndpointReader<'a> {
 
 impl io::Read for EndpointReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        // Each read starts at the short poll interval (data just arrived or a
+        // frame is in progress) and backs off only while the stream stays idle.
+        let backoff = crate::platform::PollBackoff::new(CLIENT_STREAM_POLL_BASE);
+        let mut send_epoch = CLIENT_SEND_EPOCH.load(Ordering::Relaxed);
         loop {
             if self.stopped.load(Ordering::Acquire) {
                 return Ok(0);
@@ -129,7 +146,12 @@ impl io::Read for EndpointReader<'_> {
                 crate::ipc::LocalStreamReadCount::Data(count) => return Ok(count),
                 crate::ipc::LocalStreamReadCount::Closed => return Ok(0),
                 crate::ipc::LocalStreamReadCount::Pending => {
-                    crate::platform::wait_client_stream_readable(self.stream, remaining)?;
+                    let current_epoch = CLIENT_SEND_EPOCH.load(Ordering::Relaxed);
+                    if current_epoch != send_epoch {
+                        send_epoch = current_epoch;
+                        backoff.reset();
+                    }
+                    crate::platform::wait_client_stream_readable(self.stream, remaining, &backoff)?;
                 }
             }
         }
@@ -140,6 +162,7 @@ pub(in crate::client) fn write_to_local_server(
     stream: &mut LocalStream,
     msg: &ClientMessage,
 ) -> io::Result<()> {
+    note_client_send();
     protocol::write_message(stream, msg).map_err(|error| io::Error::other(error.to_string()))
 }
 

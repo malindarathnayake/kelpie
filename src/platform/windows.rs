@@ -90,13 +90,35 @@ pub(crate) fn shutdown_client_stream(stream: &crate::ipc::LocalStream) -> std::i
     }
 }
 
-pub(crate) struct ChildPipe(std::fs::File);
+/// Sleep between empty peeks of a child stdout/stderr pipe while traffic is recent.
+const CHILD_PIPE_POLL_INTERVAL: Duration = Duration::from_millis(2);
+/// Bumped on every successful `ChildPipe` write (input forwarded to a remote
+/// process). Readers reset their backoff when it changes, so the echo of a
+/// keystroke sent after an idle stretch is read at the short interval.
+static CHILD_PIPE_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) struct ChildPipe {
+    file: std::fs::File,
+    /// Read-side idle backoff; reset when a read returns data or input is written.
+    backoff: super::PollBackoff,
+    seen_writes: std::sync::atomic::AtomicU64,
+}
 
 impl ChildPipe {
     pub(crate) fn new_reader(pipe: impl Into<OwnedHandle>) -> std::io::Result<Self> {
         // Rust's stdout/stderr handles lack permission to change pipe mode. Peek before
         // reading instead; each pipe has exactly one reader.
-        Ok(Self(std::fs::File::from(pipe.into())))
+        Ok(Self::from_file(std::fs::File::from(pipe.into())))
+    }
+
+    fn from_file(file: std::fs::File) -> Self {
+        Self {
+            file,
+            backoff: super::PollBackoff::new(CHILD_PIPE_POLL_INTERVAL),
+            seen_writes: std::sync::atomic::AtomicU64::new(
+                CHILD_PIPE_WRITES.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+        }
     }
 
     pub(crate) fn new_writer(pipe: impl Into<OwnedHandle>) -> std::io::Result<Self> {
@@ -108,11 +130,23 @@ impl ChildPipe {
         {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Self(file))
+        Ok(Self::from_file(file))
     }
 
-    pub(crate) fn wait(&self, _writing: bool) -> std::io::Result<()> {
-        std::thread::sleep(Duration::from_millis(2));
+    pub(crate) fn wait(&self, writing: bool) -> std::io::Result<()> {
+        // A full write pipe has pending data behind it, so keep it fast; an
+        // empty read pipe backs off while it stays idle.
+        let delay = if writing {
+            CHILD_PIPE_POLL_INTERVAL
+        } else {
+            use std::sync::atomic::Ordering;
+            let writes = CHILD_PIPE_WRITES.load(Ordering::Relaxed);
+            if self.seen_writes.swap(writes, Ordering::Relaxed) != writes {
+                self.backoff.reset();
+            }
+            self.backoff.next_delay()
+        };
+        std::thread::sleep(delay);
         Ok(())
     }
 }
@@ -126,7 +160,7 @@ impl std::io::Read for ChildPipe {
         let mut available = 0;
         if unsafe {
             PeekNamedPipe(
-                self.0.as_raw_handle(),
+                self.file.as_raw_handle(),
                 null_mut(),
                 0,
                 null_mut(),
@@ -146,14 +180,19 @@ impl std::io::Read for ChildPipe {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
         let count = buffer.len().min(available as usize);
-        self.0.read(&mut buffer[..count])
+        self.backoff.reset();
+        self.file.read(&mut buffer[..count])
     }
 }
 
 impl std::io::Write for ChildPipe {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        match self.0.write(buffer) {
+        match self.file.write(buffer) {
             Ok(0) if !buffer.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
+            Ok(written) => {
+                CHILD_PIPE_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(written)
+            }
             result => result,
         }
     }
@@ -455,6 +494,8 @@ impl RemoteBridgeWake {
 
     pub(crate) fn wait(&self, _stream: &crate::ipc::LocalStream) -> std::io::Result<()> {
         // Synchronous named pipes still use peek-before-read polling on Windows.
+        // This stream carries keystrokes upstream, so it keeps the short fixed
+        // interval: nothing can reset a backoff before the keystroke is read.
         std::thread::sleep(Duration::from_millis(1));
         Ok(())
     }
@@ -463,10 +504,13 @@ impl RemoteBridgeWake {
 pub(crate) fn wait_client_stream_readable(
     _stream: &crate::ipc::LocalStream,
     timeout: Duration,
+    backoff: &super::PollBackoff,
 ) -> std::io::Result<()> {
     // Sync named pipes have no read timeout. The caller peeks before each read and checks its
     // cancellation flag between polls, including when a frame arrives in several fragments.
-    std::thread::sleep(timeout.min(Duration::from_millis(2)));
+    // The sleep starts short and grows while the stream stays idle; the caller resets it
+    // whenever data arrives.
+    std::thread::sleep(timeout.min(backoff.next_delay()));
     Ok(())
 }
 

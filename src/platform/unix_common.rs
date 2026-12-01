@@ -190,6 +190,7 @@ pub(crate) fn write_client_stream(
 pub(crate) fn wait_client_stream_readable(
     stream: &crate::ipc::LocalStream,
     timeout: std::time::Duration,
+    _backoff: &super::PollBackoff,
 ) -> std::io::Result<()> {
     use std::os::fd::{AsFd as _, AsRawFd as _};
     let crate::ipc::LocalStream::UdSocket(stream) = stream;

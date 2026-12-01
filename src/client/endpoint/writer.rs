@@ -146,7 +146,9 @@ impl EndpointTransport for NativeEndpointTransport {
         }
         self.enqueue_frame(frame).inspect_err(|_| {
             self.queued_bytes.fetch_sub(len, Ordering::AcqRel);
-        })
+        })?;
+        crate::client::transport::note_client_send();
+        Ok(())
     }
 
     fn disconnect(&mut self) {
