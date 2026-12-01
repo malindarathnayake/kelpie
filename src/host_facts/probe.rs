@@ -4,11 +4,13 @@
 //! fixed arguments (no shell, no interpolation), a null stdin, a capped stdout,
 //! and a hard timeout after which the child is killed and reaped.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::platform::{DockerEnginePing, HostOsInfo};
@@ -137,7 +139,45 @@ fn candidate_metadata(path: &Path) -> Option<std::fs::Metadata> {
     Some(std::fs::metadata(path).unwrap_or(link))
 }
 
-/// Runs `program args` with a hard timeout. `configure` may only add
+/// Stdout readers still blocked after their probe returned, by program. A
+/// helper process that inherited the probe's stdout keeps its reader thread
+/// and pipe handle alive; that program is not probed again until the reader
+/// exits, so failed-probe retries cannot pile up stuck readers.
+static LINGERING_READERS: OnceLock<Mutex<HashMap<PathBuf, Arc<AtomicBool>>>> = OnceLock::new();
+
+fn lingering_readers() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Arc<AtomicBool>>> {
+    LINGERING_READERS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// True while an earlier probe of `program` still has a blocked reader.
+fn reader_still_lingering(program: &Path) -> bool {
+    let mut readers = lingering_readers();
+    readers.retain(|_, alive| alive.load(Ordering::Acquire));
+    readers.contains_key(program)
+}
+
+/// Remembers a reader that outlived its probe.
+fn note_lingering_reader(program: &Path, alive: &Arc<AtomicBool>) {
+    if alive.load(Ordering::Acquire) {
+        lingering_readers().insert(program.to_path_buf(), Arc::clone(alive));
+    }
+}
+
+/// Clears the reader's liveness flag however its thread ends.
+struct ReaderAlive(Arc<AtomicBool>);
+
+impl Drop for ReaderAlive {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Runs `program args` with a hard timeout. A program whose previous probe
+/// left a reader blocked (see `LINGERING_READERS`) is reported as timed out
+/// without being started. `configure` may only add
 /// environment for tests; production passes a no-op.
 pub(crate) fn run_bounded(
     program: &Path,
@@ -147,6 +187,9 @@ pub(crate) fn run_bounded(
 ) -> ProbeRun {
     if !program.is_absolute() {
         return ProbeRun::SpawnFailed;
+    }
+    if reader_still_lingering(program) {
+        return ProbeRun::TimedOut;
     }
     let mut command = crate::noninteractive_process::command(program);
     // Run from the program's own directory, never the server's cwd (often a cloned
@@ -166,8 +209,12 @@ pub(crate) fn run_bounded(
     };
 
     let (output_tx, output_rx) = mpsc::channel();
+    let reader_alive = Arc::new(AtomicBool::new(false));
     if let Some(stdout) = child.stdout.take() {
+        reader_alive.store(true, Ordering::Release);
+        let alive = ReaderAlive(Arc::clone(&reader_alive));
         let spawned = crate::thread_spawn::spawn_named("kelpie-host-probe-out", move || {
+            let _alive = alive;
             let mut buffer = Vec::new();
             let _ = stdout.take(STDOUT_LIMIT as u64).read_to_end(&mut buffer);
             let _ = output_tx.send(buffer);
@@ -192,9 +239,17 @@ pub(crate) fn run_bounded(
         let _ = child.kill();
         // Reap so no zombie or orphaned handle outlives the probe.
         let _ = child.wait();
+        // A killed child closes its end at once; a reader still blocked after
+        // the grace period is held by a helper that inherited the pipe.
+        if output_rx.recv_timeout(READER_GRACE).is_err() {
+            note_lingering_reader(program, &reader_alive);
+        }
         return ProbeRun::TimedOut;
     };
-    let stdout = output_rx.recv_timeout(READER_GRACE).unwrap_or_default();
+    let stdout = output_rx.recv_timeout(READER_GRACE).unwrap_or_else(|_| {
+        note_lingering_reader(program, &reader_alive);
+        Vec::new()
+    });
     ProbeRun::Exited {
         success: status.success(),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -332,6 +387,28 @@ mod tests {
             "a dangling symlink still counts as present"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn program_with_a_lingering_reader_is_not_probed_again_until_it_exits() {
+        let program = std::env::temp_dir().join(format!(
+            "kelpie-host-facts-lingering-{}.exe",
+            std::process::id()
+        ));
+        let alive = Arc::new(AtomicBool::new(true));
+        note_lingering_reader(&program, &alive);
+        // Not started at all: a missing program would otherwise fail to spawn.
+        assert_eq!(
+            run_bounded(&program, &["--version"], Duration::from_secs(1), |_| {}),
+            ProbeRun::TimedOut
+        );
+        alive.store(false, Ordering::Release);
+        assert_eq!(
+            run_bounded(&program, &["--version"], Duration::from_secs(1), |_| {}),
+            ProbeRun::SpawnFailed,
+            "probing resumes once the reader exits"
+        );
+        assert!(!reader_still_lingering(&program));
     }
 
     #[test]
