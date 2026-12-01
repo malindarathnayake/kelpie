@@ -559,7 +559,11 @@ impl AgentInputModeGuard {
             }
             (true, false) if foreground_is_pane_shell => {
                 self.agent_present = false;
-                terminal.restore_input_modes(self.before_agent.take().as_ref());
+                let restored = self.before_agent.take();
+                terminal.restore_input_modes(restored.as_ref());
+                // The restored modes are the shell's again, so a next agent
+                // started before another shell-only probe saves them too.
+                self.shell_modes = restored;
                 true
             }
             (false, false) if foreground_is_pane_shell => {
@@ -6220,6 +6224,23 @@ mod tests {
         assert!(guard.sync(&runtime.terminal, None, true));
 
         assert_eq!(input_modes_of(&runtime), shell);
+    }
+
+    #[tokio::test]
+    async fn back_to_back_agents_both_restore_the_shells_input_modes() {
+        let runtime = PaneRuntime::test_with_screen_bytes(80, 24, b"");
+        let mut guard = AgentInputModeGuard::default();
+        runtime.test_process_pty_bytes(b"\x1b[=1u");
+        let shell = input_modes_of(&runtime);
+        guard.sync(&runtime.terminal, None, true);
+
+        for agent in [Agent::Claude, Agent::Codex] {
+            // No shell-only probe between the two agents.
+            guard.sync(&runtime.terminal, Some(agent), false);
+            runtime.test_process_pty_bytes(b"\x1b[?1003h\x1b[>15u");
+            assert!(guard.sync(&runtime.terminal, None, true));
+            assert_eq!(input_modes_of(&runtime), shell, "after {agent:?}");
+        }
     }
 
     #[tokio::test]
