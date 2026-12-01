@@ -517,6 +517,24 @@ impl KittyKeyboardTracker {
         .restore_ansi();
         (!ansi.is_empty()).then_some(ansi)
     }
+
+    /// ANSI that rebuilds the primary screen's kitty stack while the
+    /// alternate screen is showing, to apply before the new terminal enters
+    /// the alternate screen. `None` on the primary screen, where
+    /// `replay_ansi` already covers it, or when the primary stack is empty.
+    #[cfg(unix)]
+    pub(crate) fn primary_replay_ansi(&self) -> Option<String> {
+        if !self.alternate_active {
+            return None;
+        }
+        let ansi = KittyKeyboardSnapshot {
+            stack: self.primary.stack.clone(),
+            flags: self.primary.flags,
+            modify_other_keys_level: 0,
+        }
+        .restore_ansi();
+        (!ansi.is_empty()).then_some(ansi)
+    }
 }
 
 /// Kitty keyboard flags (with their push stack) and the modifyOtherKeys level
@@ -689,6 +707,18 @@ mod tests {
         assert_eq!(tracker.modify_other_keys_level(), 0);
         #[cfg(unix)]
         assert_eq!(tracker.replay_ansi(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replays_the_primary_stack_only_while_the_alternate_screen_shows() {
+        let mut tracker = KittyKeyboardTracker::default();
+        tracker.observe(b"\x1b[=1u\x1b[>4;2m");
+        assert_eq!(tracker.primary_replay_ansi(), None);
+
+        tracker.observe(b"\x1b[?1049h\x1b[>7u");
+        assert_eq!(tracker.primary_replay_ansi().as_deref(), Some("\x1b[=1u"));
+        assert_eq!(tracker.replay_ansi().as_deref(), Some("\x1b[>7u\x1b[>4;2m"));
     }
 
     #[test]

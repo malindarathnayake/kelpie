@@ -21,6 +21,12 @@ pub(crate) struct HandoffRuntimeState {
     pub keyboard_protocol_flags: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard_protocol_ansi: Option<String>,
+    /// The primary screen's kitty stack when `input_state` shows the
+    /// alternate screen; `keyboard_protocol_ansi` then holds the alternate
+    /// screen's. Absent from servers before this field, which then lose it,
+    /// and ignored by them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_keyboard_protocol_ansi: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_state: Option<crate::pane::InputState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,4 +51,66 @@ pub(crate) struct ImportedHandoffRuntime {
     pub master_fd: std::os::fd::RawFd,
     #[cfg(unix)]
     pub state: HandoffRuntimeState,
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn state_with_primary_stack() -> HandoffRuntimeState {
+        HandoffRuntimeState {
+            pane_id: 1,
+            child_pid: 2,
+            rows: 24,
+            cols: 80,
+            cell_width_px: 8,
+            cell_height_px: 16,
+            keyboard_protocol_flags: 7,
+            keyboard_protocol_ansi: Some("\x1b[>7u".into()),
+            primary_keyboard_protocol_ansi: Some("\x1b[=1u".into()),
+            input_state: None,
+            terminal_title: None,
+            initial_history_ansi: None,
+            agent_state: None,
+        }
+    }
+
+    #[test]
+    fn a_state_from_a_server_without_the_primary_stack_still_loads() {
+        let mut value = serde_json::to_value(state_with_primary_stack()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("primary_keyboard_protocol_ansi");
+
+        let older: HandoffRuntimeState = serde_json::from_value(value).unwrap();
+
+        assert!(older.primary_keyboard_protocol_ansi.is_none());
+        assert_eq!(older.keyboard_protocol_ansi.as_deref(), Some("\x1b[>7u"));
+    }
+
+    #[test]
+    fn an_older_server_ignores_the_primary_stack() {
+        /// The fields servers before `primary_keyboard_protocol_ansi` decode,
+        /// frozen here so the new field stays ignorable by them.
+        #[derive(Deserialize)]
+        #[allow(dead_code)] // Only decoding is under test.
+        struct PrePrimaryStackState {
+            pane_id: u32,
+            child_pid: u32,
+            rows: u16,
+            cols: u16,
+            cell_width_px: u32,
+            cell_height_px: u32,
+            #[serde(default)]
+            keyboard_protocol_flags: u16,
+            #[serde(default)]
+            keyboard_protocol_ansi: Option<String>,
+        }
+
+        let encoded = serde_json::to_vec(&state_with_primary_stack()).unwrap();
+        let older: PrePrimaryStackState = serde_json::from_slice(&encoded).unwrap();
+
+        assert_eq!(older.keyboard_protocol_ansi.as_deref(), Some("\x1b[>7u"));
+    }
 }

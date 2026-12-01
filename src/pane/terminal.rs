@@ -737,6 +737,11 @@ impl PaneTerminal {
             .filter(|ansi| !ansi.is_empty())
     }
 
+    #[cfg(unix)]
+    pub fn kitty_keyboard_primary_state_ansi(&self) -> Option<String> {
+        self.ghostty.kitty_keyboard_primary_state_ansi()
+    }
+
     pub fn encode_terminal_key(&self, key: crate::input::TerminalKey) -> Vec<u8> {
         self.ghostty.encode_terminal_key(key)
     }
@@ -1978,6 +1983,13 @@ impl GhosttyPaneTerminal {
     pub fn kitty_keyboard_state_ansi(&self) -> Option<String> {
         let core = self.core.lock().ok()?;
         core.kitty_keyboard.replay_ansi()
+    }
+
+    /// The primary screen's kitty stack while the alternate screen shows.
+    #[cfg(unix)]
+    pub fn kitty_keyboard_primary_state_ansi(&self) -> Option<String> {
+        let core = self.core.lock().ok()?;
+        core.kitty_keyboard.primary_replay_ansi()
     }
 
     pub fn bracketed_paste_enabled(&self) -> bool {
@@ -5549,6 +5561,41 @@ mod tests {
             Some(crate::input::KeyboardProtocol::Kitty { flags: 5 })
         );
         assert_eq!(encoded, b"\x1b[13;2u");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ghostty_keyboard_protocol_state_replays_both_screens_stacks() {
+        let (tx, _rx) = mpsc::channel(4);
+        let terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let pane = GhosttyPaneTerminal::new(terminal, tx.clone()).unwrap();
+        let pane_id = PaneId::from_raw(1);
+        pane.process_pty_bytes(pane_id, 0, b"\x1b[=1u\x1b[?1049h\x1b[>7u", &tx);
+
+        // The handoff order: the primary stack, the input state (which
+        // enters the alternate screen), then the active screen's stack.
+        let (restored_tx, _restored_rx) = mpsc::channel(4);
+        let restored_terminal = crate::ghostty::Terminal::new(80, 24, 0).unwrap();
+        let restored = GhosttyPaneTerminal::new(restored_terminal, restored_tx).unwrap();
+        restored.seed_keyboard_protocol_ansi(&pane.kitty_keyboard_primary_state_ansi().unwrap());
+        restored.seed_handoff_input_state(pane.input_state().unwrap());
+        restored.seed_keyboard_protocol_ansi(&pane.kitty_keyboard_state_ansi().unwrap());
+        assert_eq!(
+            restored.keyboard_protocol(),
+            Some(crate::input::KeyboardProtocol::Kitty { flags: 7 })
+        );
+
+        let (leave_tx, _leave_rx) = mpsc::channel(4);
+        restored.process_pty_bytes(pane_id, 0, b"\x1b[?1049l", &leave_tx);
+        assert_eq!(
+            restored.keyboard_protocol(),
+            Some(crate::input::KeyboardProtocol::Kitty { flags: 1 })
+        );
+        assert_eq!(
+            restored.core.lock().unwrap().kitty_keyboard.flags(),
+            1,
+            "the tracker follows"
+        );
     }
 
     #[cfg(unix)]

@@ -2503,6 +2503,7 @@ impl PaneRuntime {
                 crate::input::KeyboardProtocol::Kitty { flags } => flags,
             },
             keyboard_protocol_ansi: self.terminal.kitty_keyboard_state_ansi(),
+            primary_keyboard_protocol_ansi: self.terminal.kitty_keyboard_primary_state_ansi(),
             input_state: self.input_state(),
             terminal_title: self.terminal_title(),
             initial_history_ansi: None,
@@ -2714,6 +2715,7 @@ impl PaneRuntime {
             cell_height_px,
             keyboard_protocol_flags,
             keyboard_protocol_ansi,
+            primary_keyboard_protocol_ansi,
             input_state,
             terminal_title,
             initial_history_ansi,
@@ -2739,6 +2741,11 @@ impl PaneRuntime {
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
         pane_terminal.seed_terminal_title(terminal_title);
+        // The primary screen's stack goes in before the input state switches
+        // to the alternate screen, whose stack follows.
+        if let Some(ansi) = primary_keyboard_protocol_ansi.as_deref() {
+            pane_terminal.seed_keyboard_protocol_ansi(ansi);
+        }
         if let Some(input_state) = input_state {
             pane_terminal.seed_handoff_input_state(input_state);
         }
