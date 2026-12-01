@@ -1409,14 +1409,16 @@ impl GhosttyPaneTerminal {
     }
 
     /// Feeds the reset (and the snapshot's modes) to the pane's own parser,
-    /// like `seed_history_ansi`, so libghostty, the kitty tracker and the key
-    /// encoder agree. Nothing reaches the child process.
+    /// like `seed_history_ansi`, and sets the kitty tracker to the same state
+    /// directly, so libghostty, the tracker and the key encoder agree. Nothing
+    /// reaches the child process.
     pub(crate) fn restore_input_modes(&self, snapshot: Option<&InputModeSnapshot>) {
         let ansi = InputModeSnapshot::restore_ansi(snapshot);
         let Ok(mut core) = self.core.lock() else {
             return;
         };
-        core.kitty_keyboard.observe(ansi.as_bytes());
+        core.kitty_keyboard
+            .restore(snapshot.map(|snapshot| &snapshot.keyboard));
         core.terminal.write(ansi.as_bytes());
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut key_encoder, &core.terminal);
@@ -5641,6 +5643,68 @@ mod tests {
         // The shell's own pop still lands on its baseline flags.
         pane.seed_history_ansi("\x1b[<u");
         assert_eq!(kitty_flags(&pane), 1);
+    }
+
+    /// Pushes flags 1, 2, 3, ... (wrapping within the 5 valid flag bits).
+    fn push_kitty_flags(pane: &GhosttyPaneTerminal, count: u16) {
+        let pushes: String = (1..=count)
+            .map(|flags| format!("\x1b[>{}u", (flags - 1) % 31 + 1))
+            .collect();
+        pane.seed_history_ansi(&pushes);
+    }
+
+    #[test]
+    fn kitty_tracker_pops_match_libghostty_past_its_stack_depth() {
+        for pops in 1..=9 {
+            let pane = input_mode_test_pane();
+            push_kitty_flags(&pane, 20);
+            pane.seed_history_ansi(&format!("\x1b[<{pops}u"));
+            let tracked = pane.core.lock().unwrap().kitty_keyboard.flags();
+            assert_eq!(tracked, u16::from(kitty_flags(&pane)), "{pops} pops");
+        }
+    }
+
+    #[test]
+    fn input_mode_reset_clears_a_kitty_stack_deeper_than_the_reset_pops() {
+        let pane = input_mode_test_pane();
+        push_kitty_flags(&pane, 100);
+
+        pane.restore_input_modes(None);
+
+        assert_eq!(kitty_flags(&pane), 0);
+        assert_eq!(
+            pane.input_mode_snapshot().unwrap(),
+            InputModeSnapshot::default()
+        );
+        pane.seed_history_ansi("\x1b[<u");
+        assert_eq!(kitty_flags(&pane), 0);
+        assert_eq!(
+            pane.input_mode_snapshot().unwrap(),
+            InputModeSnapshot::default()
+        );
+    }
+
+    #[test]
+    fn input_mode_restore_round_trips_a_full_kitty_stack() {
+        let pane = input_mode_test_pane();
+        push_kitty_flags(&pane, 20);
+        let shell = pane.input_mode_snapshot().unwrap();
+
+        pane.seed_history_ansi("\x1b[>31u\x1b[>4;2m");
+        pane.restore_input_modes(Some(&shell));
+
+        assert_eq!(pane.input_mode_snapshot().unwrap(), shell);
+        assert_eq!(kitty_flags(&pane), 20);
+        for expected in (13..=19).rev() {
+            pane.seed_history_ansi("\x1b[<u");
+            assert_eq!(kitty_flags(&pane), expected);
+            assert_eq!(
+                pane.core.lock().unwrap().kitty_keyboard.flags(),
+                u16::from(expected)
+            );
+        }
+        pane.seed_history_ansi("\x1b[<u");
+        assert_eq!(kitty_flags(&pane), 0);
     }
 
     #[test]

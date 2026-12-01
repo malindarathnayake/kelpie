@@ -2,6 +2,12 @@
 /// update handoff can replay the full Kitty keyboard stack into the new server.
 /// It is never consulted for live input: libghostty owns keyboard state and
 /// encoding. Remove once handoff restores panes from libghostty snapshots.
+/// libghostty keeps a fixed ring of 8 kitty flag entries, the current flags
+/// included, and a push past that evicts the oldest (`FlagStack.len` in
+/// vendor/libghostty-vt/src/terminal/kitty/key.zig). The tracker mirrors it:
+/// at most 7 earlier entries, oldest dropped first.
+const MAX_PUSHED_FLAGS: usize = 7;
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KittyKeyboardTracker {
     pending: Vec<u8>,
@@ -71,6 +77,21 @@ impl KittyKeyboardTracker {
         }
     }
 
+    /// Sets the tracker to `snapshot`, or to no flags, an empty stack and
+    /// modifyOtherKeys off when it is `None`. Setting the state directly
+    /// instead of replaying sequences means no stack depth survives a reset.
+    pub(crate) fn restore(&mut self, snapshot: Option<&KittyKeyboardSnapshot>) {
+        let snapshot = snapshot.cloned().unwrap_or_default();
+        self.stack = snapshot.stack;
+        self.flags = snapshot.flags;
+        self.modify_other_keys_level = snapshot.modify_other_keys_level;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flags(&self) -> u16 {
+        self.flags
+    }
+
     #[cfg(test)]
     pub(crate) fn modify_other_keys_level(&self) -> u8 {
         self.modify_other_keys_level
@@ -120,6 +141,9 @@ impl KittyKeyboardTracker {
         match kind {
             b'>' => {
                 let flags = parse_kitty_keyboard_flags(rest);
+                if self.stack.len() >= MAX_PUSHED_FLAGS {
+                    self.stack.remove(0);
+                }
                 self.stack.push(self.flags);
                 self.flags = flags;
             }
@@ -220,6 +244,34 @@ mod tests {
         assert_eq!(tracker.modify_other_keys_level(), 1);
         tracker.observe(b"\x1b[>04n");
         assert_eq!(tracker.modify_other_keys_level(), 0);
+    }
+
+    #[test]
+    fn push_stack_keeps_libghostty_depth_and_drops_the_oldest() {
+        let mut tracker = KittyKeyboardTracker::default();
+        for flags in 1..=20 {
+            tracker.observe(format!("\x1b[>{flags}u").as_bytes());
+        }
+
+        assert_eq!(tracker.stack.len(), MAX_PUSHED_FLAGS);
+        assert_eq!(tracker.stack, (13..=19).collect::<Vec<u16>>());
+        assert_eq!(tracker.flags, 20);
+        tracker.observe(b"\x1b[<7u");
+        assert_eq!(tracker.flags, 13);
+        assert!(tracker.stack.is_empty());
+    }
+
+    #[test]
+    fn restore_none_clears_a_deep_stack() {
+        let mut tracker = KittyKeyboardTracker::default();
+        tracker.observe(&b"\x1b[>1u".repeat(100));
+        tracker.observe(b"\x1b[>4;2m");
+
+        tracker.restore(None);
+
+        assert_eq!(tracker.snapshot(), KittyKeyboardSnapshot::default());
+        tracker.observe(b"\x1b[<u");
+        assert_eq!(tracker.flags, 0);
     }
 
     #[test]
