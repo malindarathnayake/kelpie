@@ -186,6 +186,9 @@ impl PtyIoActorHandle {
         }
     }
 
+    /// Unfenced submission with no deadline; production goes through
+    /// `queue_fenced_user_input_submission`.
+    #[cfg(test)]
     pub(crate) fn queue_user_input_submission(
         &self,
         text: Bytes,
