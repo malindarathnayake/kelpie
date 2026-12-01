@@ -177,6 +177,94 @@ async fn observer_draw_in_a_generic_full_render_keeps_rows_for_the_shell_client(
     }
 }
 
+fn add_shell_client(
+    server: &mut HeadlessServer,
+    client_id: u64,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (writer, _control_rx, render_rx) = test_client_writer();
+    server.clients.insert(
+        client_id,
+        ClientConnection::new(
+            (80, 24),
+            crate::kitty_graphics::HostCellSize::default(),
+            client_id,
+            RenderEncoding::SemanticFrame,
+            Some(writer),
+        ),
+    );
+    render_rx
+}
+
+fn patch_has_symbol(message: Vec<u8>, symbol: &str) -> bool {
+    match read_server_message(message) {
+        ServerMessage::PaneSurfacePatch(patch) => patch
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .any(|cell| cell.symbol == symbol),
+        other => panic!("expected a retained pane surface patch, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn second_tui_draw_does_not_take_rows_the_first_tui_still_needs() {
+    let (mut server, first_rx, pane_id) = retained_test_server(b"BASELINE");
+    let second_rx = add_shell_client(&mut server, 2);
+    server.render_and_stream();
+    for rx in [&first_rx, &second_rx] {
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("initial shell surface");
+    }
+
+    // The first TUI has drawn; a PTY write lands before the second TUI draws.
+    write_to_pane(&server, pane_id, b"\r\nSECOND");
+    server.render_and_stream_clients(&HashSet::from([2]));
+    second_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("second shell surface");
+
+    // The second TUI's draw must leave the row for the first TUI's patch.
+    assert!(server.render_retained_pane_surface_and_stream(&HashSet::from([pane_id])));
+    assert!(patch_has_symbol(
+        first_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first shell patch"),
+        "S"
+    ));
+}
+
+#[tokio::test]
+async fn rows_the_retained_path_refused_do_not_stay_dirty_after_a_full_render() {
+    let (mut server, shell_rx, pane_id) = retained_test_server(b"BASELINE");
+    server.render_and_stream();
+    shell_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("initial shell surface");
+    let sources = HashSet::from([pane_id]);
+
+    // A hyperlink row sends the retained path to the full renderer.
+    write_to_pane(
+        &server,
+        pane_id,
+        b"\r\n\x1b]8;;https://example.com\x1b\\LINK\x1b]8;;\x1b\\\r\n",
+    );
+    assert!(!server.render_retained_pane_surface_and_stream(&sources));
+    server.render_and_stream();
+    shell_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("full surface");
+
+    // The full render cleared that row, so a later plain write is patched.
+    write_to_pane(&server, pane_id, b"PLAIN");
+    assert!(server.render_retained_pane_surface_and_stream(&sources));
+    assert!(patch_has_symbol(
+        shell_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("plain patch"),
+        "P"
+    ));
+}
+
 #[tokio::test]
 async fn observer_alone_still_takes_the_full_renderer() {
     let (mut server, _shell_rx, pane_id) = retained_test_server(b"BASELINE");

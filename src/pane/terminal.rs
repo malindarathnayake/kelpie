@@ -586,10 +586,9 @@ impl PaneTerminal {
         self.ghostty.render(frame, area, show_cursor);
     }
 
-    /// As `render`, but leaves the dirty rows for the retained patch path.
-    pub fn render_preserving_dirty(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {
-        self.ghostty
-            .render_with_dirty(frame, area, show_cursor, false);
+    /// Marks every row clean. See `GhosttyPaneTerminal::clear_render_dirty`.
+    pub fn clear_render_dirty(&self) {
+        self.ghostty.clear_render_dirty();
     }
 
     pub fn collect_dirty_patch(
@@ -2447,20 +2446,13 @@ impl GhosttyPaneTerminal {
             .unwrap_or_else(|| vec![None; image_ids.len()])
     }
 
+    /// Draws the pane without consuming its dirty rows. Several clients can
+    /// draw the same pane in one pass, and a PTY write can land between two of
+    /// those draws; only the retained patch pass (`collect_dirty_patch`) and
+    /// the clear before a full render pass (`clear_render_dirty`) mark rows
+    /// clean, so every client's next patch still sees rows written after its
+    /// own draw.
     pub fn render(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {
-        self.render_with_dirty(frame, area, show_cursor, true);
-    }
-
-    /// `clear_dirty: false` draws without consuming the dirty rows, so a
-    /// direct terminal client rendered beside retained client-shell
-    /// recipients does not swallow rows those recipients have yet to collect.
-    pub fn render_with_dirty(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        show_cursor: bool,
-        clear_dirty: bool,
-    ) {
         let Ok(mut core) = self.core.lock() else {
             return;
         };
@@ -2565,10 +2557,6 @@ impl GhosttyPaneTerminal {
             }
         }
 
-        if clear_dirty {
-            ghostty_clear_render_dirty(render_state, area.height);
-        }
-
         let current_cursor = cursor_state_from_render_state(render_state, decscusr_tracker);
         if show_cursor {
             if let Some(cursor) =
@@ -2578,6 +2566,25 @@ impl GhosttyPaneTerminal {
                     frame.set_cursor_position((area.x + cursor.x, area.y + cursor.y));
                 }
             }
+        }
+    }
+
+    /// Marks every row clean, folding in the terminal's pending changes
+    /// first. A full render pass calls this once, before it draws any client,
+    /// so rows its draws cover are not patched again, rows written during the
+    /// pass stay dirty for the next retained patch, and rows the retained path
+    /// refused (for example a hyperlink row) do not stay dirty forever.
+    pub fn clear_render_dirty(&self) {
+        let Ok(mut core) = self.core.lock() else {
+            return;
+        };
+        let GhosttyPaneCore {
+            terminal,
+            render_state,
+            ..
+        } = &mut *core;
+        if render_state.update(terminal).is_ok() {
+            ghostty_clear_render_dirty(render_state, u16::MAX);
         }
     }
 

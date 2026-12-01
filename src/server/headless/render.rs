@@ -442,6 +442,33 @@ impl HeadlessServer {
         })
     }
 
+    /// Clears the dirty rows of every pane a client shell can show, and of
+    /// the popup pane. See `PaneTerminal::clear_render_dirty`.
+    fn clear_pane_render_dirty(&self) {
+        for (workspace_index, workspace) in self.app.state.workspaces.iter().enumerate() {
+            for tab in &workspace.tabs {
+                for pane_id in tab.layout.pane_ids() {
+                    if let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
+                        &self.app.terminal_runtimes,
+                        workspace_index,
+                        pane_id,
+                    ) {
+                        runtime.clear_render_dirty();
+                    }
+                }
+            }
+        }
+        if let Some(runtime) = self
+            .app
+            .state
+            .popup_pane
+            .as_ref()
+            .and_then(|popup| self.app.terminal_runtimes.get(&popup.terminal_id))
+        {
+            runtime.clear_render_dirty();
+        }
+    }
+
     pub(super) fn render_and_stream(&mut self) {
         self.render_and_stream_with_graphics_limit(MAX_GRAPHICS_FRAME_SIZE, None);
     }
@@ -573,6 +600,17 @@ impl HeadlessServer {
             }
         }
 
+        if only_clients.is_none()
+            && render_targets
+                .iter()
+                .any(|target| matches!(target.4, ClientConnectionMode::ClientShell))
+        {
+            // Every client-shell recipient is redrawn whole below, and no draw
+            // consumes dirty rows. Clear them once, before the draws: rows the
+            // draws cover are not patched again, while a write that lands
+            // between two clients' draws stays dirty for the next retained pass.
+            self.clear_pane_render_dirty();
+        }
         let mut broken_clients: Vec<u64> = Vec::new();
         // Built on first use and shared by every client-shell recipient of this
         // pass; rendering pane surfaces does not change session metadata.
@@ -803,14 +841,10 @@ impl HeadlessServer {
                         continue;
                     }
                     let render_started = crate::render_prof::timer();
-                    // Direct terminal clients never consume the pane's dirty rows:
-                    // they redraw the whole viewport anyway, and a TUI client's
-                    // next retained patch depends on rows written after its own
-                    // draw, in this pass or a filtered one.
+                    // Draws never consume the pane's dirty rows (see
+                    // `PaneTerminal::render`).
                     let (buffer, cursor) =
-                        crate::server::render_stream::render_terminal_virtual_with_dirty(
-                            runtime, area, false,
-                        );
+                        crate::server::render_stream::render_terminal_virtual(runtime, area);
                     crate::render_prof::duration_since(
                         "full_render.render_terminal_virtual",
                         render_started,
