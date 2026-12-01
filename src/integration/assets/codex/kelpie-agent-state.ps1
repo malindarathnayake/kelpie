@@ -2,7 +2,7 @@
 # managed by kelpie; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # KELPIE_INTEGRATION_ID=codex
-# KELPIE_INTEGRATION_VERSION=10
+# KELPIE_INTEGRATION_VERSION=11
 
 param([string]$Action = "")
 

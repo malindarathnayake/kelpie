@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Security
+- Agent hooks on Linux and macOS run Python in isolated mode, so a `json.py` or `socket.py` in the project directory can no longer run when a hook fires. Reinstall the Antigravity CLI, Claude, Codex, Copilot, Cursor, Devin, Droid, Grok, Kimi, Letta, Mastra Code, Qoder CLI and Qwen integrations to pick this up.
+
 ## [0.2.1] - 2026-11-04
 
 ### Changed

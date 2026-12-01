@@ -2,7 +2,7 @@
 # managed by kelpie; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # KELPIE_INTEGRATION_ID=copilot
-# KELPIE_INTEGRATION_VERSION=4
+# KELPIE_INTEGRATION_VERSION=5
 
 if ($env:KELPIE_ENV -ne "1") { exit 0 }
 if ([string]::IsNullOrWhiteSpace($env:KELPIE_PANE_ID)) { exit 0 }

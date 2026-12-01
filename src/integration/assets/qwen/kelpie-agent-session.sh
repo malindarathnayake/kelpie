@@ -1,7 +1,7 @@
 #!/bin/sh
 # managed by kelpie; reinstalling the integration replaces this file.
 # KELPIE_INTEGRATION_ID=qwen
-# KELPIE_INTEGRATION_VERSION=2
+# KELPIE_INTEGRATION_VERSION=3
 
 [ "${1:-}" = "session" ] || exit 0
 [ "${KELPIE_ENV:-}" = "1" ] || exit 0
@@ -14,7 +14,7 @@ else
 fi
 command -v python3 >/dev/null 2>&1 || exit 0
 
-python3 -c '
+python3 -I -c '
 import json
 import os
 import subprocess

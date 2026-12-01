@@ -1148,7 +1148,7 @@ fn claude_v11_integration_status_is_outdated_until_reinstalled() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(11));
-    assert_eq!(claude.expected_version, 13);
+    assert_eq!(claude.expected_version, 14);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     install_claude().unwrap();
@@ -1157,7 +1157,7 @@ fn claude_v11_integration_status_is_outdated_until_reinstalled() {
         hook_path,
         CLAUDE_INTEGRATION_VERSION,
     );
-    assert_eq!(status.installed_version, Some(13));
+    assert_eq!(status.installed_version, Some(14));
     assert_eq!(status.state, IntegrationStatusKind::Current);
 
     std::env::remove_var("HOME");
@@ -1187,7 +1187,7 @@ fn claude_v2_integration_status_is_outdated() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(2));
-    assert_eq!(claude.expected_version, 13);
+    assert_eq!(claude.expected_version, 14);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     std::env::remove_var("HOME");
@@ -1446,7 +1446,7 @@ fn codex_v2_integration_status_is_outdated() {
 
     assert_eq!(codex.path, hook_path);
     assert_eq!(codex.installed_version, Some(2));
-    assert_eq!(codex.expected_version, 10);
+    assert_eq!(codex.expected_version, 11);
     assert_eq!(codex.state, IntegrationStatusKind::Outdated);
 
     std::env::remove_var("HOME");
@@ -4007,6 +4007,42 @@ fn bundled_integration_asset_versions_match_expected_versions() {
 }
 
 #[test]
+fn hook_assets_run_python_in_isolated_mode() {
+    // Hooks run in the agent's working directory. `python3 -c` and `python3 -`
+    // put that directory first on sys.path, so a repository's json.py would run
+    // on import; -I keeps it off the path.
+    let mut invocations = 0;
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/integration/assets")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            // Compiled caches are not text and are never installed.
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for (index, line) in content.lines().enumerate() {
+                let mut rest = line;
+                while let Some(pos) = rest.find("python3 -") {
+                    rest = &rest[pos + "python3 ".len()..];
+                    invocations += 1;
+                    assert!(
+                        rest.starts_with("-I "),
+                        "{}:{} runs python3 without -I: {line}",
+                        path.display(),
+                        index + 1
+                    );
+                }
+            }
+        }
+    }
+    assert!(invocations >= 14, "found {invocations} python3 invocations");
+}
+
+#[test]
 fn process_owned_integration_assets_do_not_report_release() {
     for (name, asset) in [
         ("pi", PI_EXTENSION_ASSET),
@@ -4361,7 +4397,7 @@ fn install_qwen_writes_session_hook_and_preserves_settings() {
     assert!(settings.get("permissions").is_some());
     let hook_asset = fs::read_to_string(&installed.hook_path).unwrap();
     assert!(hook_asset.contains("KELPIE_INTEGRATION_ID=qwen"));
-    assert!(hook_asset.contains("KELPIE_INTEGRATION_VERSION=2"));
+    assert!(hook_asset.contains("KELPIE_INTEGRATION_VERSION=3"));
     assert!(hook_asset.contains("kelpie:qwen"));
 
     install_qwen().unwrap();
@@ -4799,7 +4835,7 @@ fn cursor_v1_integration_status_is_outdated() {
         .expect("cursor integration status");
     assert_eq!(cursor.state, IntegrationStatusKind::Outdated);
     assert_eq!(cursor.installed_version, Some(1));
-    assert_eq!(cursor.expected_version, 3);
+    assert_eq!(cursor.expected_version, 4);
 
     clear_integration_path_env();
     let _ = fs::remove_dir_all(base);
@@ -5300,7 +5336,7 @@ fn antigravity_cli_v2_install_is_outdated_until_reinstalled() {
     fs::write(
         hook_dir.join(ANTIGRAVITY_CLI_HOOK_INSTALL_NAME),
         ANTIGRAVITY_CLI_HOOK_ASSET.replace(
-            "KELPIE_INTEGRATION_VERSION=4",
+            "KELPIE_INTEGRATION_VERSION=5",
             "KELPIE_INTEGRATION_VERSION=2",
         ),
     )
@@ -5316,7 +5352,7 @@ fn antigravity_cli_v2_install_is_outdated_until_reinstalled() {
     let outdated = status();
     assert_eq!(outdated.state, IntegrationStatusKind::Outdated);
     assert_eq!(outdated.installed_version, Some(2));
-    assert_eq!(outdated.expected_version, 4);
+    assert_eq!(outdated.expected_version, 5);
 
     install_antigravity_cli().unwrap();
     assert_eq!(status().state, IntegrationStatusKind::Current);

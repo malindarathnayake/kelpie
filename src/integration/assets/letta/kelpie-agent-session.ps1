@@ -1,6 +1,6 @@
 # managed by kelpie; reinstalling the integration replaces this file.
 # KELPIE_INTEGRATION_ID=letta
-# KELPIE_INTEGRATION_VERSION=2
+# KELPIE_INTEGRATION_VERSION=3
 
 param([string]$Action = "")
 

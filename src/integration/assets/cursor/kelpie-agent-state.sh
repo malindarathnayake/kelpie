@@ -1,7 +1,7 @@
 #!/bin/sh
 # managed by kelpie; reinstalling the integration replaces this file.
 # KELPIE_INTEGRATION_ID=cursor
-# KELPIE_INTEGRATION_VERSION=3
+# KELPIE_INTEGRATION_VERSION=4
 
 if [ "${1:-}" = "prompt" ]; then
     # Cursor must receive its allow response even when reporting is unavailable.
@@ -20,7 +20,7 @@ if [ "${1:-}" = "prompt" ]; then
     hook_input_file=""
 
     if command -v python3 >/dev/null 2>&1; then
-        python3 -c '
+        python3 -I -c '
 import os
 import re
 import signal
@@ -116,7 +116,7 @@ fi
 [ -n "${KELPIE_PANE_ID:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-python3 -c '
+python3 -I -c '
 import json
 import os
 import socket

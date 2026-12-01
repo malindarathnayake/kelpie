@@ -1,7 +1,7 @@
 #!/bin/sh
 # managed by kelpie; reinstalling the integration replaces this file.
 # KELPIE_INTEGRATION_ID=qodercli
-# KELPIE_INTEGRATION_VERSION=4
+# KELPIE_INTEGRATION_VERSION=5
 
 [ "${1:-}" = "session" ] || exit 0
 [ "${KELPIE_ENV:-}" = "1" ] || exit 0
@@ -9,7 +9,7 @@
 [ -n "${KELPIE_PANE_ID:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-python3 -c '
+python3 -I -c '
 import json
 import os
 import subprocess

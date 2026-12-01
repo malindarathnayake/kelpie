@@ -3,7 +3,7 @@
 # managed by kelpie; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # KELPIE_INTEGRATION_ID=mastracode
-# KELPIE_INTEGRATION_VERSION=3
+# KELPIE_INTEGRATION_VERSION=4
 
 set -eu
 
@@ -22,7 +22,7 @@ esac
 [ -n "${KELPIE_PANE_ID:-}" ] || exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
 
-KELPIE_ACTION="$action" KELPIE_HOOK_INPUT_FILE="$hook_input_file" python3 - <<'PY'
+KELPIE_ACTION="$action" KELPIE_HOOK_INPUT_FILE="$hook_input_file" python3 -I - <<'PY'
 import json
 import os
 import random
