@@ -8720,6 +8720,16 @@ impl CapturedLog {
     }
 }
 
+/// Serializes the tests that emit the rejected-session-id warning. tracing
+/// caches each call site's interest process-wide, so one of them running on
+/// another thread can race the log-capturing test's subscriber.
+fn rejected_session_id_log_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A pane running Pi whose session at `pi-accepted.jsonl` Kelpie accepted
 /// from a `kelpie:pi` report with sequence 10.
 fn pi_session_server() -> (
@@ -8787,6 +8797,7 @@ fn pi_state_report(
 
 #[test]
 fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
+    let _log_lock = rejected_session_id_log_lock();
     let (mut server, public_pane_id, terminal_id, _session) = pi_session_server();
     let log = CapturedLog::default();
     let subscriber = tracing_subscriber::fmt()
@@ -8848,6 +8859,7 @@ fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
 
 #[test]
 fn api_report_with_a_rejected_id_is_not_failed_by_its_dropped_resume() {
+    let _log_lock = rejected_session_id_log_lock();
     let (mut server, public_pane_id, terminal_id, _session) = pi_session_server();
 
     // The apostrophe would fail resume_argv validation, but the command goes
@@ -8869,6 +8881,7 @@ fn api_report_with_a_rejected_id_is_not_failed_by_its_dropped_resume() {
 
 #[test]
 fn api_report_with_a_rejected_id_keeps_the_accepted_session() {
+    let _log_lock = rejected_session_id_log_lock();
     let (mut server, public_pane_id, terminal_id, session) = pi_session_server();
 
     for (seq, state, expected) in [
@@ -8895,6 +8908,7 @@ fn api_report_with_a_rejected_id_keeps_the_accepted_session() {
 
 #[test]
 fn api_report_without_session_keeps_the_held_session_and_late_reports_stay_late() {
+    let _log_lock = rejected_session_id_log_lock();
     let (mut server, public_pane_id, terminal_id, session_a) = pi_session_server();
 
     for (seq, state, expected) in [
@@ -8979,6 +8993,7 @@ fn api_report_without_session_keeps_the_held_session_and_late_reports_stay_late(
 
 #[test]
 fn api_session_change_without_resume_forgets_the_old_sessions_resume() {
+    let _log_lock = rejected_session_id_log_lock();
     let (mut server, public_pane_id, terminal_id, session_a) = pi_session_server();
     completion_guard_api_report(
         &mut server,
