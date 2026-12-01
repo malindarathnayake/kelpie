@@ -510,10 +510,9 @@ impl TerminalRuntime {
     }
 
     /// Reserves and queues automated input as one all-or-nothing step.
+    /// An empty request is still checked for admission, so a closed pane
+    /// reports closed; it then queues nothing.
     pub(crate) fn send_api_bytes(&self, bytes: Bytes) -> std::io::Result<()> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
         let reservation = self.reserve_api_input(bytes.len())?;
         self.try_send_reserved_bytes(bytes, reservation)
             .map_err(|err| match err {

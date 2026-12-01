@@ -3751,7 +3751,7 @@ mod tests {
 
     #[tokio::test]
     async fn resume_start_failure_is_failed_with_the_start_error() {
-        // A full PTY input queue refuses the start command (agent_start_input_failed).
+        // A full PTY input queue refuses the start command (pane_input_full).
         let mut f = shell_fixture_with_capacity(1);
         f.app
             .lookup_runtime_sender(0, f.pane_id)
@@ -3763,7 +3763,7 @@ mod tests {
             (r.state, r.reason),
             (SubmitState::Failed, Some(SubmitReason::StartFailed))
         );
-        assert_eq!(r.start_error.as_deref(), Some("agent_start_input_failed"));
+        assert_eq!(r.start_error.as_deref(), Some("pane_input_full"));
         assert_eq!(r.resume, Some(ResumeEvidence::Pending));
         assert!(r.launched_at_ms.is_none());
         assert_eq!(f.next_write().await, Bytes::from_static(b"occupied"));

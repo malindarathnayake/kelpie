@@ -463,7 +463,9 @@ fn send_wheel(
     for _ in 0..events {
         bytes.extend_from_slice(&event);
     }
-    runtime.try_send_bytes(Bytes::from(bytes)).map_err(|_| ())
+    // Wheel reports for an API read are automated input: capped like other
+    // API sends. A refusal falls back like any other wheel failure.
+    runtime.send_api_bytes(Bytes::from(bytes)).map_err(|_| ())
 }
 
 #[cfg(test)]

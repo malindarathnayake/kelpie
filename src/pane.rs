@@ -1736,6 +1736,14 @@ impl PaneRuntimeIo {
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => {
                 drop(reservation);
+                // Like the actor: a closed pane refuses, and an admitted empty
+                // payload queues nothing.
+                if sender.is_closed() {
+                    return Err(mpsc::error::TrySendError::Closed(bytes));
+                }
+                if bytes.is_empty() {
+                    return Ok(());
+                }
                 sender.try_send(bytes)
             }
         }

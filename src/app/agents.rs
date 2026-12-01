@@ -215,7 +215,7 @@ impl App {
         // no trace.
         let reservation = runtime
             .reserve_api_input(bytes.len())
-            .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
+            .map_err(AgentStartError::from_input_error)?;
 
         let now = Instant::now();
         let terminal = self
@@ -226,7 +226,14 @@ impl App {
         terminal.begin_managed_agent(name.clone(), kind, now, AGENT_START_SETTLE_DELAY, timeout);
         if let Err(err) = runtime.try_send_reserved_bytes(Bytes::from(bytes), reservation) {
             terminal.clear_agent_name();
-            return Err(AgentStartError::InputFailed(err.to_string()));
+            return Err(match err {
+                tokio::sync::mpsc::error::TrySendError::Full(_) => {
+                    AgentStartError::InputFull("pane input queue is full".into())
+                }
+                tokio::sync::mpsc::error::TrySendError::Closed(_) => {
+                    AgentStartError::InputFailed(err.to_string())
+                }
+            });
         }
         if let Some(session) = persisted_agent_session {
             terminal.set_managed_agent_launch_session(session);
@@ -276,6 +283,14 @@ impl App {
             },
             AgentStartError::InputFailed(message) => crate::api::schema::ErrorBody {
                 code: "agent_start_input_failed".into(),
+                message,
+            },
+            AgentStartError::InputFull(message) => crate::api::schema::ErrorBody {
+                code: "pane_input_full".into(),
+                message,
+            },
+            AgentStartError::InputTooLarge(message) => crate::api::schema::ErrorBody {
+                code: "pane_input_too_large".into(),
                 message,
             },
             AgentStartError::DuplicateName { name, candidates } => crate::api::schema::ErrorBody {
@@ -475,6 +490,10 @@ pub(super) enum AgentStartError {
     /// not be read. Reported to `agent.start` exactly like `TargetUnavailable`.
     UnavailableAfterSend(String),
     InputFailed(String),
+    /// The pane's automated-input budget or queue has no room now.
+    InputFull(String),
+    /// The start command alone exceeds the pane's automated-input budget.
+    InputTooLarge(String),
     DuplicateName {
         name: String,
         candidates: Vec<crate::api::schema::AgentInfo>,
@@ -482,6 +501,15 @@ pub(super) enum AgentStartError {
 }
 
 impl AgentStartError {
+    /// Maps a pane input admission or queueing error to its agent.start error.
+    pub(super) fn from_input_error(err: std::io::Error) -> Self {
+        match err.kind() {
+            std::io::ErrorKind::WouldBlock => Self::InputFull(err.to_string()),
+            std::io::ErrorKind::InvalidInput => Self::InputTooLarge(err.to_string()),
+            _ => Self::InputFailed(err.to_string()),
+        }
+    }
+
     /// True when the start command had already been sent to the pane when this error
     /// occurred (the launch outcome is unknown); false for refusals before the send.
     pub(super) fn command_sent(&self) -> bool {

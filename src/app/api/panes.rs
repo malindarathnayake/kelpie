@@ -2727,6 +2727,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn api_empty_send_text_to_a_closed_pane_fails_as_closed() {
+        let (mut app, pane_id, rx) = app_with_send_key_runtime(4);
+        drop(rx);
+        let response = app.handle_api_request(crate::api::schema::Request {
+            id: "req".into(),
+            method: crate::api::schema::Method::PaneSendText(PaneSendTextParams {
+                pane_id,
+                text: String::new(),
+            }),
+        });
+        assert!(response.contains("pane_send_failed"), "{response}");
+    }
+
+    #[tokio::test]
     async fn api_pane_reset_input_modes_reports_a_missing_pane() {
         let (mut app, _pane_id) = app_with_test_workspace();
         let response = app.handle_api_request(crate::api::schema::Request {

@@ -3052,7 +3052,7 @@ mod tests {
         };
         let response = app.handle_api_request(request());
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
-        assert_eq!(response["error"]["code"], "agent_start_input_failed");
+        assert_eq!(response["error"]["code"], "pane_input_full");
         assert_eq!(app.state.terminals[&terminal_id].agent_name, None);
         assert!(app.state.terminals[&terminal_id]
             .persisted_agent_session
