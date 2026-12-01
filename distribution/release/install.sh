@@ -35,11 +35,24 @@ case ":$PATH:" in
         ;;
 esac
 
+# Try every requested agent; one failure must not skip the rest.
+failed=""
 for agent in "$@"; do
-    "$dest" integration install "$agent"
+    if ! "$dest" integration install "$agent"; then
+        failed="$failed $agent"
+    fi
 done
 
 "$dest" --version
 echo ""
 echo "Next: open a NEW terminal and run:  kelpie"
 echo "Agent hooks (optional, per agent):  kelpie integration install claude"
+
+if [ -n "$failed" ]; then
+    echo "" >&2
+    echo "Kelpie is installed, but these agent hooks failed:$failed" >&2
+    for agent in $failed; do
+        echo "  Retry with:  kelpie integration install $agent" >&2
+    done
+    exit 1
+fi

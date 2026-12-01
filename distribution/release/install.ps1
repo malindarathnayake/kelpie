@@ -39,11 +39,28 @@ if (($userPath -split ';') -notcontains $dest) {
     Write-Host "Added $dest to your user PATH (open a new terminal to use it)."
 }
 
+# Try every requested agent; a native command's failure only sets $LASTEXITCODE.
+$failed = @()
 foreach ($agent in $Integrations) {
-    & $exe integration install $agent
+    try {
+        & $exe integration install $agent
+        if ($LASTEXITCODE -ne 0) { $failed += $agent }
+    } catch {
+        Write-Host $_
+        $failed += $agent
+    }
 }
 
 & $exe --version
 Write-Host ""
 Write-Host "Next: open a NEW terminal and run:  kelpie"
 Write-Host "Agent hooks (optional, per agent):  kelpie integration install claude"
+
+if ($failed.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Kelpie is installed, but these agent hooks failed: $($failed -join ', ')"
+    foreach ($agent in $failed) {
+        Write-Host "  Retry with:  kelpie integration install $agent"
+    }
+    exit 1
+}
