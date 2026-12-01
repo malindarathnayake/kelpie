@@ -256,12 +256,18 @@ fn wait_for_snapshot(shared: &Shared, refresh: bool, wait: Duration) -> Option<A
         } else {
             state.snapshot.is_some()
         };
-        if fresh_enough || state.stop {
+        if fresh_enough {
             return state.snapshot.clone();
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return state.snapshot.clone();
+        if state.stop || remaining.is_zero() {
+            // A forced refresh still outstanding is not answered with the
+            // cached snapshot: the caller gets `host_facts_pending` instead.
+            return if refresh {
+                None
+            } else {
+                state.snapshot.clone()
+            };
         }
         state = shared
             .changed

@@ -242,6 +242,25 @@ fn forced_refresh_ignores_a_non_forced_pass_already_in_flight() {
 }
 
 #[test]
+fn forced_refresh_past_the_wait_is_pending_not_the_cached_snapshot() {
+    let shared = Shared::default();
+    shared.lock().snapshot = Some(Arc::new(sample_facts()));
+    assert!(
+        wait_for_snapshot(&shared, true, Duration::from_millis(50)).is_none(),
+        "an unanswered forced refresh is pending"
+    );
+    shared.lock().stop = true;
+    assert!(
+        wait_for_snapshot(&shared, true, Duration::from_secs(5)).is_none(),
+        "a stopped worker does not answer a forced refresh"
+    );
+    assert!(
+        wait_for_snapshot(&shared, false, Duration::from_millis(50)).is_some(),
+        "a plain read still returns the cached snapshot"
+    );
+}
+
+#[test]
 fn wait_without_snapshot_times_out_bounded() {
     let shared = Shared::default();
     let started = Instant::now();
