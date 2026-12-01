@@ -305,6 +305,76 @@ fn version_failure_reports_failed() {
 }
 
 #[test]
+fn failed_version_probe_is_retried_after_the_deadline() {
+    let probes = typical_host().output("rg.exe", ProbeRun::TimedOut);
+    let mut collector = new_collector(&probes);
+    collect_once(&probes, 0, &mut collector);
+    collect_once(&probes, FAILED_PROBE_RETRY_MS - 1, &mut collector);
+    assert_eq!(probes.runs_of("rg.exe"), 1, "failure reused until deadline");
+
+    // The host recovered: the next probe after the deadline succeeds.
+    probes.outputs.borrow_mut().insert(
+        "rg.exe".into(),
+        ok("ripgrep 14.1.1
+"),
+    );
+    let facts = collect_once(&probes, FAILED_PROBE_RETRY_MS, &mut collector);
+    assert_eq!(probes.runs_of("rg.exe"), 2);
+    assert_eq!(tool(&facts, "rg").status, HostToolStatus::Ok);
+
+    // The success is cached by stamp with no deadline.
+    collect_once(&probes, FAILED_PROBE_RETRY_MS * 10, &mut collector);
+    assert_eq!(probes.runs_of("rg.exe"), 2);
+}
+
+#[test]
+fn forced_refresh_retries_failed_probes_but_keeps_successes() {
+    let probes = typical_host()
+        .output("rg.exe", ProbeRun::SpawnFailed)
+        .output("pwsh.exe", ProbeRun::TimedOut);
+    let mut collector = new_collector(&probes);
+    collect_once(&probes, 0, &mut collector);
+    collect_once(&probes, 60_000, &mut collector);
+    assert_eq!(probes.runs_of("rg.exe"), 1);
+    assert_eq!(probes.runs_of("pwsh.exe"), 1);
+    assert_eq!(probes.runs_of("git.exe"), 1);
+
+    let facts = collector.collect(&probes, 61_000, 1_700_000_061_000, true);
+    assert_eq!(
+        probes.runs_of("rg.exe"),
+        2,
+        "forced refresh retries a failure"
+    );
+    assert_eq!(probes.runs_of("pwsh.exe"), 2, "and a failed shell probe");
+    assert_eq!(probes.runs_of("git.exe"), 1, "successes stay cached");
+    assert_eq!(probes.runs_of("powershell.exe"), 1);
+    assert_eq!(tool(&facts, "rg").status, HostToolStatus::Failed);
+}
+
+#[test]
+fn failed_shell_probe_is_retried_after_the_deadline() {
+    let probes = typical_host().output("pwsh.exe", ProbeRun::TimedOut);
+    let mut collector = new_collector(&probes);
+    collect_once(&probes, 0, &mut collector);
+    collect_once(&probes, 60_000, &mut collector);
+    assert_eq!(probes.runs_of("pwsh.exe"), 1);
+    probes.outputs.borrow_mut().insert(
+        "pwsh.exe".into(),
+        ok("v=7.5.1
+lm=FullLanguage
+"),
+    );
+    let facts = collect_once(&probes, FAILED_PROBE_RETRY_MS, &mut collector);
+    assert_eq!(probes.runs_of("pwsh.exe"), 2);
+    assert_eq!(
+        facts.shells.pwsh.as_ref().expect("pwsh").status,
+        HostProbeStatus::Ok
+    );
+    collect_once(&probes, FAILED_PROBE_RETRY_MS * 10, &mut collector);
+    assert_eq!(probes.runs_of("pwsh.exe"), 2);
+}
+
+#[test]
 fn nvidia_smi_missing_reports_missing_without_running_anything() {
     let probes = typical_host();
     let facts = collect_once(&probes, 0, &mut new_collector(&probes));

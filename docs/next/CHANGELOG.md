@@ -13,6 +13,7 @@
 - The built-in terminal theme stays readable on light terminal backgrounds, including the active sidebar row, accent fills and grey labels. Kelpie's delegated tab and the delegate overlay's apply button stay visible too. (herdr #6092)
 - On Windows, removing a worktree that is already being removed reports `worktree_operation_in_progress` instead of telling the caller to retry with force. (herdr #6093)
 - On Linux, sessions with 500 or more panes keep reaping closed pane shells, and on Linux and macOS an interrupted handoff read is retried instead of failing the handoff. (herdr #6107)
+- Host facts retry a failed tool `--version` or PowerShell probe after five minutes, and on a forced refresh, instead of reporting the tool as failed until its executable changes.
 
 ## [0.2.1] - 2026-11-04
 

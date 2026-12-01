@@ -3,7 +3,10 @@
 //! Tiers on the base beat: PATH stat, OS/memory/disk and the Docker ping run
 //! every beat; `--version` and shell probes re-run only when the resolved path
 //! or its file stamp changed; `nvidia-smi` runs every 300 s. A forced refresh
-//! runs every tier but still reuses unchanged version results.
+//! runs every tier but still reuses unchanged successful version results.
+//! Failed version and shell probes (timeout, spawn failure, no usable output)
+//! are retried after `FAILED_PROBE_RETRY_MS`, or on the next forced refresh, so
+//! one transient failure does not stick to an unchanged executable.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,6 +34,8 @@ pub(crate) const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 /// PowerShell cold start plus `Get-Module -ListAvailable` can take seconds.
 pub(crate) const SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const GPU_TIER_MS: u64 = 300_000;
+/// How long a failed `--version` or shell probe is reused before it is retried.
+pub(crate) const FAILED_PROBE_RETRY_MS: u64 = 300_000;
 
 const VERSION_TEXT_LIMIT: usize = 120;
 const MAX_GPUS: usize = 8;
@@ -89,6 +94,27 @@ impl TierSchedule {
 struct Cached<T> {
     stamp: FileStamp,
     value: T,
+    /// `None` for a successful probe (kept while the stamp matches); for a
+    /// failed probe, the monotonic time after which it is run again.
+    retry_at_ms: Option<u64>,
+}
+
+impl<T> Cached<T> {
+    fn new(stamp: FileStamp, value: T, failed: bool, now_ms: u64) -> Self {
+        Self {
+            stamp,
+            value,
+            retry_at_ms: failed.then(|| now_ms.saturating_add(FAILED_PROBE_RETRY_MS)),
+        }
+    }
+
+    fn usable(&self, stamp: FileStamp, now_ms: u64) -> bool {
+        self.stamp == stamp && self.retry_at_ms.is_none_or(|retry_at| now_ms < retry_at)
+    }
+
+    fn failed(&self) -> bool {
+        self.retry_at_ms.is_some()
+    }
 }
 
 /// Parsed output of the PowerShell probe.
@@ -132,6 +158,11 @@ impl Collector {
         force: bool,
     ) -> HostFacts {
         let tiers = self.schedule.due(mono_ms, force);
+        if force {
+            // An explicit refresh re-runs failed probes; successes stay cached.
+            self.versions.retain(|_, cached| !cached.failed());
+            self.shells.retain(|_, cached| !cached.failed());
+        }
         let normalizer = self.normalizer.clone();
         let normalize = move |path: &Path| normalizer.normalize(path);
         let windows = probes.windows();
@@ -159,7 +190,7 @@ impl Collector {
         };
 
         let mut seen_paths = HashSet::new();
-        let shells = self.collect_shells(probes, &normalize, wall_ms, &mut seen_paths);
+        let shells = self.collect_shells(probes, &normalize, mono_ms, wall_ms, &mut seen_paths);
         let aliases = self.preferred_aliases(&shells);
 
         let git_hits = search_path(probes, "git", &normalize);
@@ -206,7 +237,7 @@ impl Collector {
                         status = HostToolStatus::Failed;
                     }
                 } else {
-                    version = self.tool_version(probes, &hit.raw);
+                    version = self.tool_version(probes, &hit.raw, mono_ms);
                     if version.is_none() {
                         status = HostToolStatus::Failed;
                     }
@@ -297,6 +328,7 @@ impl Collector {
         &mut self,
         probes: &dyn HostProbes,
         normalize: &dyn Fn(&Path) -> String,
+        mono_ms: u64,
         wall_ms: u64,
         seen: &mut HashSet<PathBuf>,
     ) -> HostShellFacts {
@@ -329,7 +361,7 @@ impl Collector {
         let mut info = |path: Option<PathBuf>| -> Option<HostShellInfo> {
             let path = path?;
             seen.insert(path.clone());
-            let probe = self.shell_probe(probes, &path);
+            let probe = self.shell_probe(probes, &path, mono_ms);
             Some(HostShellInfo {
                 path: normalize(&path),
                 version: probe.version,
@@ -376,11 +408,15 @@ impl Collector {
             .unwrap_or_default()
     }
 
-    fn shell_probe(&mut self, probes: &dyn HostProbes, path: &Path) -> ShellProbe {
+    fn shell_probe(&mut self, probes: &dyn HostProbes, path: &Path, now_ms: u64) -> ShellProbe {
         let Some(stamp) = probes.file_stamp(path) else {
             return ShellProbe::default();
         };
-        if let Some(cached) = self.shells.get(path).filter(|cached| cached.stamp == stamp) {
+        if let Some(cached) = self
+            .shells
+            .get(path)
+            .filter(|cached| cached.usable(stamp, now_ms))
+        {
             return cached.value.clone();
         }
         let encoded = encode_powershell_command(SHELL_PROBE_SCRIPT);
@@ -404,20 +440,22 @@ impl Collector {
         };
         self.shells.insert(
             path.to_path_buf(),
-            Cached {
-                stamp,
-                value: value.clone(),
-            },
+            Cached::new(stamp, value.clone(), !value.ok, now_ms),
         );
         value
     }
 
-    fn tool_version(&mut self, probes: &dyn HostProbes, path: &Path) -> Option<String> {
+    fn tool_version(
+        &mut self,
+        probes: &dyn HostProbes,
+        path: &Path,
+        now_ms: u64,
+    ) -> Option<String> {
         let stamp = probes.file_stamp(path)?;
         if let Some(cached) = self
             .versions
             .get(path)
-            .filter(|cached| cached.stamp == stamp)
+            .filter(|cached| cached.usable(stamp, now_ms))
         {
             return cached.value.clone();
         }
@@ -428,10 +466,7 @@ impl Collector {
             .map(|line| clip(&self.normalizer.redact_text(line), VERSION_TEXT_LIMIT));
         self.versions.insert(
             path.to_path_buf(),
-            Cached {
-                stamp,
-                value: value.clone(),
-            },
+            Cached::new(stamp, value.clone(), value.is_none(), now_ms),
         );
         value
     }
