@@ -1593,9 +1593,8 @@ impl App {
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
             return invalid_agent(id);
         };
-        if let Err(message) = validate_optional_resume_argv(params.resume_argv.as_deref()) {
-            return encode_error(id, "invalid_resume_argv", message);
-        }
+        // A rejected id takes its resume command with it, so only a command
+        // that survives can fail the report.
         let (agent_session_id, resume_argv) = drop_rejected_session_id(
             &params.pane_id,
             &params.source,
@@ -1603,6 +1602,9 @@ impl App {
             params.agent_session_id,
             params.resume_argv,
         );
+        if let Err(message) = validate_optional_resume_argv(resume_argv.as_deref()) {
+            return encode_error(id, "invalid_resume_argv", message);
+        }
         let report_is_newer = self
             .pane_terminal(ws_idx, pane_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
@@ -1645,9 +1647,8 @@ impl App {
         let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
             return invalid_agent(id);
         };
-        if let Err(message) = validate_optional_resume_argv(params.resume_argv.as_deref()) {
-            return encode_error(id, "invalid_resume_argv", message);
-        }
+        // A rejected id takes its resume command with it, so only a command
+        // that survives can fail the report.
         let (agent_session_id, resume_argv) = drop_rejected_session_id(
             &params.pane_id,
             &params.source,
@@ -1655,6 +1656,9 @@ impl App {
             params.agent_session_id,
             params.resume_argv,
         );
+        if let Err(message) = validate_optional_resume_argv(resume_argv.as_deref()) {
+            return encode_error(id, "invalid_resume_argv", message);
+        }
         let report_is_newer = self
             .pane_terminal(ws_idx, pane_id)
             .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));

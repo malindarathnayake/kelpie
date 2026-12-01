@@ -8798,6 +8798,9 @@ fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
         .finish();
 
     tracing::subscriber::with_default(subscriber, || {
+        // Another test can hit the warning first with no subscriber and cache
+        // that nothing listens to it; recompute that with this one in place.
+        tracing::callsite::rebuild_interest_cache();
         // The state applies; the dotted id and the resume command that
         // belongs to it are both ignored.
         completion_guard_api_report(
@@ -8841,6 +8844,27 @@ fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
         !logged.contains("bad.id") && !logged.contains("-flag"),
         "{logged}"
     );
+}
+
+#[test]
+fn api_report_with_a_rejected_id_is_not_failed_by_its_dropped_resume() {
+    let (mut server, public_pane_id, terminal_id, _session) = pi_session_server();
+
+    // The apostrophe would fail resume_argv validation, but the command goes
+    // with the rejected id, so the state still applies.
+    completion_guard_api_report(
+        &mut server,
+        pi_state_report(
+            &public_pane_id,
+            api::schema::PaneAgentState::Working,
+            11,
+            Some("team's-run"),
+            Some(vec!["pi", "--session", "team's-run"]),
+        ),
+    );
+    let terminal = &server.app.state.terminals[&terminal_id];
+    assert_eq!(terminal.state, crate::detect::AgentState::Working);
+    assert!(terminal.reported_resume().is_none());
 }
 
 #[test]
