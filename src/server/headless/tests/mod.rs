@@ -9026,6 +9026,64 @@ fn api_session_change_without_resume_forgets_the_old_sessions_resume() {
 }
 
 #[test]
+fn api_first_accepted_session_forgets_a_resume_reported_without_one() {
+    for argv_b in [None, Some(vec!["codex", "resume", "codex-session-b"])] {
+        let (writer, _control_rx, _render_rx) = test_client_writer();
+        let (mut server, pane_id) = completion_guard_server(writer);
+        let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+        let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        server
+            .app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_detected_state(
+                Some(crate::detect::Agent::Codex),
+                crate::detect::AgentState::Idle,
+            );
+        let report = |seq, session_id: Option<&str>, argv: Option<Vec<&str>>| {
+            api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
+                pane_id: public_pane_id.clone(),
+                source: "kelpie:codex".into(),
+                agent: "codex".into(),
+                seq: Some(seq),
+                agent_session_id: session_id.map(String::from),
+                agent_session_path: None,
+                session_start_source: Some("startup".into()),
+                resume_argv: argv.map(|argv| argv.into_iter().map(String::from).collect()),
+            })
+        };
+
+        completion_guard_api_report(
+            &mut server,
+            report(1, None, Some(vec!["codex", "resume", "codex-session-a"])),
+        );
+        assert!(server.app.state.terminals[&terminal_id]
+            .reported_resume()
+            .is_some());
+
+        completion_guard_api_report(
+            &mut server,
+            report(2, Some("codex-session-b"), argv_b.clone()),
+        );
+
+        // A's command must not reopen A once B is accepted; B's own command,
+        // when the report carries one, is the one kept.
+        let terminal = &server.app.state.terminals[&terminal_id];
+        assert!(terminal.session_ref_is_current(
+            &crate::agent_resume::AgentSessionRef::id("codex-session-b").unwrap()
+        ));
+        assert_eq!(
+            terminal.reported_resume().map(|resume| resume.argv.clone()),
+            argv_b.map(|argv| argv.into_iter().map(String::from).collect::<Vec<_>>()),
+        );
+    }
+}
+
+#[test]
 fn api_report_keeps_the_resume_of_a_report_without_session_id() {
     let (writer, _control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);

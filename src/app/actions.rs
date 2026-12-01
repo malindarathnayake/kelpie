@@ -1750,7 +1750,7 @@ impl AppState {
             };
             let session_before = supervisor_on.then(|| session_ref(&*terminal)).flatten();
             let mutation = update(terminal);
-            terminal.reconcile_reported_resume(resume_session.as_ref());
+            terminal.reconcile_reported_resume(resume_session.as_ref().map(Option::as_ref));
             // Resume-only changes return no mutation but must still be saved.
             if terminal.reported_resume_revision() != resume_revision {
                 self.session_dirty = true;

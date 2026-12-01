@@ -2052,30 +2052,35 @@ impl TerminalState {
         self.reported_resume_revision
     }
 
-    /// The accepted session reference, to pass back to
+    /// The accepted session reference (possibly none), to pass back to
     /// `reconcile_reported_resume` after an update. `None` while no resume
     /// command is stored, since there is nothing to reconcile then.
-    pub fn reported_resume_session(&self) -> Option<crate::agent_resume::AgentSessionRef> {
+    pub fn reported_resume_session(&self) -> Option<Option<crate::agent_resume::AgentSessionRef>> {
         self.reported_resume.as_ref()?;
-        self.current_session_identity_for_persistence()
-            .map(|(_, _, kind, value)| crate::agent_resume::AgentSessionRef { kind, value })
+        Some(
+            self.current_session_identity_for_persistence()
+                .map(|(_, _, kind, value)| crate::agent_resume::AgentSessionRef { kind, value }),
+        )
     }
 
     /// Drops the command once a different agent holds the pane, or once the
     /// accepted session moved on from `session_before` (taken with
-    /// `reported_resume_session` before the update): the command reopens the
-    /// old session, and a report that carries a new one records it after this.
+    /// `reported_resume_session` before the update), including from none to
+    /// a first one: the command reopens the old session, and a report that
+    /// carries a new one records it after this.
     pub fn reconcile_reported_resume(
         &mut self,
-        session_before: Option<&crate::agent_resume::AgentSessionRef>,
+        session_before: Option<Option<&crate::agent_resume::AgentSessionRef>>,
     ) {
         let Some(resume) = self.reported_resume.as_ref() else {
             return;
         };
         if let Some(before) = session_before {
-            let moved_on = self
-                .current_session_identity_for_persistence()
-                .is_some_and(|(_, _, kind, value)| kind != before.kind || value != before.value);
+            let moved_on = self.current_session_identity_for_persistence().is_some_and(
+                |(_, _, kind, value)| {
+                    before.is_none_or(|before| kind != before.kind || value != before.value)
+                },
+            );
             if moved_on {
                 self.set_reported_resume(None);
                 return;
