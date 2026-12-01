@@ -147,13 +147,13 @@ fn parse_integration_target(
 ) -> std::io::Result<Option<IntegrationCommandTarget>> {
     let Some(target) = args.first().map(|arg| arg.as_str()) else {
         eprintln!(
-            "usage: kelpie integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
+            "usage: kelpie integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|antigravity-cli|grok>"
         );
         return Ok(None);
     };
     if args.len() != 1 {
         eprintln!(
-            "usage: kelpie integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
+            "usage: kelpie integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|antigravity-cli|grok>"
         );
         return Ok(None);
     }
@@ -175,7 +175,7 @@ fn parse_integration_target(
         "letta" => IntegrationCommandTarget::Letta,
         "cursor" => IntegrationCommandTarget::Builtin(IntegrationTarget::Cursor),
         "mastracode" => IntegrationCommandTarget::Builtin(IntegrationTarget::Mastracode),
-        "antigravity-cli" | "antigravity_cli" => {
+        "antigravity-cli" | "antigravity_cli" | "agy" => {
             IntegrationCommandTarget::Builtin(IntegrationTarget::AntigravityCli)
         }
         "grok" => IntegrationCommandTarget::Builtin(IntegrationTarget::Grok),
@@ -230,4 +230,30 @@ fn print_integration_help() {
     eprintln!("  kelpie integration uninstall antigravity-cli");
     eprintln!("  kelpie integration uninstall grok");
     eprintln!("  kelpie integration status [--outdated-only]");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_cli_target_accepts_agent_label_alias() {
+        for name in ["antigravity-cli", "antigravity_cli", "agy"] {
+            let parsed = parse_integration_target(&[name.to_string()], "install").unwrap();
+            assert!(
+                matches!(
+                    parsed,
+                    Some(IntegrationCommandTarget::Builtin(
+                        IntegrationTarget::AntigravityCli
+                    ))
+                ),
+                "{name}"
+            );
+        }
+        assert!(
+            parse_integration_target(&["antigravity".to_string()], "install")
+                .unwrap()
+                .is_none()
+        );
+    }
 }
