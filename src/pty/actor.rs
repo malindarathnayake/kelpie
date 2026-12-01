@@ -5,8 +5,8 @@ use std::sync::Arc;
 /// but not yet written to the PTY. Each request reserves its whole size before
 /// it is queued (`reserve_api_input`), so a child that stops reading stdin makes
 /// automated senders fail cleanly instead of growing server memory.
-/// Interactive input from attached clients is never refused for capacity: a
-/// person cannot type 16 MiB, and refusing a key or paste would lose it.
+/// The cap applies only to automated writes: interactive input from attached
+/// clients is not charged against it, since a person cannot type 16 MiB.
 const MAX_PENDING_INPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Error text for a full automated-input budget.
 const PANE_INPUT_FULL: &str = "pane input queue is full";
