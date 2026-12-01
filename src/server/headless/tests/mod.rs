@@ -2633,11 +2633,14 @@ async fn supervisor_clipboard_image_paste_trips_and_latches() {
     server.app.state.workspaces[0].test_runtimes[&pane]
         .supervisor_activity()
         .arm_submit_fence(fence.clone());
-    assert!(server.paste_client_clipboard_image_path(
-        91,
-        crate::protocol::ClientClipboardImageTarget::Pane(pane_id),
-        "/tmp/owner-image.png".into(),
-    ));
+    assert_eq!(
+        server.paste_client_clipboard_image_path(
+            91,
+            crate::protocol::ClientClipboardImageTarget::Pane(pane_id),
+            "/tmp/owner-image.png".into(),
+        ),
+        (true, true)
+    );
     let forwarded = input.try_recv().expect("image path forwarded");
     assert!(
         forwarded.windows(9).any(|w| w == b"owner-ima"),
@@ -3523,25 +3526,34 @@ async fn client_shell_input_targets_runtime_without_server_shell_classification(
     );
     assert_eq!(server.foreground_client_id, Some(11));
     let pane_id = server.app.session_snapshot().focused_pane_id.unwrap();
-    assert!(server.paste_client_clipboard_image_path(
-        11,
-        crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone()),
-        "/tmp/client-image.png".into(),
-    ));
+    assert_eq!(
+        server.paste_client_clipboard_image_path(
+            11,
+            crate::protocol::ClientClipboardImageTarget::Pane(pane_id.clone()),
+            "/tmp/client-image.png".into(),
+        ),
+        (true, true)
+    );
     assert_eq!(
         input_rx.try_recv().expect("targeted clipboard image path"),
         Bytes::from_static(b"/tmp/client-image.png")
     );
-    assert!(!server.paste_client_clipboard_image_path(
-        11,
-        crate::protocol::ClientClipboardImageTarget::DirectTerminal,
-        "/tmp/wrong-target.png".into(),
-    ));
-    assert!(!server.paste_client_clipboard_image_path(
-        11,
-        crate::protocol::ClientClipboardImageTarget::Popup("missing-popup".into()),
-        "/tmp/wrong-target.png".into(),
-    ));
+    assert_eq!(
+        server.paste_client_clipboard_image_path(
+            11,
+            crate::protocol::ClientClipboardImageTarget::DirectTerminal,
+            "/tmp/wrong-target.png".into(),
+        ),
+        (false, false)
+    );
+    assert_eq!(
+        server.paste_client_clipboard_image_path(
+            11,
+            crate::protocol::ClientClipboardImageTarget::Popup("missing-popup".into()),
+            "/tmp/wrong-target.png".into(),
+        ),
+        (false, false)
+    );
     assert!(input_rx.try_recv().is_err());
 
     let (workspace_index, runtime_pane_id) = server
@@ -3721,20 +3733,26 @@ async fn client_shell_streams_and_targets_popup_terminal_content() {
         popup_input.try_recv().expect("popup input"),
         Bytes::from_static(b"typed")
     );
-    assert!(server.paste_client_clipboard_image_path(
-        12,
-        crate::protocol::ClientClipboardImageTarget::Popup(popup_terminal_id.to_string()),
-        "/tmp/popup-image.png".into(),
-    ));
+    assert_eq!(
+        server.paste_client_clipboard_image_path(
+            12,
+            crate::protocol::ClientClipboardImageTarget::Popup(popup_terminal_id.to_string()),
+            "/tmp/popup-image.png".into(),
+        ),
+        (true, true)
+    );
     assert_eq!(
         popup_input.try_recv().expect("popup clipboard image path"),
         Bytes::from_static(b"/tmp/popup-image.png")
     );
-    assert!(!server.paste_client_clipboard_image_path(
-        12,
-        crate::protocol::ClientClipboardImageTarget::Popup("stale-popup".into()),
-        "/tmp/wrong-popup.png".into(),
-    ));
+    assert_eq!(
+        server.paste_client_clipboard_image_path(
+            12,
+            crate::protocol::ClientClipboardImageTarget::Popup("stale-popup".into()),
+            "/tmp/wrong-popup.png".into(),
+        ),
+        (false, false)
+    );
     assert!(popup_input.try_recv().is_err());
 
     assert!(

@@ -211,6 +211,11 @@ impl App {
         runtime
             .validate_input_submission(&bytes)
             .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
+        // Reserve before marking the agent as started, so a full pane leaves
+        // no trace.
+        let reservation = runtime
+            .reserve_api_input(bytes.len())
+            .map_err(|err| AgentStartError::InputFailed(err.to_string()))?;
 
         let now = Instant::now();
         let terminal = self
@@ -219,7 +224,7 @@ impl App {
             .get_mut(&terminal_id)
             .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
         terminal.begin_managed_agent(name.clone(), kind, now, AGENT_START_SETTLE_DELAY, timeout);
-        if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
+        if let Err(err) = runtime.try_send_reserved_bytes(Bytes::from(bytes), reservation) {
             terminal.clear_agent_name();
             return Err(AgentStartError::InputFailed(err.to_string()));
         }

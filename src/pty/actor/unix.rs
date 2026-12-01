@@ -12,7 +12,10 @@ use tracing::{debug, warn};
 
 use crate::pty::fd;
 
-use super::{ByteBudget, ByteReservation, MAX_PENDING_INPUT_BYTES, MAX_PENDING_RESPONSE_BYTES};
+use super::{
+    reserve_api_input, ByteBudget, ByteReservation, InputReservation, MAX_PENDING_INPUT_BYTES,
+    MAX_PENDING_RESPONSE_BYTES,
+};
 
 // Actor handle methods must call wake_actor() after queuing work. The idle
 // timeout is only a fallback for missed wakes; PTY and wake readiness drive
@@ -120,9 +123,26 @@ impl PtyIoActorHandle {
         self.input_guard.validate(bytes)
     }
 
+    /// Interactive input: never refused for capacity (see
+    /// `MAX_PENDING_INPUT_BYTES`).
     pub(crate) fn try_write_user_input(
         &self,
         bytes: Bytes,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.try_write_reserved_input(bytes, InputReservation(None))
+    }
+
+    /// Reserves an automated request's whole size against the pane's input
+    /// budget, before any side effect of sending it.
+    pub(crate) fn reserve_api_input(&self, len: usize) -> std::io::Result<InputReservation> {
+        reserve_api_input(&self.input_budget, len)
+    }
+
+    /// Queues input that holds `reservation` until it is written.
+    pub(crate) fn try_write_reserved_input(
+        &self,
+        bytes: Bytes,
+        reservation: InputReservation,
     ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
         let user_writes = self
             .user_writes
@@ -135,12 +155,9 @@ impl PtyIoActorHandle {
             // Nothing to write; never let an empty payload take a queue slot.
             return Ok(());
         }
-        let Some(reservation) = self.input_budget.try_reserve(bytes.len()) else {
-            return Err(mpsc::error::TrySendError::Full(bytes));
-        };
         match self
             .data_tx
-            .try_send(PtyIoDataCommand::WriteUserInput(bytes, Some(reservation)))
+            .try_send(PtyIoDataCommand::WriteUserInput(bytes, reservation.0))
         {
             Ok(()) => {
                 self.wake_actor();
@@ -178,6 +195,20 @@ impl PtyIoActorHandle {
         delay: Duration,
         fence: Option<crate::supervisor::fence::SubmitFence>,
     ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
+        let reservation = self.reserve_api_input(text.len() + enter.len())?;
+        self.queue_reserved_submission(text, enter, delay, fence, reservation)
+    }
+
+    /// As `queue_fenced_user_input_submission`, with text and Enter already
+    /// reserved by the caller (`reserve_api_input`).
+    pub(crate) fn queue_reserved_submission(
+        &self,
+        text: Bytes,
+        enter: Bytes,
+        delay: Duration,
+        fence: Option<crate::supervisor::fence::SubmitFence>,
+        reservation: InputReservation,
+    ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
         let user_writes = self
             .user_writes
             .lock()
@@ -188,14 +219,7 @@ impl PtyIoActorHandle {
                 "pty actor closed",
             ));
         }
-        let reserved = text.len() + enter.len();
-        let reservation = if reserved == 0 {
-            None
-        } else {
-            Some(self.input_budget.try_reserve(reserved).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::WouldBlock, "pty input queue is full")
-            })?)
-        };
+        let reservation = reservation.0;
         let (reply_tx, reply_rx) = std_mpsc::channel();
         self.data_tx
             .try_send(PtyIoDataCommand::SubmitUserInput {
@@ -556,11 +580,20 @@ impl PtyIoActorRunner {
     }
 
     fn enqueue_submission_write(&mut self, bytes: Bytes, boundary: SubmissionBoundary) {
+        self.enqueue_reserved_submission_write(bytes, boundary, None);
+    }
+
+    fn enqueue_reserved_submission_write(
+        &mut self,
+        bytes: Bytes,
+        boundary: SubmissionBoundary,
+        reservation: Option<ByteReservation>,
+    ) {
         if !bytes.is_empty() {
             self.pending_writes.push_back(PendingWrite {
                 bytes,
                 boundary: Some(boundary),
-                reservation: None,
+                reservation,
             });
         }
     }
@@ -725,10 +758,20 @@ impl PtyIoActorRunner {
                 fence,
             } => {
                 if self.state == ActorState::Running {
+                    // The text part travels with the text write and is released
+                    // once it is written; the Enter part stays with the submission.
+                    let mut reservation = reservation;
+                    let text_reservation = reservation
+                        .as_mut()
+                        .map(|reservation| reservation.split_off(text.len()));
                     let phase = if text.is_empty() {
                         SubmissionPhase::WaitingUntil(Instant::now() + delay)
                     } else {
-                        self.enqueue_submission_write(text, SubmissionBoundary::Text);
+                        self.enqueue_reserved_submission_write(
+                            text,
+                            SubmissionBoundary::Text,
+                            text_reservation,
+                        );
                         SubmissionPhase::WritingText
                     };
                     self.active_submission = Some(ActiveSubmission {
@@ -1252,19 +1295,36 @@ mod tests {
     }
 
     #[test]
-    fn input_is_refused_at_admission_once_the_byte_cap_is_reserved() {
+    fn interactive_input_is_never_refused_for_capacity() {
+        let (handle, mut data_rx, _wake_read_fd) = admission_test_handle(ACTOR_COMMAND_BUFFER);
+        let _full = handle
+            .input_budget
+            .try_reserve(MAX_PENDING_INPUT_BYTES)
+            .unwrap();
+        handle
+            .try_write_user_input(Bytes::from_static(b"typed"))
+            .expect("typing passes a full API budget");
+        assert!(data_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn api_input_is_refused_at_admission_once_the_byte_cap_is_reserved() {
         let (handle, mut data_rx, _wake_read_fd) = admission_test_handle(ACTOR_COMMAND_BUFFER);
         let chunk = Bytes::from(vec![b'x'; 1024 * 1024]);
-        for _ in 0..MAX_PENDING_INPUT_BYTES / chunk.len() {
+        let api_write = |bytes: Bytes| {
+            let reservation = handle.reserve_api_input(bytes.len())?;
             handle
-                .try_write_user_input(chunk.clone())
-                .expect("input under the cap is admitted");
+                .try_write_reserved_input(bytes, reservation)
+                .map_err(std::io::Error::other)
+        };
+        for _ in 0..MAX_PENDING_INPUT_BYTES / chunk.len() {
+            api_write(chunk.clone()).expect("input under the cap is admitted");
         }
         assert_eq!(handle.input_budget.used(), MAX_PENDING_INPUT_BYTES);
-        assert!(matches!(
-            handle.try_write_user_input(chunk.clone()),
-            Err(mpsc::error::TrySendError::Full(_))
-        ));
+        assert_eq!(
+            api_write(chunk.clone()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         assert!(
             handle
                 .queue_user_input_submission(
@@ -1278,15 +1338,38 @@ mod tests {
 
         // Dropping a dequeued command (written or discarded) releases it.
         drop(data_rx.try_recv().expect("queued input"));
-        handle
-            .try_write_user_input(chunk.clone())
-            .expect("released bytes admit new input");
+        api_write(chunk.clone()).expect("released bytes admit new input");
         drop(data_rx);
         assert_eq!(
             handle.input_budget.used(),
             0,
             "a closed channel releases everything"
         );
+    }
+
+    #[test]
+    fn submission_text_reservation_is_released_at_its_write_boundary() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        let budget = ByteBudget::new(MAX_PENDING_INPUT_BYTES);
+        let (reply_tx, _reply_rx) = std_mpsc::channel();
+        assert!(
+            !runner.handle_data_command(PtyIoDataCommand::SubmitUserInput {
+                text: Bytes::from_static(b"prompt"),
+                enter: Bytes::from_static(b"\r"),
+                delay: Duration::from_secs(60),
+                reply: reply_tx,
+                reservation: budget.try_reserve(7),
+                fence: None,
+            })
+        );
+        assert_eq!(budget.used(), 7);
+        assert_eq!(
+            runner.flush_pending_writes_once().unwrap(),
+            Some(SubmissionBoundary::Text)
+        );
+        assert_eq!(budget.used(), 1, "only the Enter part stays reserved");
+        runner.active_submission = None;
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]

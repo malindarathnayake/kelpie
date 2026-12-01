@@ -1940,8 +1940,8 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
-        if let Err(err) = runtime.try_send_bytes(Bytes::from(params.text)) {
-            return encode_error(id, "pane_send_failed", err.to_string());
+        if let Err(err) = runtime.send_api_bytes(Bytes::from(params.text)) {
+            return pane_input_error(id, err);
         }
 
         encode_success(id, ResponseResult::Ok {})
@@ -1969,8 +1969,8 @@ impl App {
         if let Err(err) = runtime.validate_input_submission(&bytes) {
             return encode_error(id, "pane_send_failed", err.to_string());
         }
-        if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
-            return encode_error(id, "pane_send_failed", err.to_string());
+        if let Err(err) = runtime.send_api_bytes(Bytes::from(bytes)) {
+            return pane_input_error(id, err);
         }
 
         encode_success(id, ResponseResult::Ok {})
@@ -2067,14 +2067,26 @@ impl App {
             Ok(encoded_keys) => encoded_keys,
             Err(key) => return encode_error(id, "invalid_key", format!("unsupported key {key}")),
         };
-        for bytes in encoded_keys.into_iter().filter(|bytes| !bytes.is_empty()) {
-            if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
-                return encode_error(id, "pane_send_failed", err.to_string());
-            }
+        // The whole batch is reserved and queued as one write: either every key
+        // is sent or none is, so a retry never repeats a prefix.
+        let batch: Vec<u8> = encoded_keys.concat();
+        if let Err(err) = runtime.send_api_bytes(Bytes::from(batch)) {
+            return pane_input_error(id, err);
         }
 
         encode_success(id, ResponseResult::Ok {})
     }
+}
+
+/// Error for an automated send: `pane_input_full` when the pane's input budget
+/// has no room now, `pane_input_too_large` when the request alone exceeds it.
+fn pane_input_error(id: String, err: std::io::Error) -> String {
+    let code = match err.kind() {
+        std::io::ErrorKind::WouldBlock => "pane_input_full",
+        std::io::ErrorKind::InvalidInput => "pane_input_too_large",
+        _ => "pane_send_failed",
+    };
+    encode_error(id, code, err.to_string())
 }
 
 fn normalize_presentation_text(value: Option<String>) -> Option<String> {
@@ -2728,10 +2740,11 @@ mod tests {
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.id, "req");
         assert_eq!(success.result, ResponseResult::Ok {});
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x08]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0a]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0b]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x0c]));
+        // One write for the whole batch: all keys are admitted or none are.
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            bytes::Bytes::from(vec![0x08, 0x0a, 0x0b, 0x0c])
+        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -3113,9 +3126,10 @@ mod tests {
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(success.id, "req");
         assert_eq!(success.result, ResponseResult::Ok {});
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
-        assert_eq!(rx.try_recv().unwrap(), bytes::Bytes::from(vec![0x03]));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            bytes::Bytes::from(vec![0x03, 0x03, 0x03])
+        );
         assert!(rx.try_recv().is_err());
     }
 

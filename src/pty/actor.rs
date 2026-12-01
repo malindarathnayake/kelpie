@@ -1,11 +1,15 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// Per-pane cap on user input accepted but not yet written to the PTY. Bytes
-/// are reserved when input is admitted (`try_write_user_input`, submissions),
-/// before they enter the command channel, so a child that stops reading stdin
-/// makes senders see a full queue instead of growing server memory.
+/// Per-pane cap on automated input (API sends and supervisor submits) accepted
+/// but not yet written to the PTY. Each request reserves its whole size before
+/// it is queued (`reserve_api_input`), so a child that stops reading stdin makes
+/// automated senders fail cleanly instead of growing server memory.
+/// Interactive input from attached clients is never refused for capacity: a
+/// person cannot type 16 MiB, and refusing a key or paste would lose it.
 const MAX_PENDING_INPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Error text for a full automated-input budget.
+const PANE_INPUT_FULL: &str = "pane input queue is full";
 /// Terminal responses (DA/DSR replies) are generated from PTY output and have
 /// their own budget, so user input never crowds out a reply. Past this cap the
 /// child has stopped reading its input, so further replies are dropped and
@@ -31,14 +35,12 @@ impl ByteBudget {
         })
     }
 
-    /// Reserves `len` bytes if they fit under the cap. A reservation larger
-    /// than the cap is admitted only when nothing else is reserved, so one
-    /// oversized payload can still make progress.
+    /// Reserves `len` bytes if they fit under the cap, all or nothing. A
+    /// request larger than the cap never fits, even into an empty budget.
     fn try_reserve(self: &Arc<Self>, len: usize) -> Option<ByteReservation> {
         self.used
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                (used == 0 || used.saturating_add(len) <= self.cap)
-                    .then(|| used.saturating_add(len))
+                used.checked_add(len).filter(|total| *total <= self.cap)
             })
             .ok()?;
         self.rejection_logged.store(false, Ordering::Release);
@@ -62,6 +64,54 @@ impl ByteBudget {
 struct ByteReservation {
     budget: Arc<ByteBudget>,
     len: usize,
+}
+
+impl ByteReservation {
+    /// Moves the first `len` bytes of this reservation into a new one, so a
+    /// part can be released at its own write boundary.
+    fn split_off(&mut self, len: usize) -> ByteReservation {
+        let len = len.min(self.len);
+        self.len -= len;
+        ByteReservation {
+            budget: Arc::clone(&self.budget),
+            len,
+        }
+    }
+}
+
+/// Input bytes reserved for one automated request (API send or supervisor
+/// submit). Dropping it releases the bytes; queueing the request hands it to
+/// the write, which releases it once written or discarded.
+pub(crate) struct InputReservation(Option<ByteReservation>);
+
+impl InputReservation {
+    /// A reservation that holds nothing (test channels without a budget).
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Self(None)
+    }
+}
+
+/// Reserves the whole of an automated request up front. Fails with
+/// `InvalidInput` when the request alone exceeds the cap, and with
+/// `WouldBlock` ("pane input queue is full") when it does not fit now.
+fn reserve_api_input(budget: &Arc<ByteBudget>, len: usize) -> std::io::Result<InputReservation> {
+    if len == 0 {
+        return Ok(InputReservation(None));
+    }
+    if len > budget.cap {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "pane input request of {len} bytes exceeds the {} MiB pane input limit",
+                budget.cap / (1024 * 1024)
+            ),
+        ));
+    }
+    budget
+        .try_reserve(len)
+        .map(|reservation| InputReservation(Some(reservation)))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::WouldBlock, PANE_INPUT_FULL))
 }
 
 impl Drop for ByteReservation {
@@ -105,14 +155,31 @@ mod budget_tests {
     }
 
     #[test]
-    fn oversized_reservation_is_admitted_only_when_empty() {
+    fn oversized_request_is_refused_even_when_empty() {
         let budget = ByteBudget::new(10);
-        let big = budget
-            .try_reserve(11)
-            .expect("empty budget admits one oversize");
-        assert!(budget.try_reserve(1).is_none());
-        drop(big);
-        assert!(budget.try_reserve(10).is_some());
+        assert!(budget.try_reserve(11).is_none());
+        let err = reserve_api_input(&budget, 11)
+            .err()
+            .expect("oversize refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(budget.used(), 0);
+        let held = reserve_api_input(&budget, 10).expect("fits exactly");
+        let err = reserve_api_input(&budget, 1).err().expect("full");
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        drop(held);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn split_reservation_releases_each_part_separately() {
+        let budget = ByteBudget::new(10);
+        let mut enter = budget.try_reserve(7).unwrap();
+        let text = enter.split_off(5);
+        assert_eq!(budget.used(), 7);
+        drop(text);
+        assert_eq!(budget.used(), 2);
+        drop(enter);
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]
@@ -145,7 +212,10 @@ mod windows {
     use tokio::sync::{mpsc, oneshot};
     use tracing::{debug, warn};
 
-    use super::{ByteBudget, ByteReservation, MAX_PENDING_INPUT_BYTES, MAX_PENDING_RESPONSE_BYTES};
+    use super::{
+        reserve_api_input, ByteBudget, ByteReservation, InputReservation, MAX_PENDING_INPUT_BYTES,
+        MAX_PENDING_RESPONSE_BYTES,
+    };
 
     /// Queues a terminal response for the writer. Returns false if the writer
     /// is gone. A response over the response budget is dropped and logged once.
@@ -247,9 +317,26 @@ mod windows {
     }
 
     impl PtyIoActorHandle {
+        /// Interactive input: never refused for capacity (see
+        /// `MAX_PENDING_INPUT_BYTES`).
         pub(crate) fn try_write_user_input(
             &self,
             bytes: Bytes,
+        ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+            self.try_write_reserved_input(bytes, InputReservation(None))
+        }
+
+        /// Reserves an automated request's whole size against the pane's input
+        /// budget, before any side effect of sending it.
+        pub(crate) fn reserve_api_input(&self, len: usize) -> std::io::Result<InputReservation> {
+            reserve_api_input(&self.input_budget, len)
+        }
+
+        /// Queues input that holds `reservation` until it is written.
+        pub(crate) fn try_write_reserved_input(
+            &self,
+            bytes: Bytes,
+            reservation: InputReservation,
         ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
             if !self
                 .accepting
@@ -263,11 +350,8 @@ mod windows {
                 // Nothing to write; never let an empty payload take a queue slot.
                 return Ok(());
             }
-            let Some(reservation) = self.input_budget.try_reserve(bytes.len()) else {
-                return Err(mpsc::error::TrySendError::Full(bytes));
-            };
             self.data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(bytes, Some(reservation)))
+                .try_send(PtyIoDataCommand::WriteUserInput(bytes, reservation.0))
                 .map_err(|err| match err {
                     mpsc::error::TrySendError::Full(command) => {
                         let PtyIoDataCommand::WriteUserInput(bytes, _) = command else {
@@ -303,6 +387,21 @@ mod windows {
             deadline: Option<Instant>,
             fence: Option<crate::supervisor::fence::SubmitFence>,
         ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
+            let reservation = self.reserve_api_input(text.len() + enter.len())?;
+            self.queue_reserved_submission(text, enter, delay, deadline, fence, reservation)
+        }
+
+        /// As `queue_fenced_user_input_submission`, with text and Enter already
+        /// reserved by the caller (`reserve_api_input`).
+        pub(crate) fn queue_reserved_submission(
+            &self,
+            text: Bytes,
+            enter: Bytes,
+            delay: Duration,
+            deadline: Option<Instant>,
+            fence: Option<crate::supervisor::fence::SubmitFence>,
+            reservation: InputReservation,
+        ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
             let accepting = self
                 .accepting
                 .lock()
@@ -313,14 +412,7 @@ mod windows {
                     "pty actor closed",
                 ));
             }
-            let reserved = text.len() + enter.len();
-            let reservation = if reserved == 0 {
-                None
-            } else {
-                Some(self.input_budget.try_reserve(reserved).ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "pty input queue is full")
-                })?)
-            };
+            let reservation = reservation.0;
             let (reply_tx, reply_rx) = std_mpsc::channel();
             self.data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
@@ -583,10 +675,15 @@ mod windows {
                     delay,
                     deadline,
                     reply,
-                    // Held until this submission finishes (released after the reply).
-                    reservation: _reservation,
+                    reservation,
                     fence,
                 } => {
+                    // The text part is released once the text is written; the
+                    // Enter part is held until the submission finishes.
+                    let mut enter_reservation = reservation;
+                    let text_reservation = enter_reservation
+                        .as_mut()
+                        .map(|reservation| reservation.split_off(text.len()));
                     let result = if deadline.is_some_and(|deadline| {
                         deadline.saturating_duration_since(Instant::now()) <= delay
                     }) {
@@ -603,6 +700,7 @@ mod windows {
                                 fence,
                             )
                             .await?;
+                            drop(text_reservation);
                             if enter.is_empty() {
                                 // Fork: key-only fenced write (`agent.interrupt`): the key
                                 // bytes are the fenced part; no delay and no Enter follow.
@@ -622,6 +720,7 @@ mod windows {
                             && !crate::supervisor::fence::is_fenced_error(err)
                     });
                     let _ = reply.send(result);
+                    drop(enter_reservation);
                     if failed {
                         break;
                     }
@@ -1333,19 +1432,36 @@ mod windows {
         }
 
         #[test]
-        fn input_is_refused_at_admission_once_the_byte_cap_is_reserved() {
+        fn interactive_input_is_never_refused_for_capacity() {
+            let (handle, mut data_rx) = test_handle(1024);
+            let _full = handle
+                .input_budget
+                .try_reserve(MAX_PENDING_INPUT_BYTES)
+                .unwrap();
+            handle
+                .try_write_user_input(Bytes::from_static(b"typed"))
+                .expect("typing passes a full API budget");
+            assert!(data_rx.try_recv().is_ok());
+        }
+
+        #[test]
+        fn api_input_is_refused_at_admission_once_the_byte_cap_is_reserved() {
             let (handle, mut data_rx) = test_handle(1024);
             let chunk = Bytes::from(vec![b'x'; 1024 * 1024]);
-            for _ in 0..MAX_PENDING_INPUT_BYTES / chunk.len() {
+            let api_write = |bytes: Bytes| {
+                let reservation = handle.reserve_api_input(bytes.len())?;
                 handle
-                    .try_write_user_input(chunk.clone())
-                    .expect("input under the cap is admitted");
+                    .try_write_reserved_input(bytes, reservation)
+                    .map_err(std::io::Error::other)
+            };
+            for _ in 0..MAX_PENDING_INPUT_BYTES / chunk.len() {
+                api_write(chunk.clone()).expect("input under the cap is admitted");
             }
             assert_eq!(handle.input_budget.used(), MAX_PENDING_INPUT_BYTES);
-            assert!(matches!(
-                handle.try_write_user_input(chunk.clone()),
-                Err(mpsc::error::TrySendError::Full(_))
-            ));
+            assert_eq!(
+                api_write(chunk.clone()).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
             assert!(
                 handle
                     .queue_user_input_submission(
@@ -1360,9 +1476,7 @@ mod windows {
 
             // Dropping a queued command (completed or discarded) releases it.
             drop(data_rx.try_recv().expect("queued input"));
-            handle
-                .try_write_user_input(chunk.clone())
-                .expect("released bytes admit new input");
+            api_write(chunk.clone()).expect("released bytes admit new input");
             drop(data_rx);
             assert_eq!(
                 handle.input_budget.used(),

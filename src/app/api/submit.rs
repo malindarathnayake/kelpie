@@ -810,6 +810,43 @@ impl App {
             }
         }
 
+        let encoded = self
+            .lookup_runtime_sender(ws_idx, pane_id)
+            .map(|runtime| match write_text {
+                Some(text) => {
+                    let (text, enter) =
+                        crate::app::api_helpers::encode_api_submission_parts(runtime, text);
+                    (
+                        text,
+                        enter,
+                        Duration::from_millis(profile.submit_enter_delay_ms),
+                    )
+                }
+                None => (
+                    encode_profile_key(runtime, control_key),
+                    Vec::new(),
+                    Duration::ZERO,
+                ),
+            });
+        // Reserve the whole write against the pane's input budget before anything
+        // is recorded, armed or consumed, so a full pane refuses with no side effect.
+        let reservation = match (&encoded, self.lookup_runtime_sender(ws_idx, pane_id)) {
+            (Some((text, enter, _)), Some(runtime)) => {
+                match runtime.reserve_api_input(text.len() + enter.len()) {
+                    Ok(reservation) => Some(reservation),
+                    Err(err) => {
+                        let code = if err.kind() == std::io::ErrorKind::InvalidInput {
+                            "pane_input_too_large"
+                        } else {
+                            "pane_input_full"
+                        };
+                        return reject(id, code, err.to_string());
+                    }
+                }
+            }
+            _ => None,
+        };
+
         // Accept. The waiter starts first so a refused thread fails while nothing is
         // recorded or sent.
         let fence = SubmitFence::new();
@@ -869,24 +906,6 @@ impl App {
             }
         }
         activity.arm_submit_fence(fence.clone());
-        let encoded = self
-            .lookup_runtime_sender(ws_idx, pane_id)
-            .map(|runtime| match write_text {
-                Some(text) => {
-                    let (text, enter) =
-                        crate::app::api_helpers::encode_api_submission_parts(runtime, text);
-                    (
-                        text,
-                        enter,
-                        Duration::from_millis(profile.submit_enter_delay_ms),
-                    )
-                }
-                None => (
-                    encode_profile_key(runtime, control_key),
-                    Vec::new(),
-                    Duration::ZERO,
-                ),
-            });
         let Some((text, enter, delay)) = encoded else {
             // Unreachable in practice: the runtime was resolved above on this thread.
             let receipt = self
@@ -934,15 +953,23 @@ impl App {
         #[cfg(not(debug_assertions))]
         let _ = hold;
 
-        let queued = match self.lookup_runtime_sender(ws_idx, pane_id) {
-            Some(runtime) => runtime.queue_fenced_user_input_submission(
+        let queued = match (self.lookup_runtime_sender(ws_idx, pane_id), reservation) {
+            (Some(runtime), Some(reservation)) => runtime.queue_reserved_user_input_submission(
+                Bytes::from(text),
+                Bytes::from(enter),
+                delay,
+                Some(deadline),
+                fence,
+                reservation,
+            ),
+            (Some(runtime), None) => runtime.queue_fenced_user_input_submission(
                 Bytes::from(text),
                 Bytes::from(enter),
                 delay,
                 Some(deadline),
                 fence,
             ),
-            None => Err(std::io::Error::new(
+            (None, _) => Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "pane runtime is gone",
             )),

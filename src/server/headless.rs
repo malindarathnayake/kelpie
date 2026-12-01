@@ -1180,12 +1180,15 @@ impl HeadlessServer {
         Ok(staged)
     }
 
+    /// Pastes a staged clipboard image's path. Returns `(needs_render,
+    /// delivered)`; when the path was not queued to a pane the caller removes
+    /// the staged file instead of keeping it until disconnect.
     fn paste_client_clipboard_image_path(
         &mut self,
         client_id: u64,
         target: protocol::ClientClipboardImageTarget,
         path: String,
-    ) -> bool {
+    ) -> (bool, bool) {
         match target {
             protocol::ClientClipboardImageTarget::DirectTerminal => {
                 let Some(ClientConnection {
@@ -1193,15 +1196,22 @@ impl HeadlessServer {
                     ..
                 }) = self.clients.get(&client_id)
                 else {
-                    return false;
+                    return (false, false);
                 };
-                if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
-                    let payload = paste_payload_for_runtime(runtime, &path);
-                    if let Err(err) = runtime.try_send_bytes(Bytes::from(payload)) {
-                        warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
+                let delivered = match self.runtime_for_terminal_id_string(terminal_id) {
+                    Some(runtime) => {
+                        let payload = paste_payload_for_runtime(runtime, &path);
+                        match runtime.try_send_bytes(Bytes::from(payload)) {
+                            Ok(()) => true,
+                            Err(err) => {
+                                warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
+                                false
+                            }
+                        }
                     }
-                }
-                true
+                    None => false,
+                };
+                (true, delivered)
             }
             protocol::ClientClipboardImageTarget::Pane(pane_id) => {
                 if self.handoff_in_progress
@@ -1210,18 +1220,18 @@ impl HeadlessServer {
                         .get(&client_id)
                         .is_some_and(ClientConnection::is_active_shell_client)
                 {
-                    return false;
+                    return (false, false);
                 }
                 let Some((workspace_index, runtime_pane_id)) = self.app.parse_pane_id(&pane_id)
                 else {
-                    return false;
+                    return (false, false);
                 };
                 let popup_blocks_input = self.app.state.popup_pane.is_some()
                     && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
                 if popup_blocks_input
                     || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
                 {
-                    return false;
+                    return (false, false);
                 }
                 let foreground_changed = self.promote_client_to_foreground(client_id);
                 let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
@@ -1230,22 +1240,26 @@ impl HeadlessServer {
                     workspace_index,
                     runtime_pane_id,
                 ) else {
-                    return foreground_changed | geometry_changed;
+                    return (foreground_changed | geometry_changed, false);
                 };
                 // Fork: the pasted image path is owner input; fence and latch before it is
                 // queued, like any other client-shell paste.
                 let activity = runtime.supervisor_activity();
                 let mut keyboard_forwarded = false;
-                if let Err(err) = apply_client_terminal_input_events(
+                let delivered = match apply_client_terminal_input_events(
                     runtime,
                     &[protocol::ClientPaneInputEvent::Paste(path)],
                     true,
                     &mut keyboard_forwarded,
                     &mut || activity.before_owner_bytes(),
                 ) {
-                    warn!(client_id, pane_id, err = %err, "client shell clipboard image paste failed");
-                }
-                true
+                    Ok(()) => true,
+                    Err(err) => {
+                        warn!(client_id, pane_id, err = %err, "client shell clipboard image paste failed");
+                        false
+                    }
+                };
+                (true, delivered)
             }
             protocol::ClientClipboardImageTarget::Popup(terminal_id) => {
                 if self.handoff_in_progress
@@ -1254,7 +1268,7 @@ impl HeadlessServer {
                         .get(&client_id)
                         .is_some_and(ClientConnection::is_active_shell_client)
                 {
-                    return false;
+                    return (false, false);
                 }
                 let Some(popup_terminal_id) = self
                     .app
@@ -1263,25 +1277,29 @@ impl HeadlessServer {
                     .as_ref()
                     .map(|popup| popup.terminal_id.clone())
                 else {
-                    return false;
+                    return (false, false);
                 };
                 if popup_terminal_id.as_str() != terminal_id
                     || self.popup_owner_tab_id != self.shell_tab_id_for_client(client_id)
                 {
-                    return false;
+                    return (false, false);
                 }
                 let foreground_changed = self.promote_client_to_foreground(client_id);
                 let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
                 let Some(runtime) = self.app.terminal_runtimes.get(&popup_terminal_id) else {
-                    return foreground_changed | geometry_changed;
+                    return (foreground_changed | geometry_changed, false);
                 };
-                if let Err(err) = apply_client_popup_input_events(
+                let delivered = match apply_client_popup_input_events(
                     runtime,
                     &[protocol::ClientPaneInputEvent::Paste(path)],
                 ) {
-                    warn!(client_id, terminal_id, err = %err, "client shell popup clipboard image paste failed");
-                }
-                true
+                    Ok(_) => true,
+                    Err(err) => {
+                        warn!(client_id, terminal_id, err = %err, "client shell popup clipboard image paste failed");
+                        false
+                    }
+                };
+                (true, delivered)
             }
         }
     }
@@ -2174,12 +2192,12 @@ impl HeadlessServer {
                 }
                 match self.stage_client_clipboard_image(client_id, &extension, &data) {
                     Ok(staged) => {
-                        let routed = self.paste_client_clipboard_image_path(
+                        let (routed, delivered) = self.paste_client_clipboard_image_path(
                             client_id,
                             target,
                             staged.paste_text,
                         );
-                        if routed {
+                        if delivered {
                             if let Some(client) = self.clients.get_mut(&client_id) {
                                 client.staged_clipboard_files.push(staged.path);
                             } else {

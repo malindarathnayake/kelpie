@@ -486,6 +486,41 @@ impl TerminalRuntime {
         self.0.try_send_bytes(bytes)
     }
 
+    /// Reserves an automated request's whole size against the pane's input
+    /// budget, before any side effect of the request.
+    pub(crate) fn reserve_api_input(
+        &self,
+        len: usize,
+    ) -> std::io::Result<crate::pty::actor::InputReservation> {
+        self.0.reserve_api_input(len)
+    }
+
+    /// Queues automated input that holds `reservation` until it is written.
+    pub(crate) fn try_send_reserved_bytes(
+        &self,
+        bytes: Bytes,
+        reservation: crate::pty::actor::InputReservation,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        self.0.try_send_reserved_bytes(bytes, reservation)
+    }
+
+    /// Reserves and queues automated input as one all-or-nothing step.
+    pub(crate) fn send_api_bytes(&self, bytes: Bytes) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let reservation = self.reserve_api_input(bytes.len())?;
+        self.try_send_reserved_bytes(bytes, reservation)
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => {
+                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "pane input queue is full")
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pane input is closed")
+                }
+            })
+    }
+
     pub(crate) fn validate_input_submission(&self, bytes: &[u8]) -> std::io::Result<()> {
         self.0.validate_input_submission(bytes)
     }
@@ -501,6 +536,26 @@ impl TerminalRuntime {
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
         self.0
             .queue_fenced_user_input_submission(text, enter, delay, deadline, fence)
+    }
+
+    /// As `queue_fenced_user_input_submission`, already reserved.
+    pub(crate) fn queue_reserved_user_input_submission(
+        &self,
+        text: Bytes,
+        enter: Bytes,
+        delay: std::time::Duration,
+        deadline: Option<std::time::Instant>,
+        fence: crate::supervisor::fence::SubmitFence,
+        reservation: crate::pty::actor::InputReservation,
+    ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        self.0.queue_reserved_user_input_submission(
+            text,
+            enter,
+            delay,
+            deadline,
+            fence,
+            reservation,
+        )
     }
 
     pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
