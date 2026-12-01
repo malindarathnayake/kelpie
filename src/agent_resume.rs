@@ -204,6 +204,16 @@ pub fn session_ref_from_snapshot(
     })
 }
 
+/// The official integration source that reports sessions for `agent`: `kelpie:<label>`,
+/// except Antigravity CLI, whose integration id (`antigravity_cli`) differs from its
+/// label (`agy`).
+pub fn integration_source(agent: crate::detect::Agent) -> String {
+    match agent {
+        crate::detect::Agent::Antigravity => "kelpie:antigravity_cli".to_string(),
+        other => format!("kelpie:{}", crate::detect::agent_label(other)),
+    }
+}
+
 pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<AgentResumePlan> {
     if !is_official_agent_source(source, agent) {
         return None;
@@ -878,6 +888,34 @@ mod tests {
         );
         assert_eq!(normalize_session_start_source(Some("other".into())), None);
         assert_eq!(normalize_session_start_source(None), None);
+    }
+
+    #[test]
+    fn integration_source_resolves_every_official_agent_plan() {
+        use crate::detect::{agent_label, Agent};
+        assert_eq!(
+            integration_source(Agent::Antigravity),
+            "kelpie:antigravity_cli"
+        );
+        let id = AgentSessionRef::id("conv-1").unwrap();
+        let agy = plan(
+            &integration_source(Agent::Antigravity),
+            agent_label(Agent::Antigravity),
+            &id,
+        )
+        .unwrap();
+        assert_eq!(agy.argv, vec!["agy", "--conversation", "conv-1"]);
+        for agent in [
+            Agent::Claude,
+            Agent::Codex,
+            Agent::Cursor,
+            Agent::Antigravity,
+        ] {
+            assert!(
+                is_official_agent_source(&integration_source(agent), agent_label(agent)),
+                "{agent:?}"
+            );
+        }
     }
 
     #[test]

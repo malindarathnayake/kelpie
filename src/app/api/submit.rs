@@ -367,7 +367,7 @@ impl App {
         let executable = crate::detect::interactive_agent_executable(resume_agent);
         let resume_label = crate::detect::agent_label(resume_agent);
         let Some(args) = crate::agent_resume::plan(
-            &format!("kelpie:{resume_label}"),
+            &crate::agent_resume::integration_source(resume_agent),
             resume_label,
             &session_ref,
         )
