@@ -341,18 +341,22 @@ impl KittyKeyboardTracker {
         }
     }
 
-    /// Sets the active screen's flags and modifyOtherKeys to `snapshot`, or
-    /// to no flags, an empty stack and modifyOtherKeys off when it is `None`.
-    /// That is the screen libghostty applies the restore sequence to. Setting
-    /// the state directly instead of replaying sequences means no stack depth
-    /// survives a reset. The restore sequence also ends any sequence a PTY
-    /// read left unfinished, so the partial parse is dropped too.
+    /// Sets the primary (shell) screen's flags and modifyOtherKeys to
+    /// `snapshot`, or to no flags, an empty stack and modifyOtherKeys off when
+    /// it is `None`, and empties the alternate screen's flags when it is
+    /// showing, as the restore sequence does in libghostty. Setting the state
+    /// directly instead of replaying sequences means no stack depth survives
+    /// a reset. The restore sequence also ends any sequence a PTY read left
+    /// unfinished, so the partial parse is dropped too.
     pub(crate) fn restore(&mut self, snapshot: Option<&KittyKeyboardSnapshot>) {
         let snapshot = snapshot.cloned().unwrap_or_default();
-        *self.active_mut() = FlagStack {
+        self.primary = FlagStack {
             stack: snapshot.stack,
             flags: snapshot.flags,
         };
+        if self.alternate_active {
+            self.alternate = FlagStack::default();
+        }
         self.modify_other_keys_level = snapshot.modify_other_keys_level;
         self.parser = SequenceParser::default();
     }

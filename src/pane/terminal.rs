@@ -142,6 +142,16 @@ const INPUT_MODE_DEC_MODES: [u16; 9] = [9, 1000, 1002, 1003, 1005, 1006, 1015, 1
 /// modifyOtherKeys off. No RIS: the screen and other modes are kept.
 const INPUT_MODE_RESET_ANSI: &str = "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?1004l\x1b[<64u\x1b[=0;1u\x1b[>4;0m";
 
+/// The kitty keyboard part of `INPUT_MODE_RESET_ANSI`, for one screen.
+const KITTY_KEYBOARD_RESET_ANSI: &str = "\x1b[<64u\x1b[=0;1u";
+
+/// Mode 47 shows the primary or alternate screen without clearing either. In
+/// libghostty it copies the cursor to the screen it shows, so leaving the
+/// alternate screen and returning brings the alternate cursor back; the
+/// switch also ends an open OSC 8 hyperlink and clears the selection.
+const SHOW_PRIMARY_SCREEN_ANSI: &str = "\x1b[?47l";
+const SHOW_ALTERNATE_SCREEN_ANSI: &str = "\x1b[?47h";
+
 /// The input modes a pane's programs have set: the enabled modes from
 /// `INPUT_MODE_DEC_MODES` plus kitty keyboard flags and modifyOtherKeys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -152,13 +162,24 @@ pub(crate) struct InputModeSnapshot {
 
 impl InputModeSnapshot {
     /// ANSI that resets the input modes and then re-applies this snapshot.
-    fn restore_ansi(snapshot: Option<&Self>) -> String {
+    /// The snapshot's kitty flags belong to the primary (shell) screen, so
+    /// with the alternate screen showing they are applied on a brief switch
+    /// to the primary screen, after the alternate screen's flags are reset.
+    /// The caller restores mode 47's own value afterwards.
+    fn restore_ansi(snapshot: Option<&Self>, alternate_screen_active: bool) -> String {
         let mut ansi = String::from(INPUT_MODE_RESET_ANSI);
+        if alternate_screen_active {
+            ansi.push_str(SHOW_PRIMARY_SCREEN_ANSI);
+            ansi.push_str(KITTY_KEYBOARD_RESET_ANSI);
+        }
         if let Some(snapshot) = snapshot {
             for mode in &snapshot.enabled_dec_modes {
                 ansi.push_str(&format!("\x1b[?{mode}h"));
             }
             ansi.push_str(&snapshot.keyboard.restore_ansi());
+        }
+        if alternate_screen_active {
+            ansi.push_str(SHOW_ALTERNATE_SCREEN_ANSI);
         }
         ansi
     }
@@ -1432,13 +1453,22 @@ impl GhosttyPaneTerminal {
     /// directly, so libghostty, the tracker and the key encoder agree. Nothing
     /// reaches the child process.
     pub(crate) fn restore_input_modes(&self, snapshot: Option<&InputModeSnapshot>) {
-        let ansi = InputModeSnapshot::restore_ansi(snapshot);
         let Ok(mut core) = self.core.lock() else {
             return;
         };
+        let alternate_screen_active =
+            core.terminal.active_screen().ok() == Some(crate::ghostty::ActiveScreen::Alternate);
+        let ansi = InputModeSnapshot::restore_ansi(snapshot, alternate_screen_active);
         core.kitty_keyboard
             .restore(snapshot.map(|snapshot| &snapshot.keyboard));
+        // The screen switch must not change what mode 47 reports.
+        let show_alternate_mode = alternate_screen_active
+            .then(|| core.terminal.mode_get(47).ok())
+            .flatten();
         core.terminal.write(ansi.as_bytes());
+        if let Some(enabled) = show_alternate_mode {
+            let _ = core.terminal.mode_set(47, enabled);
+        }
         if let Ok(mut key_encoder) = self.key_encoder.lock() {
             configure_key_encoder(&mut key_encoder, &core.terminal);
         }
@@ -5800,6 +5830,36 @@ mod tests {
 
         assert_eq!(pane.input_mode_snapshot().unwrap(), shell);
         assert_eq!(kitty_flags(&pane), 3);
+        assert_kitty_stacks_match_libghostty(&pane);
+    }
+
+    #[test]
+    fn input_mode_restore_on_the_alternate_screen_targets_the_shells_screen() {
+        let pane = input_mode_test_pane();
+        pane.seed_history_ansi("SHELL\x1b[=1u");
+        let shell = pane.input_mode_snapshot().unwrap();
+
+        // The agent sets primary flag 7, enters the alternate screen, draws,
+        // pushes flags there and exits without leaving it.
+        pane.seed_history_ansi("\x1b[=7u\x1b[?1049h\x1b[5;10H\x1b[1mALT\x1b[>5u");
+        let cursor = pane.cursor_state().unwrap();
+        pane.restore_input_modes(Some(&shell));
+
+        assert!(pane.alternate_screen_active());
+        assert_eq!(kitty_flags(&pane), 0, "alternate flags are reset");
+        assert_eq!(pane.cursor_state().unwrap(), cursor);
+        assert!(!mode_on(&pane, 47));
+        assert_kitty_tracker_matches_libghostty(&pane, "restore on alternate");
+        // The alternate screen's content and cursor are untouched.
+        pane.seed_history_ansi("X");
+        let text = pane.visible_text();
+        assert!(text.contains("ALTX"), "{text:?}");
+        assert!(!text.contains("SHELL"), "{text:?}");
+
+        pane.seed_history_ansi("\x1b[?1049l");
+        assert_eq!(kitty_flags(&pane), 1, "the shell's flags are on its screen");
+        assert_eq!(pane.input_mode_snapshot().unwrap(), shell);
+        assert!(pane.visible_text().contains("SHELL"));
         assert_kitty_stacks_match_libghostty(&pane);
     }
 
