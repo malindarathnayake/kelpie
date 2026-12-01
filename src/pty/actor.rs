@@ -1,13 +1,132 @@
-/// Per-pane cap on input bytes accepted but not yet written to the PTY. At the
-/// cap the actor stops taking input from its bounded command channel, so a
-/// child that stops reading stdin pushes back on senders (they see the queue
-/// as full) instead of growing server memory.
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Per-pane cap on user input accepted but not yet written to the PTY. Bytes
+/// are reserved when input is admitted (`try_write_user_input`, submissions),
+/// before they enter the command channel, so a child that stops reading stdin
+/// makes senders see a full queue instead of growing server memory.
 const MAX_PENDING_INPUT_BYTES: usize = 16 * 1024 * 1024;
-/// Terminal responses (DA/DSR replies) are generated from PTY output and are
-/// never refused, so a reply is not lost behind user input. Past this larger cap
-/// the child has stopped reading its input, so further replies are dropped
-/// and logged once per stall.
-const MAX_PENDING_RESPONSE_BYTES: usize = 2 * MAX_PENDING_INPUT_BYTES;
+/// Terminal responses (DA/DSR replies) are generated from PTY output and have
+/// their own budget, so user input never crowds out a reply. Past this cap the
+/// child has stopped reading its input, so further replies are dropped and
+/// logged once per stall.
+const MAX_PENDING_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// A shared byte budget. Each `ByteReservation` returns its bytes on drop:
+/// after the write completes, or when the queued write is discarded (queue
+/// cleared, channel closed, actor gone), so no path leaves a residual charge.
+struct ByteBudget {
+    used: AtomicUsize,
+    cap: usize,
+    /// Set after a rejection is logged; cleared by the next admission.
+    rejection_logged: AtomicBool,
+}
+
+impl ByteBudget {
+    fn new(cap: usize) -> Arc<Self> {
+        Arc::new(Self {
+            used: AtomicUsize::new(0),
+            cap,
+            rejection_logged: AtomicBool::new(false),
+        })
+    }
+
+    /// Reserves `len` bytes if they fit under the cap. A reservation larger
+    /// than the cap is admitted only when nothing else is reserved, so one
+    /// oversized payload can still make progress.
+    fn try_reserve(self: &Arc<Self>, len: usize) -> Option<ByteReservation> {
+        self.used
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                (used == 0 || used.saturating_add(len) <= self.cap)
+                    .then(|| used.saturating_add(len))
+            })
+            .ok()?;
+        self.rejection_logged.store(false, Ordering::Release);
+        Some(ByteReservation {
+            budget: Arc::clone(self),
+            len,
+        })
+    }
+
+    /// True for the first rejection since the last admission (log once).
+    fn first_rejection(&self) -> bool {
+        !self.rejection_logged.swap(true, Ordering::AcqRel)
+    }
+
+    #[cfg(test)]
+    fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+}
+
+struct ByteReservation {
+    budget: Arc<ByteBudget>,
+    len: usize,
+}
+
+impl Drop for ByteReservation {
+    fn drop(&mut self) {
+        self.budget.used.fetch_sub(self.len, Ordering::AcqRel);
+    }
+}
+
+impl std::fmt::Debug for ByteReservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ByteReservation")
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+/// Reservations compare by size so queued writes stay comparable in tests.
+impl PartialEq for ByteReservation {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+    }
+}
+
+impl Eq for ByteReservation {}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn reservations_release_on_drop() {
+        let budget = ByteBudget::new(10);
+        let first = budget.try_reserve(6).expect("fits");
+        assert!(budget.try_reserve(5).is_none(), "over the cap");
+        let second = budget.try_reserve(4).expect("fits exactly");
+        assert_eq!(budget.used(), 10);
+        drop(first);
+        assert_eq!(budget.used(), 4);
+        drop(second);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn oversized_reservation_is_admitted_only_when_empty() {
+        let budget = ByteBudget::new(10);
+        let big = budget
+            .try_reserve(11)
+            .expect("empty budget admits one oversize");
+        assert!(budget.try_reserve(1).is_none());
+        drop(big);
+        assert!(budget.try_reserve(10).is_some());
+    }
+
+    #[test]
+    fn rejection_is_logged_once_until_the_next_admission() {
+        let budget = ByteBudget::new(1);
+        let held = budget.try_reserve(1).unwrap();
+        assert!(budget.try_reserve(1).is_none());
+        assert!(budget.first_rejection());
+        assert!(!budget.first_rejection());
+        drop(held);
+        let _again = budget.try_reserve(1).unwrap();
+        assert!(budget.first_rejection());
+    }
+}
 
 #[cfg(unix)]
 mod unix;
@@ -18,113 +137,33 @@ pub(crate) use unix::*;
 #[cfg(windows)]
 mod windows {
     use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{mpsc as std_mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
     use portable_pty::{MasterPty, PtySize};
-    use tokio::sync::{mpsc, oneshot, Notify};
+    use tokio::sync::{mpsc, oneshot};
     use tracing::{debug, warn};
 
-    use super::{MAX_PENDING_INPUT_BYTES, MAX_PENDING_RESPONSE_BYTES};
-
-    /// Bytes handed to the writer thread as `Write` commands but not yet written.
-    /// The forwarder waits on it before passing on more user input; the writer
-    /// releases each command's bytes once its write finishes or fails.
-    struct WriteBudget {
-        pending: AtomicUsize,
-        released: Notify,
-        closed: AtomicBool,
-        dropping_responses: AtomicBool,
-    }
-
-    impl WriteBudget {
-        fn new() -> Self {
-            Self {
-                pending: AtomicUsize::new(0),
-                released: Notify::new(),
-                closed: AtomicBool::new(false),
-                dropping_responses: AtomicBool::new(false),
-            }
-        }
-
-        /// Charges `len` user-input bytes if they fit under the cap. A chunk
-        /// larger than the cap is admitted only into an empty queue.
-        fn try_charge_input(&self, len: usize) -> bool {
-            self.pending
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-                    (pending == 0 || pending.saturating_add(len) <= MAX_PENDING_INPUT_BYTES)
-                        .then(|| pending.saturating_add(len))
-                })
-                .is_ok()
-        }
-
-        /// Charges a terminal response unless the response cap is reached.
-        fn try_charge_response(&self, len: usize) -> bool {
-            let charged = self
-                .pending
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-                    (pending < MAX_PENDING_RESPONSE_BYTES).then(|| pending.saturating_add(len))
-                })
-                .is_ok();
-            if charged {
-                self.dropping_responses.store(false, Ordering::Release);
-            }
-            charged
-        }
-
-        fn release(&self, len: usize) {
-            let _ = self
-                .pending
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-                    Some(pending.saturating_sub(len))
-                });
-            self.released.notify_one();
-        }
-
-        /// Writer gone: wake a waiting forwarder so it can stop.
-        fn close(&self) {
-            self.closed.store(true, Ordering::Release);
-            self.released.notify_one();
-        }
-
-        /// Waits until `len` input bytes fit. Returns false once the writer exits.
-        async fn charge_input(&self, len: usize) -> bool {
-            loop {
-                if self.closed.load(Ordering::Acquire) {
-                    return false;
-                }
-                if self.try_charge_input(len) {
-                    return true;
-                }
-                // `notify_one` stores a permit, so a release between the check
-                // and this await is not lost.
-                self.released.notified().await;
-            }
-        }
-    }
+    use super::{ByteBudget, ByteReservation, MAX_PENDING_INPUT_BYTES, MAX_PENDING_RESPONSE_BYTES};
 
     /// Queues a terminal response for the writer. Returns false if the writer
-    /// is gone. A response over the response cap is dropped and logged once.
+    /// is gone. A response over the response budget is dropped and logged once.
     fn send_terminal_response(
         pane_id: u32,
         write_tx: &std_mpsc::Sender<PtyIoWriteCommand>,
-        budget: &WriteBudget,
+        budget: &Arc<ByteBudget>,
         bytes: Bytes,
     ) -> bool {
-        if !budget.try_charge_response(bytes.len()) {
-            if !budget.dropping_responses.swap(true, Ordering::AcqRel) {
+        let Some(reservation) = budget.try_reserve(bytes.len()) else {
+            if budget.first_rejection() {
                 warn!(pane_id, "PTY input stalled; dropping terminal responses");
             }
             return true;
-        }
-        let len = bytes.len();
-        if write_tx.send(PtyIoWriteCommand::Write(bytes)).is_err() {
-            budget.release(len);
-            return false;
-        }
-        true
+        };
+        write_tx
+            .send(PtyIoWriteCommand::Write(bytes, Some(reservation)))
+            .is_ok()
     }
 
     pub(crate) struct PtyReadResult {
@@ -156,20 +195,25 @@ mod windows {
     }
 
     enum PtyIoDataCommand {
-        WriteUserInput(Bytes),
+        /// User input with its admission reservation (`None` only in tests).
+        WriteUserInput(Bytes, Option<ByteReservation>),
         SubmitUserInput {
             text: Bytes,
             enter: Bytes,
             delay: Duration,
             deadline: Option<Instant>,
             reply: std_mpsc::Sender<std::io::Result<()>>,
+            /// Admission reservation for text and Enter, held until the reply.
+            reservation: Option<ByteReservation>,
             /// Fork: write-boundary fence checked before the first text byte.
             fence: Option<crate::supervisor::fence::SubmitFence>,
         },
     }
 
     enum PtyIoWriteCommand {
-        Write(Bytes),
+        /// Bytes plus the reservation released once the write finishes or the
+        /// command is dropped unwritten.
+        Write(Bytes, Option<ByteReservation>),
         SubmissionPart {
             bytes: Bytes,
             deadline: Option<Instant>,
@@ -196,7 +240,8 @@ mod windows {
         data_tx: mpsc::Sender<PtyIoDataCommand>,
         control_tx: std_mpsc::Sender<PtyIoControlCommand>,
         write_tx: std_mpsc::Sender<PtyIoWriteCommand>,
-        write_budget: Arc<WriteBudget>,
+        input_budget: Arc<ByteBudget>,
+        response_budget: Arc<ByteBudget>,
         response_order: Arc<Mutex<()>>,
         accepting: Arc<Mutex<InputAcceptance>>,
     }
@@ -214,17 +259,24 @@ mod windows {
             {
                 return Err(mpsc::error::TrySendError::Closed(bytes));
             }
+            if bytes.is_empty() {
+                // Nothing to write; never let an empty payload take a queue slot.
+                return Ok(());
+            }
+            let Some(reservation) = self.input_budget.try_reserve(bytes.len()) else {
+                return Err(mpsc::error::TrySendError::Full(bytes));
+            };
             self.data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(bytes))
+                .try_send(PtyIoDataCommand::WriteUserInput(bytes, Some(reservation)))
                 .map_err(|err| match err {
                     mpsc::error::TrySendError::Full(command) => {
-                        let PtyIoDataCommand::WriteUserInput(bytes) = command else {
+                        let PtyIoDataCommand::WriteUserInput(bytes, _) = command else {
                             unreachable!("queued write returned another command")
                         };
                         mpsc::error::TrySendError::Full(bytes)
                     }
                     mpsc::error::TrySendError::Closed(command) => {
-                        let PtyIoDataCommand::WriteUserInput(bytes) = command else {
+                        let PtyIoDataCommand::WriteUserInput(bytes, _) = command else {
                             unreachable!("queued write returned another command")
                         };
                         mpsc::error::TrySendError::Closed(bytes)
@@ -261,6 +313,14 @@ mod windows {
                     "pty actor closed",
                 ));
             }
+            let reserved = text.len() + enter.len();
+            let reservation = if reserved == 0 {
+                None
+            } else {
+                Some(self.input_budget.try_reserve(reserved).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::WouldBlock, "pty input queue is full")
+                })?)
+            };
             let (reply_tx, reply_rx) = std_mpsc::channel();
             self.data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
@@ -269,6 +329,7 @@ mod windows {
                     delay,
                     deadline,
                     reply: reply_tx,
+                    reservation,
                     fence,
                 })
                 .map_err(|err| match err {
@@ -289,7 +350,7 @@ mod windows {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(bytes) = response().filter(|bytes| !bytes.is_empty()) {
-                send_terminal_response(self.pane_id, &self.write_tx, &self.write_budget, bytes);
+                send_terminal_response(self.pane_id, &self.write_tx, &self.response_budget, bytes);
             }
         }
 
@@ -352,27 +413,25 @@ mod windows {
             let (control_tx, control_rx) = std_mpsc::channel::<PtyIoControlCommand>();
             let (write_tx, write_rx) = std_mpsc::channel::<PtyIoWriteCommand>();
             let response_order = Arc::new(Mutex::new(()));
-            let write_budget = Arc::new(WriteBudget::new());
+            let input_budget = ByteBudget::new(MAX_PENDING_INPUT_BYTES);
+            let response_budget = ByteBudget::new(MAX_PENDING_RESPONSE_BYTES);
             let accepting = Arc::new(Mutex::new(InputAcceptance {
                 accepting: !initially_quiesced,
                 enter_completion: None,
             }));
 
-            {
-                let write_budget = Arc::clone(&write_budget);
-                crate::thread_spawn::spawn_named("kelpie-pty-writer", move || {
-                    run_writer(&mut writer, write_rx, &write_budget);
-                    write_budget.close();
-                    debug!(pane_id, "windows pty writer thread exiting");
-                })?;
-            }
+            crate::thread_spawn::spawn_named("kelpie-pty-writer", move || {
+                // Dropping `write_rx` on exit drops every queued write and
+                // with it each reservation, so no charge outlives the writer.
+                run_writer(&mut writer, write_rx);
+                debug!(pane_id, "windows pty writer thread exiting");
+            })?;
 
             {
                 let write_tx = write_tx.clone();
                 let accepting = Arc::clone(&accepting);
-                let write_budget = Arc::clone(&write_budget);
                 tokio::spawn(async move {
-                    run_input_forwarder(&mut data_rx, write_tx, accepting, &write_budget).await;
+                    run_input_forwarder(&mut data_rx, write_tx, accepting).await;
                     debug!(pane_id, "windows pty input task exiting");
                 });
             }
@@ -380,7 +439,7 @@ mod windows {
             {
                 let write_tx = write_tx.clone();
                 let response_order = Arc::clone(&response_order);
-                let write_budget = Arc::clone(&write_budget);
+                let response_budget = Arc::clone(&response_budget);
                 crate::thread_spawn::spawn_named("kelpie-pty-reader", move || {
                     let mut buf = [0u8; 8192];
                     loop {
@@ -395,7 +454,7 @@ mod windows {
                                     !send_terminal_response(
                                         pane_id,
                                         &write_tx,
-                                        &write_budget,
+                                        &response_budget,
                                         response,
                                     )
                                 }) {
@@ -417,7 +476,7 @@ mod windows {
 
             {
                 let write_tx = write_tx.clone();
-                let write_budget = Arc::clone(&write_budget);
+                let response_budget = Arc::clone(&response_budget);
                 crate::thread_spawn::spawn_named("kelpie-pty-control", move || {
                     for command in control_rx {
                         match command {
@@ -435,7 +494,7 @@ mod windows {
                                     !send_terminal_response(
                                         pane_id,
                                         &write_tx,
-                                        &write_budget,
+                                        &response_budget,
                                         response,
                                     )
                                 }) {
@@ -454,25 +513,19 @@ mod windows {
                 data_tx,
                 control_tx,
                 write_tx,
-                write_budget,
+                input_budget,
+                response_budget,
                 response_order,
                 accepting,
             })
         }
     }
 
-    fn run_writer(
-        writer: &mut impl Write,
-        write_rx: std_mpsc::Receiver<PtyIoWriteCommand>,
-        budget: &WriteBudget,
-    ) {
+    fn run_writer(writer: &mut impl Write, write_rx: std_mpsc::Receiver<PtyIoWriteCommand>) {
         for command in write_rx {
             let result = match command {
-                PtyIoWriteCommand::Write(bytes) => {
-                    let result = write_and_flush(writer, &bytes);
-                    budget.release(bytes.len());
-                    result
-                }
+                // The reservation drops (releases) at the end of this arm.
+                PtyIoWriteCommand::Write(bytes, _reservation) => write_and_flush(writer, &bytes),
                 PtyIoWriteCommand::SubmissionPart {
                     bytes,
                     deadline,
@@ -512,19 +565,15 @@ mod windows {
         data_rx: &mut mpsc::Receiver<PtyIoDataCommand>,
         write_tx: std_mpsc::Sender<PtyIoWriteCommand>,
         accepting: Arc<Mutex<InputAcceptance>>,
-        budget: &WriteBudget,
     ) {
         while let Some(command) = data_rx.recv().await {
             match command {
-                PtyIoDataCommand::WriteUserInput(bytes) => {
-                    // While the writer is over the byte cap, stop taking input:
-                    // the bounded `data_rx` fills and senders see it as full.
-                    let len = bytes.len();
-                    if !budget.charge_input(len).await {
-                        break;
-                    }
-                    if write_tx.send(PtyIoWriteCommand::Write(bytes)).is_err() {
-                        budget.release(len);
+                PtyIoDataCommand::WriteUserInput(bytes, reservation) => {
+                    // The reservation travels with the bytes to the writer.
+                    if write_tx
+                        .send(PtyIoWriteCommand::Write(bytes, reservation))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -534,6 +583,8 @@ mod windows {
                     delay,
                     deadline,
                     reply,
+                    // Held until this submission finishes (released after the reply).
+                    reservation: _reservation,
                     fence,
                 } => {
                     let result = if deadline.is_some_and(|deadline| {
@@ -646,6 +697,10 @@ mod windows {
     mod tests {
         use super::*;
 
+        fn user_input(bytes: Bytes) -> PtyIoDataCommand {
+            PtyIoDataCommand::WriteUserInput(bytes, None)
+        }
+
         fn input_acceptance(accepting: bool) -> Arc<Mutex<InputAcceptance>> {
             Arc::new(Mutex::new(InputAcceptance {
                 accepting,
@@ -725,6 +780,7 @@ mod windows {
             let accepting = input_acceptance(true);
             data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
+                    reservation: None,
                     text: Bytes::from_static(b"prompt"),
                     enter: Bytes::from_static(b"\r"),
                     delay,
@@ -734,25 +790,17 @@ mod windows {
                 })
                 .unwrap();
             data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(Bytes::from_static(
-                    b"user",
-                )))
+                .try_send(user_input(Bytes::from_static(b"user")))
                 .unwrap();
             let writer_thread = std::thread::spawn(move || {
-                run_writer(&mut writer, write_rx, &WriteBudget::new());
+                run_writer(&mut writer, write_rx);
                 writer
             });
             let input_write_tx = write_tx.clone();
             let input_accepting = Arc::clone(&accepting);
             let runtime = test_runtime();
             let input_task = runtime.spawn(async move {
-                run_input_forwarder(
-                    &mut data_rx,
-                    input_write_tx,
-                    input_accepting,
-                    &WriteBudget::new(),
-                )
-                .await
+                run_input_forwarder(&mut data_rx, input_write_tx, input_accepting).await
             });
             flushed_rx.recv().expect("prompt was flushed");
             during_delay(&write_tx, &accepting);
@@ -768,7 +816,10 @@ mod windows {
             let delay = Duration::from_millis(30);
             let (writer, result) = run_recorded_submission(None, delay, None, |write_tx, _| {
                 write_tx
-                    .send(PtyIoWriteCommand::Write(Bytes::from_static(b"response")))
+                    .send(PtyIoWriteCommand::Write(
+                        Bytes::from_static(b"response"),
+                        None,
+                    ))
                     .unwrap();
             });
             result.expect("submission succeeds");
@@ -823,6 +874,7 @@ mod windows {
             let accepting = input_acceptance(true);
             data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
+                    reservation: None,
                     text: Bytes::from_static(b"first"),
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::from_millis(30),
@@ -833,6 +885,7 @@ mod windows {
                 .unwrap();
             data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
+                    reservation: None,
                     text: Bytes::from_static(b"expired"),
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::ZERO,
@@ -843,14 +896,13 @@ mod windows {
                 .unwrap();
 
             let writer_thread = std::thread::spawn(move || {
-                run_writer(&mut writer, write_rx, &WriteBudget::new());
+                run_writer(&mut writer, write_rx);
                 writer
             });
             let input_write_tx = write_tx.clone();
             let runtime = test_runtime();
             let input_task = runtime.spawn(async move {
-                run_input_forwarder(&mut data_rx, input_write_tx, accepting, &WriteBudget::new())
-                    .await
+                run_input_forwarder(&mut data_rx, input_write_tx, accepting).await
             });
             first_reply_rx.recv().unwrap().unwrap();
             let err = expired_reply_rx.recv().unwrap().unwrap_err();
@@ -886,6 +938,7 @@ mod windows {
             fence.trip(crate::supervisor::fence::FenceReason::OwnerInput);
             data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
+                    reservation: None,
                     text: Bytes::from_static(b"fenced"),
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::ZERO,
@@ -895,24 +948,16 @@ mod windows {
                 })
                 .unwrap();
             data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(Bytes::from_static(
-                    b"after",
-                )))
+                .try_send(user_input(Bytes::from_static(b"after")))
                 .unwrap();
             let writer_thread = std::thread::spawn(move || {
-                run_writer(&mut writer, write_rx, &WriteBudget::new());
+                run_writer(&mut writer, write_rx);
                 writer
             });
             let input_write_tx = write_tx.clone();
             let runtime = test_runtime();
             let input_task = runtime.spawn(async move {
-                run_input_forwarder(
-                    &mut data_rx,
-                    input_write_tx,
-                    input_acceptance(true),
-                    &WriteBudget::new(),
-                )
-                .await
+                run_input_forwarder(&mut data_rx, input_write_tx, input_acceptance(true)).await
             });
             let err = reply_rx.recv().unwrap().unwrap_err();
             assert!(crate::supervisor::fence::is_fenced_error(&err));
@@ -953,13 +998,14 @@ mod windows {
                 let mut writer = writer;
                 // Parked: consumes nothing until the test opens the gate.
                 gate_rx.recv().expect("gate opened");
-                run_writer(&mut writer, writer_rx, &WriteBudget::new());
+                run_writer(&mut writer, writer_rx);
                 writer
             });
             let (reply_tx, reply_rx) = std_mpsc::channel();
             let fence = crate::supervisor::fence::SubmitFence::new();
             data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
+                    reservation: None,
                     text: Bytes::from_static(b"fenced"),
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::from_millis(30),
@@ -970,13 +1016,7 @@ mod windows {
                 .unwrap();
             let runtime = test_runtime();
             let input_task = runtime.spawn(async move {
-                run_input_forwarder(
-                    &mut data_rx,
-                    forwarder_tx,
-                    input_acceptance(true),
-                    &WriteBudget::new(),
-                )
-                .await
+                run_input_forwarder(&mut data_rx, forwarder_tx, input_acceptance(true)).await
             });
 
             let handed = runtime.block_on(next_write_command(&forwarder_rx));
@@ -998,9 +1038,7 @@ mod windows {
             assert!(crate::supervisor::fence::is_fenced_error(&err));
 
             data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(Bytes::from_static(
-                    b"after",
-                )))
+                .try_send(user_input(Bytes::from_static(b"after")))
                 .unwrap();
             let later = runtime.block_on(next_write_command(&forwarder_rx));
             writer_tx.send(later).unwrap();
@@ -1040,6 +1078,7 @@ mod windows {
             let (reply_tx, reply_rx) = std_mpsc::channel();
             data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
+                    reservation: None,
                     text: Bytes::from_static(b"\x1b"),
                     enter: Bytes::new(),
                     delay: Duration::ZERO,
@@ -1049,24 +1088,16 @@ mod windows {
                 })
                 .unwrap();
             data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(Bytes::from_static(
-                    b"after",
-                )))
+                .try_send(user_input(Bytes::from_static(b"after")))
                 .unwrap();
             let writer_thread = std::thread::spawn(move || {
-                run_writer(&mut writer, write_rx, &WriteBudget::new());
+                run_writer(&mut writer, write_rx);
                 writer
             });
             let input_write_tx = write_tx.clone();
             let runtime = test_runtime();
             let input_task = runtime.spawn(async move {
-                run_input_forwarder(
-                    &mut data_rx,
-                    input_write_tx,
-                    input_acceptance(true),
-                    &WriteBudget::new(),
-                )
-                .await
+                run_input_forwarder(&mut data_rx, input_write_tx, input_acceptance(true)).await
             });
             let result = reply_rx.recv().expect("submission reply");
             drop(data_tx);
@@ -1111,6 +1142,7 @@ mod windows {
             let deadline = Instant::now() + Duration::from_millis(50);
             data_tx
                 .try_send(PtyIoDataCommand::SubmitUserInput {
+                    reservation: None,
                     text: Bytes::from_static(b"committed"),
                     enter: Bytes::from_static(b"\r"),
                     delay: Duration::from_millis(20),
@@ -1120,19 +1152,11 @@ mod windows {
                 })
                 .unwrap();
             data_tx
-                .try_send(PtyIoDataCommand::WriteUserInput(Bytes::from_static(
-                    b"after",
-                )))
+                .try_send(user_input(Bytes::from_static(b"after")))
                 .unwrap();
             drop(data_tx);
             let forwarder = tokio::spawn(async move {
-                run_input_forwarder(
-                    &mut data_rx,
-                    write_tx,
-                    input_acceptance(true),
-                    &WriteBudget::new(),
-                )
-                .await
+                run_input_forwarder(&mut data_rx, write_tx, input_acceptance(true)).await
             });
 
             let PtyIoWriteCommand::SubmissionPart { bytes, reply, .. } =
@@ -1166,7 +1190,7 @@ mod windows {
             drop(enter_completion);
             reply.send(Ok(())).unwrap();
             forwarder.await.unwrap();
-            let PtyIoWriteCommand::Write(bytes) = write_rx.try_recv().unwrap() else {
+            let PtyIoWriteCommand::Write(bytes, _) = write_rx.try_recv().unwrap() else {
                 panic!("ordinary user input follows Enter");
             };
             assert_eq!(bytes, b"after".as_slice());
@@ -1185,7 +1209,8 @@ mod windows {
                     data_tx,
                     control_tx,
                     write_tx: write_tx.clone(),
-                    write_budget: Arc::new(WriteBudget::new()),
+                    input_budget: ByteBudget::new(MAX_PENDING_INPUT_BYTES),
+                    response_budget: ByteBudget::new(MAX_PENDING_RESPONSE_BYTES),
                     response_order: Arc::new(Mutex::new(())),
                     accepting: Arc::clone(&accepting),
                 };
@@ -1249,7 +1274,7 @@ mod windows {
                     let (writer_tx, writer_rx) = std_mpsc::channel();
                     writer_tx.send(command).unwrap();
                     drop(writer_tx);
-                    run_writer(&mut writer, writer_rx, &WriteBudget::new());
+                    run_writer(&mut writer, writer_rx);
                 }
                 shutdown_done_rx
                     .recv_timeout(Duration::from_secs(2))
@@ -1286,135 +1311,156 @@ mod windows {
             ));
         }
 
-        #[tokio::test]
-        async fn stalled_writer_stops_forwarding_input_at_the_byte_cap() {
-            let chunk = Bytes::from(vec![b'x'; 1024 * 1024]);
-            let per_cap = MAX_PENDING_INPUT_BYTES / chunk.len();
-            let (data_tx, mut data_rx) = mpsc::channel(per_cap + 4);
-            let (write_tx, write_rx) = std_mpsc::channel();
-            for _ in 0..per_cap + 2 {
-                data_tx
-                    .try_send(PtyIoDataCommand::WriteUserInput(chunk.clone()))
-                    .unwrap();
-            }
-            let budget = Arc::new(WriteBudget::new());
-            let forwarder = {
-                let budget = Arc::clone(&budget);
-                tokio::spawn(async move {
-                    run_input_forwarder(&mut data_rx, write_tx, input_acceptance(true), &budget)
-                        .await
-                })
-            };
-
-            // No writer runs, so the forwarder stops at the cap.
-            for _ in 0..per_cap {
-                let PtyIoWriteCommand::Write(_) = next_write_command(&write_rx).await else {
-                    panic!("user input is forwarded as a write");
-                };
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            assert!(write_rx.try_recv().is_err(), "input over the cap is held");
-            assert_eq!(
-                budget.pending.load(Ordering::Acquire),
-                MAX_PENDING_INPUT_BYTES
-            );
-            let mut full = false;
-            for _ in 0..=data_tx.max_capacity() {
-                match data_tx.try_send(PtyIoDataCommand::WriteUserInput(chunk.clone())) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        full = true;
-                        break;
-                    }
-                    Err(err) => panic!("forwarder closed: {err}"),
-                }
-            }
-            assert!(full, "senders see a full queue while the writer is stalled");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            assert!(write_rx.try_recv().is_err(), "nothing passes the cap");
-
-            // A completed write releases its bytes and forwarding resumes.
-            budget.release(chunk.len());
-            let PtyIoWriteCommand::Write(_) = next_write_command(&write_rx).await else {
-                panic!("forwarding resumes after a release");
-            };
-
-            // Writer exit stops a forwarder waiting on the budget.
-            budget.close();
-            tokio::time::timeout(Duration::from_secs(2), forwarder)
-                .await
-                .expect("forwarder stops when the writer exits")
-                .unwrap();
+        fn test_handle(
+            data_capacity: usize,
+        ) -> (PtyIoActorHandle, mpsc::Receiver<PtyIoDataCommand>) {
+            let (data_tx, data_rx) = mpsc::channel(data_capacity);
+            let (control_tx, _control_rx) = std_mpsc::channel();
+            let (write_tx, _write_rx) = std_mpsc::channel();
+            (
+                PtyIoActorHandle {
+                    pane_id: 1,
+                    data_tx,
+                    control_tx,
+                    write_tx,
+                    input_budget: ByteBudget::new(MAX_PENDING_INPUT_BYTES),
+                    response_budget: ByteBudget::new(MAX_PENDING_RESPONSE_BYTES),
+                    response_order: Arc::new(Mutex::new(())),
+                    accepting: input_acceptance(true),
+                },
+                data_rx,
+            )
         }
 
         #[test]
-        fn writer_releases_budget_after_each_write() {
+        fn input_is_refused_at_admission_once_the_byte_cap_is_reserved() {
+            let (handle, mut data_rx) = test_handle(1024);
+            let chunk = Bytes::from(vec![b'x'; 1024 * 1024]);
+            for _ in 0..MAX_PENDING_INPUT_BYTES / chunk.len() {
+                handle
+                    .try_write_user_input(chunk.clone())
+                    .expect("input under the cap is admitted");
+            }
+            assert_eq!(handle.input_budget.used(), MAX_PENDING_INPUT_BYTES);
+            assert!(matches!(
+                handle.try_write_user_input(chunk.clone()),
+                Err(mpsc::error::TrySendError::Full(_))
+            ));
+            assert!(
+                handle
+                    .queue_user_input_submission(
+                        Bytes::from_static(b"prompt"),
+                        Bytes::from_static(b"\r"),
+                        Duration::ZERO,
+                        None,
+                    )
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::WouldBlock),
+                "submissions share the input budget"
+            );
+
+            // Dropping a queued command (completed or discarded) releases it.
+            drop(data_rx.try_recv().expect("queued input"));
+            handle
+                .try_write_user_input(chunk.clone())
+                .expect("released bytes admit new input");
+            drop(data_rx);
+            assert_eq!(
+                handle.input_budget.used(),
+                0,
+                "a closed channel releases every queued reservation"
+            );
+            assert!(
+                matches!(
+                    handle.try_write_user_input(chunk.clone()),
+                    Err(mpsc::error::TrySendError::Closed(_))
+                ),
+                "a closed actor is reported as closed, not full"
+            );
+            assert_eq!(
+                handle.input_budget.used(),
+                0,
+                "a closed channel releases every queued reservation"
+            );
+        }
+
+        #[test]
+        fn empty_input_takes_no_queue_slot_even_at_the_cap() {
+            let (handle, mut data_rx) = test_handle(1);
+            let held = handle
+                .input_budget
+                .try_reserve(MAX_PENDING_INPUT_BYTES)
+                .unwrap();
+            for _ in 0..4 {
+                handle
+                    .try_write_user_input(Bytes::new())
+                    .expect("empty is a no-op");
+            }
+            assert!(data_rx.try_recv().is_err(), "nothing was queued");
+            drop(held);
+        }
+
+        #[test]
+        fn writer_releases_reservations_after_writes_and_on_exit() {
             let (flushed, _flushes) = std_mpsc::channel();
             let mut writer = RecordingWriter {
                 writes: Vec::new(),
                 flushes: Vec::new(),
-                fail_after: None,
+                fail_after: Some(1),
                 flushed,
             };
-            let budget = WriteBudget::new();
-            assert!(budget.try_charge_input(5));
+            let budget = ByteBudget::new(MAX_PENDING_INPUT_BYTES);
             let (write_tx, write_rx) = std_mpsc::channel();
-            write_tx
-                .send(PtyIoWriteCommand::Write(Bytes::from_static(b"hello")))
+            for bytes in [&b"one"[..], b"two", b"three"] {
+                write_tx
+                    .send(PtyIoWriteCommand::Write(
+                        Bytes::copy_from_slice(bytes),
+                        budget.try_reserve(bytes.len()),
+                    ))
+                    .unwrap();
+            }
+            // The second write fails and the writer exits with "three" queued.
+            run_writer(&mut writer, write_rx);
+            assert_eq!(budget.used(), 0, "no residual charge after a writer error");
+            assert!(
+                !send_terminal_response(1, &write_tx, &budget, Bytes::from_static(b"x")),
+                "a gone writer is reported, not mistaken for a full budget"
+            );
+            assert_eq!(budget.used(), 0);
+        }
+
+        #[test]
+        fn terminal_responses_have_their_own_budget_and_drop_at_its_cap() {
+            let (handle, _data_rx) = test_handle(4);
+            let (write_tx, write_rx) = std_mpsc::channel();
+            let _input = handle
+                .input_budget
+                .try_reserve(MAX_PENDING_INPUT_BYTES)
                 .unwrap();
-            drop(write_tx);
-            run_writer(&mut writer, write_rx, &budget);
-            assert_eq!(budget.pending.load(Ordering::Acquire), 0);
-        }
-
-        #[test]
-        fn budget_admits_oversize_input_only_when_empty() {
-            let budget = WriteBudget::new();
-            assert!(budget.try_charge_input(MAX_PENDING_INPUT_BYTES + 1));
-            assert!(!budget.try_charge_input(1));
-            budget.release(MAX_PENDING_INPUT_BYTES + 1);
-            assert!(budget.try_charge_input(MAX_PENDING_INPUT_BYTES));
-            assert!(!budget.try_charge_input(1));
-        }
-
-        #[test]
-        fn terminal_responses_pass_input_cap_but_drop_at_response_cap() {
-            let budget = WriteBudget::new();
-            let (write_tx, write_rx) = std_mpsc::channel();
-            assert!(budget.try_charge_input(MAX_PENDING_INPUT_BYTES));
             assert!(send_terminal_response(
                 1,
                 &write_tx,
-                &budget,
+                &handle.response_budget,
                 Bytes::from_static(b"\x1b[1;1R")
             ));
             assert!(
                 write_rx.try_recv().is_ok(),
-                "reply queues over the input cap"
+                "a reply passes a full input budget"
             );
 
-            budget
-                .pending
-                .store(MAX_PENDING_RESPONSE_BYTES, Ordering::Release);
+            let _replies = handle
+                .response_budget
+                .try_reserve(MAX_PENDING_RESPONSE_BYTES)
+                .unwrap();
             assert!(send_terminal_response(
                 1,
                 &write_tx,
-                &budget,
+                &handle.response_budget,
                 Bytes::from_static(b"\x1b[1;1R")
             ));
             assert!(
                 write_rx.try_recv().is_err(),
-                "reply over the response cap is dropped"
+                "a reply over its cap is dropped"
             );
-            assert!(budget.dropping_responses.load(Ordering::Acquire));
-
-            drop(write_rx);
-            budget.pending.store(0, Ordering::Release);
-            assert!(
-                !send_terminal_response(1, &write_tx, &budget, Bytes::from_static(b"x")),
-                "a closed writer is reported"
-            );
-            assert_eq!(budget.pending.load(Ordering::Acquire), 0);
         }
     }
 }
