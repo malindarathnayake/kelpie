@@ -29,8 +29,8 @@ pub const INTERRUPT_HASH_TEXT: &str = "\u{1b}";
 /// Logical clear key, independent of the terminal/platform encoding.
 pub const CLEAR_DRAFT_HASH_TEXT: &str = "\u{15}";
 
-/// Upper bound on an `agent.resume` session id, in characters.
-pub const MAX_RESUME_SESSION_ID_CHARS: usize = 256;
+// One session-id rule for `agent.resume`, hook reports and snapshot loads.
+pub use crate::agent_resume::{valid_resume_session_id, MAX_RESUME_SESSION_ID_CHARS};
 /// Upper bound on a recorded `agent.start` error code.
 const MAX_START_ERROR_CHARS: usize = 64;
 /// Session start sources that verify a resume when the reported id equals the requested one.
@@ -47,17 +47,6 @@ pub const PROMPT_ACK_REORDER_SLACK_MS: u64 = 10_000;
 /// JSON Schema `pattern` equivalent of [`valid_resume_session_id`]. Anchored, because a
 /// JSON Schema pattern otherwise matches anywhere in the string.
 pub const RESUME_SESSION_ID_PATTERN: &str = "^[A-Za-z0-9_][A-Za-z0-9_-]{0,255}$";
-
-/// `[A-Za-z0-9_-]{1,256}`, not starting with `-`: the id becomes a `claude` argument, so
-/// it can never read as an option (CWE-88).
-pub fn valid_resume_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_RESUME_SESSION_ID_CHARS
-        && !id.starts_with('-')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
 
 /// JSON Schema `pattern` equivalent of [`valid_submit_id`]. Anchored, because a JSON
 /// Schema pattern otherwise matches anywhere in the string.

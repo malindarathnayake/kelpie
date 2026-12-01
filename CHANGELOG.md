@@ -5,6 +5,7 @@
 ### Security
 - Agent hooks on Linux and macOS run Python in isolated mode, so a `json.py` or `socket.py` in the project directory can no longer run when a hook fires. Reinstall the Antigravity CLI, Claude, Codex, Copilot, Cursor, Devin, Droid, Grok, Kimi, Letta, Mastra Code, Qoder CLI and Qwen integrations to pick this up.
 - A program can no longer grow a pane's saved kitty keyboard stack without limit. Kelpie keeps the same 8 entries as its terminal engine, and resetting input modes clears the stack however deep it was.
+- Agent session ids are accepted only as letters, digits, `_` and `-` (not starting with `-`), plus Letta's `default:<agent id>`, both when an agent reports them and when a saved session is loaded. A saved id outside that set is dropped rather than typed into the restored pane's shell, where PowerShell or cmd.exe could run part of it.
 
 ## [0.2.1] - 2026-11-04
 

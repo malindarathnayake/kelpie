@@ -1224,6 +1224,35 @@ mod tests {
     }
 
     #[test]
+    fn restore_drops_a_saved_session_id_outside_the_strict_charset() {
+        let session = |agent: &str, value: &str| super::super::snapshot::PaneAgentSessionSnapshot {
+            source: format!("kelpie:{agent}"),
+            agent: agent.into(),
+            kind: crate::agent_resume::AgentSessionRefKind::Id,
+            value: value.into(),
+        };
+        for (agent, value) in [
+            ("claude", "a';calc;'"),
+            ("claude", "a&calc&rem "),
+            ("codex", "default:agent-123"),
+            ("letta", "default:"),
+        ] {
+            let saved = session(agent, value);
+            assert!(persisted_agent_session_from_snapshot(&saved).is_none());
+            assert!(
+                restore_plan_for_snapshot(&saved, true).is_none(),
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            restore_plan_for_snapshot(&session("letta", "default:agent-123"), true)
+                .unwrap()
+                .argv,
+            vec!["letta", "--conversation", "default", "--agent", "agent-123"]
+        );
+    }
+
+    #[test]
     fn restore_plan_selection_suppresses_duplicates() {
         let pi_session_path = test_session_path("pi-session.jsonl");
         let session = super::super::snapshot::PaneAgentSessionSnapshot {

@@ -2,7 +2,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-const MAX_SESSION_ID_LEN: usize = 512;
+/// Upper bound on a session id, in characters.
+pub const MAX_RESUME_SESSION_ID_CHARS: usize = 256;
 const MAX_SESSION_PATH_LEN: usize = 4096;
 const MAX_RESUME_ARGS: usize = 64;
 const MAX_RESUME_ARGV_BYTES: usize = 8192;
@@ -96,9 +97,16 @@ pub struct PersistedAgentSession {
 }
 
 impl AgentSessionRef {
+    /// A session id that passes [`valid_resume_session_id`].
     pub fn id(value: impl Into<String>) -> Option<Self> {
+        Self::agent_id("", value)
+    }
+
+    /// A session id reported for `agent`: [`valid_resume_session_id`], plus Letta's
+    /// `default:<agent id>` form.
+    pub fn agent_id(agent: &str, value: impl Into<String>) -> Option<Self> {
         let value = value.into();
-        valid_session_id(&value).then_some(Self {
+        valid_agent_session_id(agent, &value).then_some(Self {
             kind: AgentSessionRefKind::Id,
             value,
         })
@@ -129,7 +137,7 @@ pub fn session_ref_from_report(
             .or_else(|| agent_session_id.and_then(AgentSessionRef::id));
     }
 
-    agent_session_id.and_then(AgentSessionRef::id)
+    agent_session_id.and_then(|id| AgentSessionRef::agent_id(agent, id))
 }
 
 pub fn persisted_session_from_launch_args(
@@ -186,7 +194,7 @@ pub fn session_ref_from_snapshot(
     }
     let session_ref = match (agent, kind) {
         ("pi" | "omp", AgentSessionRefKind::Path) => AgentSessionRef::path(value)?,
-        (_, AgentSessionRefKind::Id) => AgentSessionRef::id(value)?,
+        (_, AgentSessionRefKind::Id) => AgentSessionRef::agent_id(agent, value)?,
         _ => return None,
     };
     Some(PersistedAgentSession {
@@ -349,8 +357,27 @@ pub(crate) fn is_official_agent_source(source: &str, agent: &str) -> bool {
     )
 }
 
-fn valid_session_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_SESSION_ID_LEN && !value.chars().any(char::is_control)
+/// `[A-Za-z0-9_-]{1,256}`, not starting with `-`. A session id becomes an argument of a
+/// command typed into a pane's shell, which may be PowerShell or cmd.exe, so it must
+/// carry no quoting or shell metacharacters and never read as an option (CWE-78, CWE-88).
+pub fn valid_resume_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_RESUME_SESSION_ID_CHARS
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// [`valid_resume_session_id`], or for Letta only `default:<agent id>` with a valid agent
+/// id: the Letta hook reports its default conversation that way, and `plan` splits it into
+/// separate arguments.
+fn valid_agent_session_id(agent: &str, id: &str) -> bool {
+    valid_resume_session_id(id)
+        || (agent == "letta"
+            && id
+                .strip_prefix("default:")
+                .is_some_and(valid_resume_session_id))
 }
 
 fn valid_session_path(value: &str) -> bool {
@@ -646,7 +673,7 @@ mod tests {
             plan(
                 "kelpie:letta",
                 "letta",
-                &AgentSessionRef::id("default:agent-123").unwrap()
+                &AgentSessionRef::agent_id("letta", "default:agent-123").unwrap()
             )
             .unwrap()
             .argv,
@@ -655,7 +682,10 @@ mod tests {
         assert!(plan(
             "kelpie:letta",
             "letta",
-            &AgentSessionRef::id("default:").unwrap()
+            &AgentSessionRef {
+                kind: AgentSessionRefKind::Id,
+                value: "default:".into(),
+            }
         )
         .is_none());
     }
@@ -852,20 +882,80 @@ mod tests {
 
     #[test]
     fn ids_are_data_not_shell_text() {
+        // Validation rejects such an id; the planner still keeps it as one argument.
         let id = "abc; rm -rf /";
-        let codex_plan = plan("kelpie:codex", "codex", &AgentSessionRef::id(id).unwrap()).unwrap();
+        assert!(AgentSessionRef::id(id).is_none());
+        let session_ref = AgentSessionRef {
+            kind: AgentSessionRefKind::Id,
+            value: id.into(),
+        };
+        let codex_plan = plan("kelpie:codex", "codex", &session_ref).unwrap();
         assert_eq!(codex_plan.argv, vec!["codex", "resume", id]);
 
-        let copilot_plan = plan(
-            "kelpie:copilot",
-            "copilot",
-            &AgentSessionRef::id(id).unwrap(),
-        )
-        .unwrap();
+        let copilot_plan = plan("kelpie:copilot", "copilot", &session_ref).unwrap();
         assert_eq!(copilot_plan.argv, vec!["copilot", "--resume=abc; rm -rf /"]);
 
-        let devin_plan = plan("kelpie:devin", "devin", &AgentSessionRef::id(id).unwrap()).unwrap();
+        let devin_plan = plan("kelpie:devin", "devin", &session_ref).unwrap();
         assert_eq!(devin_plan.argv, vec!["devin", "--resume", id]);
+    }
+
+    #[test]
+    fn session_ids_use_the_strict_charset_at_report_and_load() {
+        let uuid = "66ad3a04-f70a-42bd-9b2f-47b08ef80602";
+        let report = |agent: &str, id: &str| {
+            session_ref_from_report(&format!("kelpie:{agent}"), agent, Some(id.into()), None)
+        };
+        let load = |agent: &str, id: &str| {
+            session_ref_from_snapshot(
+                &format!("kelpie:{agent}"),
+                agent,
+                AgentSessionRefKind::Id,
+                id,
+            )
+        };
+        let rejected = [
+            ("claude", "a';calc;'"),
+            ("claude", "a&calc&rem "),
+            ("claude", "two words"),
+            ("claude", "-dangerously-skip-permissions"),
+            ("claude", "--resume"),
+            ("codex", "default:agent-123"),
+            ("letta", "default:"),
+            ("letta", "default:-x"),
+            ("letta", "default:a'b"),
+            ("letta", "default:a:b"),
+            ("letta", "other:agent-123"),
+        ];
+        for (agent, id) in rejected {
+            assert!(report(agent, id).is_none(), "report {agent} {id:?}");
+            assert!(load(agent, id).is_none(), "load {agent} {id:?}");
+        }
+        assert!(report("claude", &"x".repeat(MAX_RESUME_SESSION_ID_CHARS + 1)).is_none());
+
+        for (agent, id) in [
+            ("claude", uuid),
+            ("codex", uuid),
+            ("letta", uuid),
+            ("letta", "default:agent-123"),
+            ("hermes", "20250805_142301_a1b2c3"),
+        ] {
+            assert_eq!(report(agent, id).unwrap().value, id, "report {agent}");
+            assert_eq!(
+                load(agent, id).unwrap().session_ref.value,
+                id,
+                "load {agent}"
+            );
+        }
+        assert_eq!(
+            plan(
+                "kelpie:letta",
+                "letta",
+                &report("letta", "default:agent-123").unwrap()
+            )
+            .unwrap()
+            .argv,
+            vec!["letta", "--conversation", "default", "--agent", "agent-123"]
+        );
     }
 
     #[test]
