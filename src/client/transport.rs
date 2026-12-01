@@ -64,6 +64,7 @@ pub(super) fn server_reader_thread(
         stream: &mut stream,
         stopped: should_quit,
         deadline: None,
+        final_peek_used: false,
     };
     loop {
         if should_quit.load(Ordering::Acquire) {
@@ -123,6 +124,10 @@ pub(super) struct EndpointReader<'a> {
     pub(super) stream: &'a mut LocalStream,
     pub(super) stopped: &'a AtomicBool,
     pub(super) deadline: Option<Instant>,
+    /// Set once a read has used the single peek allowed past `deadline`. One
+    /// reader serves one handshake frame, so the allowance covers the frame as
+    /// a whole rather than each fragment of it.
+    pub(super) final_peek_used: bool,
 }
 
 impl io::Read for EndpointReader<'_> {
@@ -141,6 +146,15 @@ impl io::Read for EndpointReader<'_> {
             let remaining = self
                 .deadline
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|remaining| remaining.is_zero()) {
+                if self.final_peek_used {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "handshake response timed out",
+                    ));
+                }
+                self.final_peek_used = true;
+            }
             match crate::ipc::poll_local_stream_read_count(self.stream, buffer)? {
                 crate::ipc::LocalStreamReadCount::Data(count) => return Ok(count),
                 crate::ipc::LocalStreamReadCount::Closed => return Ok(0),
@@ -230,15 +244,42 @@ mod deadline_tests {
             stream: &mut client,
             stopped: &stopped,
             deadline: Some(Instant::now()),
+            final_peek_used: false,
         }
         .read(&mut buffer)
         .expect("data waiting at the deadline is still read");
         assert_eq!(&buffer[..count], b"hello");
 
+        // One reader serves one frame: after its final peek past the deadline,
+        // later fragments are refused even if they have arrived.
+        server.write_all(b"late").unwrap();
+        server.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let mut frame_reader = EndpointReader {
+            stream: &mut client,
+            stopped: &stopped,
+            deadline: Some(Instant::now()),
+            final_peek_used: true,
+        };
+        assert_eq!(
+            frame_reader.read(&mut buffer).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        let count = EndpointReader {
+            stream: &mut client,
+            stopped: &stopped,
+            deadline: Some(Instant::now()),
+            final_peek_used: false,
+        }
+        .read(&mut buffer)
+        .expect("a fresh frame gets its own final peek");
+        assert_eq!(&buffer[..count], b"late");
+
         let err = EndpointReader {
             stream: &mut client,
             stopped: &stopped,
             deadline: Some(Instant::now()),
+            final_peek_used: false,
         }
         .read(&mut buffer)
         .expect_err("an empty stream past its deadline times out");
@@ -317,6 +358,7 @@ mod tests {
             stream: &mut reader_stream,
             stopped: &stopped,
             deadline: None,
+            final_peek_used: false,
         }
         .read_to_end(&mut output)
         .unwrap();
