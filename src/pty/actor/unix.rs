@@ -570,6 +570,20 @@ struct ActiveSubmission {
     _reservation: Option<ByteReservation>,
 }
 
+impl ActiveSubmission {
+    /// Frees the submission's capacity, then replies, so a caller that sends
+    /// again right after completion sees the whole budget.
+    fn finish(self, result: std::io::Result<()>) {
+        let Self {
+            reply,
+            _reservation: reservation,
+            ..
+        } = self;
+        drop(reservation);
+        let _ = reply.send(result);
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct PendingWrite {
     bytes: Bytes,
@@ -817,6 +831,7 @@ impl PtyIoActorRunner {
                 }) {
                     // Too late to write the text and wait out the delay before
                     // the caller gives up: refuse, releasing the reservation.
+                    drop(reservation);
                     let _ = reply.send(Err(input_submission_timed_out()));
                 } else if self.state == ActorState::Running {
                     // The text part travels with the text write and is released
@@ -845,6 +860,7 @@ impl PtyIoActorRunner {
                         _reservation: reservation,
                     });
                 } else {
+                    drop(reservation);
                     let _ = reply.send(Err(std::io::Error::new(
                         std::io::ErrorKind::BrokenPipe,
                         "pty actor is not accepting input",
@@ -1069,18 +1085,16 @@ impl PtyIoActorRunner {
                     return;
                 };
                 debug_assert!(matches!(submission.phase, SubmissionPhase::WritingEnter));
-                let _ = submission.reply.send(Ok(()));
+                submission.finish(Ok(()));
             }
             SubmissionBoundary::Fenced => {
                 if let Some(submission) = self.active_submission.take() {
-                    let _ = submission
-                        .reply
-                        .send(Err(crate::supervisor::fence::fenced_error()));
+                    submission.finish(Err(crate::supervisor::fence::fenced_error()));
                 }
             }
             SubmissionBoundary::Expired => {
                 if let Some(submission) = self.active_submission.take() {
-                    let _ = submission.reply.send(Err(input_submission_timed_out()));
+                    submission.finish(Err(input_submission_timed_out()));
                 }
             }
         }
@@ -1099,7 +1113,7 @@ impl PtyIoActorRunner {
             let enter = enter.clone();
             if enter.is_empty() {
                 let submission = self.active_submission.take().unwrap();
-                let _ = submission.reply.send(Ok(()));
+                submission.finish(Ok(()));
             } else {
                 self.active_submission.as_mut().unwrap().phase = SubmissionPhase::WritingEnter;
                 self.enqueue_submission_write(enter, SubmissionBoundary::Enter);
@@ -1124,7 +1138,7 @@ impl PtyIoActorRunner {
 
     fn fail_active_submission(&mut self, err: std::io::Error) {
         if let Some(submission) = self.active_submission.take() {
-            let _ = submission.reply.send(Err(err));
+            submission.finish(Err(err));
         }
     }
 

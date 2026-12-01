@@ -870,8 +870,10 @@ mod windows {
                         err.kind() != std::io::ErrorKind::TimedOut
                             && !crate::supervisor::fence::is_fenced_error(err)
                     });
-                    let _ = reply.send(result);
+                    // Free the capacity before replying, so a caller that sends
+                    // again right after completion sees the whole budget.
                     drop(enter_reservation);
+                    let _ = reply.send(result);
                     if failed {
                         break;
                     }
