@@ -10,6 +10,7 @@
 - The bundled Kelpie skill (`kelpie --skill`) now serves two roles: an agent inside a Kelpie pane and an external supervisor connecting through the CLI. It no longer tells an agent outside a pane to stop. It documents every supervised-write refusal and receipt state, treats pane output as untrusted data, explains the Windows Low-integrity refusal, and tells a supervisor that cannot see the TUI how to ask the owner for a hand-over.
 
 ### Fixed
+- A clipboard image pasted into an attached terminal (`kelpie attach`) now counts as owner input, like typing there: it stops a pending supervised submit and marks the pane as typed in.
 - With two or more TUI clients attached, a row written while the server was redrawing them no longer stays stale on one of them until it changes again.
 - Typing in a pane no longer gets refused when a supervised submit is stuck on a program that is not reading its input: input that arrives meanwhile waits, in order, behind the submit instead of filling the pane's command queue. On Linux and macOS a supervised submit that cannot start before its deadline is now refused instead of being typed late, as on Windows.
 - A pane no longer fills with raw mouse and key reports (`[555;12;7M`, `[99;5u`) at the shell prompt after a detected agent such as Claude Code or Codex exits without turning its mouse tracking, focus reporting or keyboard protocol off. When the agent leaves and the shell is back in front, Kelpie restores the input modes the shell had before the agent started.

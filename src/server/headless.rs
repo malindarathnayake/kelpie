@@ -1191,6 +1191,9 @@ impl HeadlessServer {
     ) -> (bool, bool) {
         match target {
             protocol::ClientClipboardImageTarget::DirectTerminal => {
+                if self.handoff_in_progress {
+                    return (false, false);
+                }
                 let Some(ClientConnection {
                     mode: ClientConnectionMode::TerminalAttach { terminal_id },
                     ..
@@ -1201,8 +1204,14 @@ impl HeadlessServer {
                 let delivered = match self.runtime_for_terminal_id_string(terminal_id) {
                     Some(runtime) => {
                         let payload = paste_payload_for_runtime(runtime, &path);
+                        // Fork: a pasted image path on an attached terminal is owner
+                        // input, exactly like typed input on that path (ClientInput).
+                        runtime.supervisor_activity().trip_submit_fences();
                         match runtime.try_send_bytes(Bytes::from(payload)) {
-                            Ok(()) => true,
+                            Ok(()) => {
+                                runtime.supervisor_activity().record_owner_input();
+                                true
+                            }
                             Err(err) => {
                                 warn!(client_id, terminal_id = %terminal_id, err = %err, "terminal attach clipboard image paste failed");
                                 false

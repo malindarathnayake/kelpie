@@ -2658,6 +2658,62 @@ async fn supervisor_clipboard_image_paste_trips_and_latches() {
 }
 
 #[tokio::test]
+async fn direct_terminal_clipboard_image_paste_trips_and_latches() {
+    let _reset = SupervisorOverrideReset;
+    crate::supervisor::set_enabled_for_test(Some(true));
+    let mut server = test_headless_server();
+    let workspace = crate::workspace::Workspace::test_new("direct-image");
+    let pane = workspace.tabs[0].root_pane;
+    let terminal_id = workspace.terminal_id(pane).expect("terminal id").clone();
+    server.app.state.workspaces = vec![workspace];
+    server.app.state.ensure_test_terminals();
+    let (runtime, mut input) =
+        crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(80, 24, 0, b"", 4);
+    let fence = crate::supervisor::fence::SubmitFence::new();
+    runtime
+        .supervisor_activity()
+        .arm_submit_fence(fence.clone());
+    let activity = runtime.supervisor_activity().clone();
+    server
+        .app
+        .terminal_runtimes
+        .insert(terminal_id.clone(), runtime);
+    let (writer, _control, _render) = test_client_writer();
+    server.clients.insert(
+        7,
+        ClientConnection::new_with_mode(
+            ClientConnectionMode::TerminalAttach {
+                terminal_id: terminal_id.to_string(),
+            },
+            (80, 24),
+            crate::kitty_graphics::HostCellSize::default(),
+            7,
+            RenderEncoding::TerminalAnsi,
+            Some(writer),
+        ),
+    );
+
+    assert_eq!(
+        server.paste_client_clipboard_image_path(
+            7,
+            crate::protocol::ClientClipboardImageTarget::DirectTerminal,
+            "/tmp/attached-image.png".into(),
+        ),
+        (true, true)
+    );
+    let forwarded = input.try_recv().expect("image path forwarded");
+    assert!(
+        forwarded.windows(8).any(|w| w == b"attached"),
+        "{forwarded:?}"
+    );
+    assert!(activity.draft_latched());
+    assert_eq!(
+        fence.close().reason,
+        Some(crate::supervisor::fence::FenceReason::OwnerInput)
+    );
+}
+
+#[tokio::test]
 async fn supervisor_handoff_control_arms_without_input_or_latch() {
     let _reset = SupervisorOverrideReset;
     let (mut server, pane, pane_id, mut input) = supervisor_shell_server("supervisor-handoff");
