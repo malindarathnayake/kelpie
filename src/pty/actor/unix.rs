@@ -670,6 +670,9 @@ impl PtyIoActorRunner {
                     Ok(Some(boundary)) => self.complete_submission_boundary(boundary),
                     Ok(None) => {}
                     Err(err) => {
+                        // The actor stops; release queued writes' reservations
+                        // before the failed submission replies.
+                        self.clear_pending_writes();
                         self.fail_active_submission(err);
                         break;
                     }
@@ -715,6 +718,7 @@ impl PtyIoActorRunner {
                             Ok(Some(boundary)) => self.complete_submission_boundary(boundary),
                             Ok(None) => {}
                             Err(err) => {
+                                self.clear_pending_writes();
                                 self.fail_active_submission(err);
                                 break;
                             }
@@ -1144,6 +1148,9 @@ impl PtyIoActorRunner {
 
     fn close_input_queue(&mut self) {
         self.data_rx.close();
+        // Queued writes are never sent now; releasing their reservations
+        // before the reply lets a retry see the closed pane, not a full one.
+        self.clear_pending_writes();
         self.fail_active_submission(input_submission_closed_error());
         for command in std::mem::take(&mut self.deferred_data) {
             if let PtyIoDataCommand::SubmitUserInput { reply, .. } = command {
@@ -1618,6 +1625,20 @@ mod tests {
         runner.enqueue_reserved_write(Bytes::from_static(b"three"), budget.try_reserve(5));
         runner.clear_pending_writes();
         assert_eq!(budget.used(), 0, "cleared writes release their bytes");
+    }
+
+    #[test]
+    fn closing_the_input_queue_releases_queued_write_reservations() {
+        let (mut runner, _peer) = actor_runner_for_unit_test();
+        let budget = ByteBudget::new(MAX_PENDING_INPUT_BYTES);
+        runner.enqueue_reserved_write(Bytes::from_static(b"prompt"), budget.try_reserve(6));
+
+        runner.close_input_queue();
+
+        // Before the fix they stayed charged until the runner was dropped,
+        // after any failed submission had already replied.
+        assert!(runner.pending_writes.is_empty());
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]

@@ -831,6 +831,9 @@ mod windows {
                     let result = if deadline.is_some_and(|deadline| {
                         deadline.saturating_duration_since(Instant::now()) <= delay
                     }) {
+                        // Nothing is written; free the text share before the
+                        // reply, like the Enter share below.
+                        drop(text_reservation);
                         Err(input_submission_timed_out())
                     } else {
                         let text_deadline =
