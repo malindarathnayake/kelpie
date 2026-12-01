@@ -1598,6 +1598,7 @@ impl App {
         }
         let (agent_session_id, resume_argv) = drop_rejected_session_id(
             &params.pane_id,
+            &params.source,
             &agent_label,
             params.agent_session_id,
             params.resume_argv,
@@ -1649,6 +1650,7 @@ impl App {
         }
         let (agent_session_id, resume_argv) = drop_rejected_session_id(
             &params.pane_id,
+            &params.source,
             &agent_label,
             params.agent_session_id,
             params.resume_argv,
@@ -2386,17 +2388,23 @@ fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> 
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
 }
 
-/// A supplied session id Kelpie cannot keep is ignored, together with the
-/// report's resume command, which belongs to that session; the rest of the
-/// report still applies. Only the pane and agent are logged, never the id.
+/// A session id from an official agent integration that Kelpie cannot keep is
+/// ignored, together with the report's resume command, which belongs to that
+/// session; the rest of the report still applies. Only the pane and agent are
+/// logged, never the id. Other reporters' ids never become a session
+/// reference, so they and their resume commands pass through unchanged.
 fn drop_rejected_session_id(
     pane_id: &str,
+    source: &str,
     agent: &str,
     session_id: Option<String>,
     resume_argv: Option<Vec<String>>,
 ) -> (Option<String>, Option<Vec<String>>) {
     match session_id {
-        Some(session_id) if !crate::agent_resume::valid_agent_session_id(agent, &session_id) => {
+        Some(session_id)
+            if crate::agent_resume::is_official_agent_source(source, agent)
+                && !crate::agent_resume::valid_agent_session_id(agent, &session_id) =>
+        {
             tracing::warn!(
                 pane_id = %pane_id,
                 agent = %agent,

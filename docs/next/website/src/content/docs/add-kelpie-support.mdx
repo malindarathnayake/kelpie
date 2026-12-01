@@ -73,7 +73,7 @@ After a Kelpie server restart, Kelpie opens the pane in the same directory and r
 - At most 64 arguments and 8 KiB in total.
 - Your source must hold the pane first, so send a state report with `report-agent` before or along with the command. Otherwise Kelpie answers with `resume_not_accepted`.
 
-Kelpie rejects a command that breaks the first three rules with `invalid_resume_argv` and does not apply that report. A session id may contain only letters, digits, `_` and `-` (at most 256 characters, not starting with `-`); if a report carries any other id, Kelpie still applies its state but ignores the id and the report's resume command. Users can turn off resume with `[session] resume_agents_on_restore = false`.
+Kelpie rejects a command that breaks the first three rules with `invalid_resume_argv` and does not apply that report. Users can turn off resume with `[session] resume_agents_on_restore = false`.
 
 ## Release on exit
 

@@ -545,7 +545,7 @@ Kelpie 在本地 socket 上使用换行分隔的 JSON。在 Unix 上,那个 sock
 }
 ```
 
-两个方法都接受可选的 `resume_argv` 数组,内容是 Kelpie 服务器重启后恢复上报者当前会话的命令。第一个元素必须是普通命令名而不是路径。该数组最多允许 64 个元素,总大小不超过 8 KiB,并且任何元素都不能包含撇号或控制字符;无效值会以 `invalid_resume_argv` 失败,该次上报不会生效。`agent_session_id` 只能包含字母、数字、`_` 和 `-`(最多 256 个字符,且不能以 `-` 开头;Letta 还会上报 `default:<agent id>`);对于其他值,Kelpie 仍会应用该次上报的状态,但会忽略该 ID 以及该次上报的 `resume_argv`。自定义智能体必须先通过 `pane.report_agent` 持有窗格才能附加命令,否则请求会以 `resume_not_accepted` 失败。Kelpie 只在同一 `source` 和 `agent` 持有窗格时保留该命令,并且它优先于 Kelpie 为该智能体内置的恢复命令。旧版 Kelpie 会忽略这个字段。
+两个方法都接受可选的 `resume_argv` 数组,内容是 Kelpie 服务器重启后恢复上报者当前会话的命令。第一个元素必须是普通命令名而不是路径。该数组最多允许 64 个元素,总大小不超过 8 KiB,并且任何元素都不能包含撇号或控制字符;无效值会以 `invalid_resume_argv` 失败,该次上报不会生效。内置 `kelpie:<agent>` 集成上报的 `agent_session_id` 只能包含字母、数字、`_` 和 `-`(最多 256 个字符,且不能以 `-` 开头;Letta 还会上报 `default:<agent id>`);对于其他值,Kelpie 仍会应用该次上报的状态,但会忽略该 ID 以及该次上报的 `resume_argv`。其他 source 的 ID 不会成为会话引用,因此此规则不适用于它们。自定义智能体必须先通过 `pane.report_agent` 持有窗格才能附加命令,否则请求会以 `resume_not_accepted` 失败。Kelpie 只在同一 `source` 和 `agent` 持有窗格时保留该命令,并且它优先于 Kelpie 为该智能体内置的恢复命令。旧版 Kelpie 会忽略这个字段。
 
 ```json
 {

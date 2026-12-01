@@ -8720,31 +8720,74 @@ impl CapturedLog {
     }
 }
 
-#[test]
-fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
+/// A pane running Pi whose session at `pi-accepted.jsonl` Kelpie accepted
+/// from a `kelpie:pi` report with sequence 10.
+fn pi_session_server() -> (
+    HeadlessServer,
+    String,
+    crate::terminal::TerminalId,
+    crate::agent_resume::AgentSessionRef,
+) {
+    use crate::agent_resume::{AgentSessionRef, PersistedAgentSession};
+    use crate::detect::{Agent, AgentState};
+
     let (writer, _control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);
     let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
     let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
         .attached_terminal_id
         .clone();
-    let state_report = |source: &str,
-                        agent: &str,
-                        state: api::schema::PaneAgentState,
-                        seq: u64,
-                        session_id: Option<&str>| {
-        api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
-            pane_id: public_pane_id.clone(),
-            source: source.into(),
-            agent: agent.into(),
-            state,
-            message: None,
-            seq: Some(seq),
-            agent_session_id: session_id.map(String::from),
-            agent_session_path: None,
-            resume_argv: Some(vec![agent.into(), "--resume".into(), "next".into()]),
-        })
-    };
+    let session = AgentSessionRef::path(
+        std::env::current_dir()
+            .unwrap()
+            .join("pi-accepted.jsonl")
+            .display()
+            .to_string(),
+    )
+    .unwrap();
+    let terminal = server.app.state.terminals.get_mut(&terminal_id).unwrap();
+    terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+    terminal.set_persisted_agent_session(PersistedAgentSession {
+        source: "kelpie:pi".into(),
+        agent: "pi".into(),
+        session_ref: session.clone(),
+    });
+    terminal
+        .set_hook_authority_with_session_ref(
+            "kelpie:pi".into(),
+            "pi".into(),
+            AgentState::Idle,
+            None,
+            Some(session.clone()),
+            Some(10),
+        )
+        .expect("initial authority");
+    (server, public_pane_id, terminal_id, session)
+}
+
+fn pi_state_report(
+    public_pane_id: &str,
+    state: api::schema::PaneAgentState,
+    seq: u64,
+    session_id: Option<&str>,
+    resume_argv: Option<Vec<&str>>,
+) -> api::schema::Method {
+    api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
+        pane_id: public_pane_id.into(),
+        source: "kelpie:pi".into(),
+        agent: "pi".into(),
+        state,
+        message: None,
+        seq: Some(seq),
+        agent_session_id: session_id.map(String::from),
+        agent_session_path: None,
+        resume_argv: resume_argv.map(|argv| argv.into_iter().map(String::from).collect()),
+    })
+}
+
+#[test]
+fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
+    let (mut server, public_pane_id, terminal_id, _session) = pi_session_server();
     let log = CapturedLog::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer({
@@ -8759,12 +8802,12 @@ fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
         // belongs to it are both ignored.
         completion_guard_api_report(
             &mut server,
-            state_report(
-                "prime-agent",
-                "prime-agent",
+            pi_state_report(
+                &public_pane_id,
                 api::schema::PaneAgentState::Working,
-                1,
+                11,
                 Some("bad.id"),
+                Some(vec!["pi", "--session", "bad.id"]),
             ),
         );
         let terminal = &server.app.state.terminals[&terminal_id];
@@ -8788,7 +8831,9 @@ fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
         );
     });
     let terminal = &server.app.state.terminals[&terminal_id];
-    assert!(terminal.current_session_identity().is_none());
+    assert!(terminal
+        .current_session_identity()
+        .is_none_or(|(source, ..)| source != "kelpie:codex"));
     assert!(terminal.reported_resume().is_none());
     let logged = log.text();
     assert_eq!(logged.matches("session id rejected").count(), 2, "{logged}");
@@ -8796,17 +8841,30 @@ fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
         !logged.contains("bad.id") && !logged.contains("-flag"),
         "{logged}"
     );
+}
 
-    // An omitted id is still fine, and its resume command is kept.
+#[test]
+fn api_report_keeps_the_resume_of_a_report_without_session_id() {
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, pane_id) = completion_guard_server(writer);
+    let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+
     completion_guard_api_report(
         &mut server,
-        state_report(
-            "prime-agent",
-            "prime-agent",
-            api::schema::PaneAgentState::Idle,
-            3,
-            None,
-        ),
+        api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
+            pane_id: public_pane_id,
+            source: "prime-agent".into(),
+            agent: "prime-agent".into(),
+            state: api::schema::PaneAgentState::Idle,
+            message: None,
+            seq: Some(1),
+            agent_session_id: None,
+            agent_session_path: None,
+            resume_argv: Some(vec!["prime-agent".into(), "--resume".into(), "next".into()]),
+        }),
     );
     assert_eq!(
         server.app.state.terminals[&terminal_id]
@@ -8814,6 +8872,43 @@ fn api_report_keeps_state_but_ignores_a_rejected_session_id_and_its_resume() {
             .unwrap()
             .argv,
         vec!["prime-agent", "--resume", "next"]
+    );
+}
+
+#[test]
+fn api_report_keeps_a_custom_reporters_id_and_resume() {
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, pane_id) = completion_guard_server(writer);
+    let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+
+    // The strict id rule protects official integrations' session references;
+    // a custom reporter's id is never one, so its resume command is kept.
+    completion_guard_api_report(
+        &mut server,
+        api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
+            pane_id: public_pane_id,
+            source: "prime-agent".into(),
+            agent: "prime-agent".into(),
+            state: api::schema::PaneAgentState::Working,
+            message: None,
+            seq: Some(1),
+            agent_session_id: Some("run.1".into()),
+            agent_session_path: None,
+            resume_argv: Some(vec![
+                "prime-agent".into(),
+                "--resume".into(),
+                "run.1".into(),
+            ]),
+        }),
+    );
+    let terminal = &server.app.state.terminals[&terminal_id];
+    assert_eq!(terminal.state, crate::detect::AgentState::Working);
+    assert_eq!(
+        terminal.reported_resume().unwrap().argv,
+        vec!["prime-agent", "--resume", "run.1"]
     );
 }
 
