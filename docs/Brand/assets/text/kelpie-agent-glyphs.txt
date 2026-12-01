@@ -1,0 +1,7 @@
+Kelpie agent identity glyphs (opt-in, not wired into the TUI)
+
+Agent identity in the sidebar is the plain text label; these glyphs are reserved
+for an opt-in identity token so they never reuse the state_icon column.
+
+agent  glyph  codepoint  consolas fallback  svg
+agy    ↥      U+21A5     ^                  ../agent-icons/agy.svg

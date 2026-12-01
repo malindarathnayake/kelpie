@@ -311,11 +311,13 @@ Antigravity CLI フックをインストールします:
 kelpie integration install antigravity-cli
 ```
 
+`kelpie integration install agy` でもインストールできます。
+
 Kelpie はデフォルトで `~/.gemini/config/` を使い、`ANTIGRAVITY_CLI_CONFIG_DIR` が設定されていればそちらを使います。これは Antigravity CLI がグローバルカスタマイズを読み込むディレクトリで、あらかじめ存在している必要があります。インストールは `hooks/kelpie-agent-state.sh`（Windows では `kelpie-agent-state.ps1`）を書き込み、`hooks.json` に Kelpie 所有の `kelpie` ブロックを追加します。Antigravity CLI は `hooks.json` をフック名で管理するため、インストールはそのブロックだけを書き換え、ほかの名前付きフックには触れません。アンインストールは `kelpie` ブロックとフックスクリプトを削除します。
 
-このインテグレーションはセッション専用です。ペインで実行中の会話を報告しますが、エージェント状態は報告しません。そのため、Kelpie は Antigravity CLI の画面表示から `working`、`idle`、`blocked` を引き続き判定します。
+このインテグレーションは、ペインで実行中の会話と、スーパーバイザーのプロンプト確認用に各プロンプトのハッシュを報告しますが、エージェント状態は報告しません。そのため、Kelpie は Antigravity CLI の画面表示から `working`、`idle`、`blocked` を引き続き判定します。
 
-フックは `PreInvocation` で実行されるため、最初のプロンプト送信後に Kelpie が会話を認識します。それ以降、Kelpie サーバーの再起動後に `agy --conversation <id>` でペインを resume できます。
+フックは `PreInvocation` と `Stop` で実行されるため、最初のプロンプト送信後に Kelpie が会話を認識します。それ以降、Kelpie サーバーの再起動後に `agy --conversation <id>` でペインを resume できます。`PreInvocation` はターン内のモデル呼び出しごとに実行されますが、Kelpie がプロンプトを報告するのは 1 ターンにつき 1 回だけで、`Stop` でターンが終わります。プロンプト報告はインテグレーションバージョン `5` で追加されました。古いインテグレーションは再インストールしてください。
 
 ## Grok CLI
 

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Antigravity CLI (agy)">
+  <title>agy</title>
+  <!-- Kelpie's own liftoff motif for agy: a baseline, an arrow rising from it and a
+       detached dot above the tip. Monochrome currentColor; not Google's Antigravity mark. -->
+  <path d="M5 19h14"/>
+  <path d="M12 16V7"/>
+  <path d="M8 11l4-4 4 4"/>
+  <circle cx="12" cy="3.5" r="1.25" fill="currentColor" stroke="none"/>
+</svg>

@@ -311,11 +311,13 @@ Kelpie 用 `mastracode --thread <id>` 恢复保存的 MastraCode 线程。
 kelpie integration install antigravity-cli
 ```
 
+也可以使用 `kelpie integration install agy`。
+
 Kelpie 默认使用 `~/.gemini/config/`,设置了 `ANTIGRAVITY_CLI_CONFIG_DIR` 时使用后者。这是 Antigravity CLI 读取全局自定义配置的目录,并且必须已经存在。安装会写入 `hooks/kelpie-agent-state.sh`（Windows 上为 `kelpie-agent-state.ps1`）,并向 `hooks.json` 添加由 Kelpie 管理的 `kelpie` 块。Antigravity CLI 按钩子名称管理 `hooks.json`,因此安装只会重写该块,不会改动其他命名钩子。卸载会移除 `kelpie` 块并删除钩子脚本。
 
-该集成仅上报会话。它会上报窗格当前运行的对话,但不上报智能体状态,因此 Kelpie 仍根据 Antigravity CLI 在屏幕上绘制的内容判断 `working`、`idle` 和 `blocked`。
+该集成会上报窗格当前运行的对话,以及用于确认监督者提示词的每条提示词哈希,但不上报智能体状态,因此 Kelpie 仍根据 Antigravity CLI 在屏幕上绘制的内容判断 `working`、`idle` 和 `blocked`。
 
-钩子在 `PreInvocation` 时运行,所以 Kelpie 会在发送第一个提示词后获知对话。此后,Kelpie 服务器重启时可以用 `agy --conversation <id>` 恢复窗格。
+钩子在 `PreInvocation` 和 `Stop` 时运行,所以 Kelpie 会在发送第一个提示词后获知对话。此后,Kelpie 服务器重启时可以用 `agy --conversation <id>` 恢复窗格。`PreInvocation` 会在一轮中的每次模型调用前触发,但 Kelpie 每轮只上报一次提示词,`Stop` 结束该轮。提示词上报在集成版本 `5` 中加入;旧版集成请重新安装。
 
 ## Grok CLI
 
