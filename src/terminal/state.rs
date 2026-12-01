@@ -1473,7 +1473,7 @@ impl TerminalState {
         )
     }
 
-    fn is_unsequenced_opencode_selection(
+    pub(crate) fn is_unsequenced_opencode_selection(
         source: &str,
         agent_label: &str,
         session_start_source: Option<&str>,

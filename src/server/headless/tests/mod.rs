@@ -9084,6 +9084,59 @@ fn api_first_accepted_session_forgets_a_resume_reported_without_one() {
 }
 
 #[test]
+fn api_unsequenced_opencode_selection_keeps_its_resume() {
+    use crate::agent_resume::{AgentSessionRef, PersistedAgentSession};
+    use crate::detect::{Agent, AgentState};
+
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, pane_id) = completion_guard_server(writer);
+    let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+    let session_a = AgentSessionRef::id("opencode-session-a").unwrap();
+    let terminal = server.app.state.terminals.get_mut(&terminal_id).unwrap();
+    terminal.set_detected_state(Some(Agent::OpenCode), AgentState::Idle);
+    terminal.set_persisted_agent_session(PersistedAgentSession {
+        source: "kelpie:opencode".into(),
+        agent: "opencode".into(),
+        session_ref: session_a.clone(),
+    });
+    terminal
+        .set_hook_authority_with_session_ref(
+            "kelpie:opencode".into(),
+            "opencode".into(),
+            AgentState::Idle,
+            None,
+            Some(session_a),
+            Some(10),
+        )
+        .expect("initial authority");
+
+    let argv_b = vec!["opencode", "--session", "opencode-session-b"];
+    completion_guard_api_report(
+        &mut server,
+        api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
+            pane_id: public_pane_id,
+            source: "kelpie:opencode".into(),
+            agent: "opencode".into(),
+            seq: None,
+            agent_session_id: Some("opencode-session-b".into()),
+            agent_session_path: None,
+            session_start_source: Some("select".into()),
+            resume_argv: Some(argv_b.iter().map(|arg| arg.to_string()).collect()),
+        }),
+    );
+
+    let terminal = &server.app.state.terminals[&terminal_id];
+    assert!(terminal.session_ref_is_current(&AgentSessionRef::id("opencode-session-b").unwrap()));
+    assert_eq!(
+        terminal.reported_resume().map(|resume| resume.argv.clone()),
+        Some(argv_b.into_iter().map(String::from).collect())
+    );
+}
+
+#[test]
 fn api_report_keeps_the_resume_of_a_report_without_session_id() {
     let (writer, _control_rx, _render_rx) = test_client_writer();
     let (mut server, pane_id) = completion_guard_server(writer);

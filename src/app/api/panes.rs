@@ -1661,9 +1661,19 @@ impl App {
         if let Err(message) = validate_optional_resume_argv(resume_argv.as_deref()) {
             return encode_error(id, "invalid_resume_argv", message);
         }
-        let report_is_newer = self
+        let session_start_source =
+            crate::agent_resume::normalize_session_start_source(params.session_start_source);
+        // The session layer accepts an unsequenced OpenCode selection
+        // regardless of earlier sequence numbers, so its command is in order.
+        let report_in_order = self
             .pane_terminal(ws_idx, pane_id)
-            .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq));
+            .is_some_and(|terminal| terminal.hook_report_is_newer(&params.source, params.seq))
+            || crate::terminal::TerminalState::is_unsequenced_opencode_selection(
+                &params.source,
+                &agent_label,
+                session_start_source.as_deref(),
+                params.seq,
+            );
         let session_ref = crate::agent_resume::session_ref_from_report(
             &params.source,
             &agent_label,
@@ -1676,12 +1686,10 @@ impl App {
             source: params.source.clone(),
             agent_label: agent_label.clone(),
             seq: params.seq,
-            session_start_source: crate::agent_resume::normalize_session_start_source(
-                params.session_start_source,
-            ),
+            session_start_source,
         });
         let applied =
-            report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
+            report_in_order && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
         self.report_agent_resume(
             id,
             ws_idx,
