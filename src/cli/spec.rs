@@ -455,7 +455,7 @@ fn agent_command() -> Command {
                         .help("Idempotency key: 1-64 characters of [A-Za-z0-9._:-]"),
                 )
                 .after_help(
-                    "Agents with a profile (claude, codex, cursor). The agent must be working (else agent_not_working) and the draft clean. The receipt's turn_end_observed_after_write_at_ms is the first idle or awaiting-human edge after the write completed (an uncorrelated observation, not an acknowledgement).\n\nnext: kelpie agent submit-status <ID>",
+                    "Agents with a profile (claude, codex, cursor, agy). The agent must be working (else agent_not_working) and the draft clean. The receipt's turn_end_observed_after_write_at_ms is the first idle or awaiting-human edge after the write completed (an uncorrelated observation, not an acknowledgement).\n\nnext: kelpie agent submit-status <ID>",
                 ),
         )
         .subcommand(
@@ -521,10 +521,10 @@ fn agent_command() -> Command {
                 )
                 .arg(
                     option("agent", "LABEL")
-                        .help("Agent to resume: claude (default), codex or cursor"),
+                        .help("Agent to resume: claude (default), codex, cursor or agy"),
                 )
                 .after_help(
-                    "Agents with a profile (claude, codex, cursor). Launches the agent's resume command through the agent start path. The receipt's state is launched when the start was accepted, failed (with start_error) when it was refused before anything was sent, or indeterminate (start_unconfirmed) when it failed after the command was sent. A pane where the owner typed is rejected draft_not_clean unless a one-time handoff is armed. Its resume is verified only when the pane's agent reports the requested session id (start source resume or startup) after the launch, mismatch (with reported_session) when it reports a different id first, and pending otherwise. new_generation is the pane's generation once the agent was observed. Repeating a submit_id returns the same receipt and never launches again.\n\nnext: kelpie agent submit-status <ID>",
+                    "Agents with a profile (claude, codex, cursor, agy). Launches the agent's resume command through the agent start path. The receipt's state is launched when the start was accepted, failed (with start_error) when it was refused before anything was sent, or indeterminate (start_unconfirmed) when it failed after the command was sent. A pane where the owner typed is rejected draft_not_clean unless a one-time handoff is armed. Its resume is verified only when the pane's agent reports the requested session id (start source resume or startup) after the launch, mismatch (with reported_session) when it reports a different id first, and pending otherwise. new_generation is the pane's generation once the agent was observed. Repeating a submit_id returns the same receipt and never launches again.\n\nnext: kelpie agent submit-status <ID>",
                 ),
         )
         .subcommand(

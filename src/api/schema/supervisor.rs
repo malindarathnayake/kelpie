@@ -360,7 +360,7 @@ pub struct AgentResumeParams {
     /// Caller-chosen idempotency key, 1-64 chars of `[A-Za-z0-9._:-]`.
     #[schemars(pattern(crate::supervisor::submit::SUBMIT_ID_PATTERN))]
     pub submit_id: String,
-    /// Agent label to resume (claude, codex, cursor); default claude.
+    /// Agent label to resume (claude, codex, cursor, agy); default claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }

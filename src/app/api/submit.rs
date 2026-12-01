@@ -1283,7 +1283,7 @@ mod tests {
     use crate::layout::PaneId;
 
     const RULE: &str = "────────────────────────────────────────";
-    /// Paste-to-Enter delay of every built-in profile (claude, codex, cursor).
+    /// Paste-to-Enter delay of every built-in profile (claude, codex, cursor, agy).
     const TEST_ENTER_DELAY: Duration = Duration::from_millis(300);
 
     struct Reset;
@@ -3647,6 +3647,7 @@ mod tests {
                 "cursor",
                 &[Some("cursor"), Some("CURSOR-AGENT")][..],
             ),
+            (Some("antigravity"), "agy", &[Some("agy"), Some("AGY")][..]),
         ] {
             let mut f = shell_fixture();
             let pane = f.public_pane();
@@ -3663,7 +3664,7 @@ mod tests {
                     "{requested:?} repeated as {equivalent:?}"
                 );
             }
-            for different in ["claude", "codex", "cursor"] {
+            for different in ["claude", "codex", "cursor", "agy"] {
                 if different == canonical {
                     continue;
                 }
@@ -3678,6 +3679,18 @@ mod tests {
             assert_eq!(f.app.state.supervisor.submits.len(), 1);
             f.assert_no_write().await;
         }
+    }
+
+    #[tokio::test]
+    async fn resume_agy_launches_conversation_through_its_integration_source() {
+        let mut f = shell_fixture();
+        let pane = f.public_pane();
+        let first = receipt(&f.resume_agent_in(&pane, "agy-resume", "conv-123", Some("agy")));
+        assert_eq!(first.state, SubmitState::Launched);
+        assert_eq!(first.resume, Some(ResumeEvidence::Pending));
+        let expected = f.start_bytes(&["agy", "--conversation", "conv-123"]);
+        assert_eq!(f.next_write().await, expected);
+        f.assert_no_write().await;
     }
 
     #[tokio::test]

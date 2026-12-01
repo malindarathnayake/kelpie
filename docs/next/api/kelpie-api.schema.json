@@ -1328,7 +1328,7 @@
           "description": "Parameters for `agent.resume`: launches the agent's resume command for `session_id` in a\npane that hosts no agent, through the `agent.start` path.",
           "properties": {
             "agent": {
-              "description": "Agent label to resume (claude, codex, cursor); default claude.",
+              "description": "Agent label to resume (claude, codex, cursor, agy); default claude.",
               "type": [
                 "string",
                 "null"
