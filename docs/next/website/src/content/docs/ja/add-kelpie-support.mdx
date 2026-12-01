@@ -73,7 +73,7 @@ Kelpie サーバーの再起動後、Kelpie は同じディレクトリでペイ
 - 引数は最大 64 個、合計 8 KiB までです。
 - 先に source がペインを保持している必要があります。コマンドより前か同時に、`report-agent` で状態を報告してください。そうしないと Kelpie は `resume_not_accepted` を返します。
 
-最初の 3 つのルールに違反するコマンドは、Kelpie が `invalid_resume_argv` で拒否し、その報告は適用されません。セッション ID に使えるのは英字、数字、`_`、`-` だけです (256 文字以内、`-` で始まらないこと)。それ以外の ID を含む報告は `invalid_session_id` で失敗し、適用されません。ユーザーは `[session] resume_agents_on_restore = false` で resume を無効にできます。
+最初の 3 つのルールに違反するコマンドは、Kelpie が `invalid_resume_argv` で拒否し、その報告は適用されません。セッション ID に使えるのは英字、数字、`_`、`-` だけです (256 文字以内、`-` で始まらないこと)。それ以外の ID を含む報告では、Kelpie は状態だけを適用し、その ID と報告の resume コマンドは無視します。ユーザーは `[session] resume_agents_on_restore = false` で resume を無効にできます。
 
 ## 終了時に解放する
 

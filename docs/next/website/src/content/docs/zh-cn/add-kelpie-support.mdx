@@ -73,7 +73,7 @@ Kelpie 服务器重启后,Kelpie 会在同一目录中打开该窗格并在其�
 - 最多 64 个参数,总长度不超过 8 KiB。
 - 你的来源必须先持有该窗格,所以请在发送命令之前或同时用 `report-agent` 上报状态。否则 Kelpie 会返回 `resume_not_accepted`。
 
-违反前三条规则的命令会被 Kelpie 以 `invalid_resume_argv` 拒绝,该次上报也不会生效。会话 ID 只能包含字母、数字、`_` 和 `-`(最多 256 个字符,且不能以 `-` 开头);携带其他 ID 的上报会以 `invalid_session_id` 失败,也不会生效。用户可以用 `[session] resume_agents_on_restore = false` 关闭恢复。
+违反前三条规则的命令会被 Kelpie 以 `invalid_resume_argv` 拒绝,该次上报也不会生效。会话 ID 只能包含字母、数字、`_` 和 `-`(最多 256 个字符,且不能以 `-` 开头);如果上报携带其他 ID,Kelpie 仍会应用其状态,但会忽略该 ID 以及该次上报的恢复命令。用户可以用 `[session] resume_agents_on_restore = false` 关闭恢复。
 
 ## 退出时释放
 
