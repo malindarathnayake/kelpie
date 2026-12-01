@@ -579,13 +579,26 @@ pub(crate) fn render_terminal_virtual(
     runtime: &crate::terminal::TerminalRuntime,
     area: Rect,
 ) -> (ratatui::buffer::Buffer, Option<CursorState>) {
+    render_terminal_virtual_with_dirty(runtime, area, true)
+}
+
+/// `clear_dirty: false` leaves the pane's dirty rows for retained recipients.
+pub(crate) fn render_terminal_virtual_with_dirty(
+    runtime: &crate::terminal::TerminalRuntime,
+    area: Rect,
+    clear_dirty: bool,
+) -> (ratatui::buffer::Buffer, Option<CursorState>) {
     let suppress_cursor = runtime.synchronized_output_active();
     let backend = CursorTrackingBackend::new(area.width, area.height);
     let mut terminal = ratatui::Terminal::new(backend).expect("TestBackend::new should never fail");
 
     terminal
         .draw(|frame| {
-            runtime.render(frame, area, true);
+            if clear_dirty {
+                runtime.render(frame, area, true);
+            } else {
+                runtime.render_preserving_dirty(frame, area, true);
+            }
         })
         .expect("render to TestBackend should never fail");
 

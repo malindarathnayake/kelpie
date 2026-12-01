@@ -3667,6 +3667,11 @@ impl PaneRuntime {
         self.terminal.render(frame, area, show_cursor);
     }
 
+    pub fn render_preserving_dirty(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {
+        self.terminal
+            .render_preserving_dirty(frame, area, show_cursor);
+    }
+
     pub(crate) fn collect_dirty_patch_snapshot(
         &self,
         area_width: u16,

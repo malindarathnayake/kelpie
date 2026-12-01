@@ -90,6 +90,52 @@ async fn shell_client_keeps_retained_patches_while_a_terminal_observer_is_attach
 }
 
 #[tokio::test]
+async fn observer_render_between_retained_passes_keeps_rows_for_the_shell_client() {
+    let (mut server, shell_rx, pane_id) = retained_test_server(b"BASELINE");
+    let observer_rx = add_terminal_observer(&mut server, 2, pane_id);
+    server.render_and_stream();
+    shell_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("initial shell surface");
+    observer_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("initial observer frame");
+    let sources = HashSet::from([pane_id]);
+
+    // The shell client's retained pass collects (and clears) the first write.
+    write_to_pane(&server, pane_id, b"\rFIRST");
+    assert!(server.render_retained_shell_surfaces(&sources));
+    shell_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("first shell patch");
+
+    // A PTY write lands after that collect and before the observer's render.
+    write_to_pane(&server, pane_id, b"\r\nSECOND");
+    server.render_and_stream_clients(&HashSet::from([2]));
+    observer_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("observer frame");
+
+    // The observer render must not consume the row the shell client still needs.
+    assert!(server.render_retained_pane_surface_and_stream(&sources));
+    match read_server_message(
+        shell_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("second shell patch"),
+    ) {
+        ServerMessage::PaneSurfacePatch(patch) => assert!(
+            patch
+                .rows
+                .iter()
+                .flat_map(|row| &row.cells)
+                .any(|cell| cell.symbol == "S"),
+            "the row written before the observer render reaches the shell client"
+        ),
+        other => panic!("expected a retained pane surface patch, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn observer_alone_still_takes_the_full_renderer() {
     let (mut server, _shell_rx, pane_id) = retained_test_server(b"BASELINE");
     server.clients.remove(&1);

@@ -803,8 +803,14 @@ impl HeadlessServer {
                         continue;
                     }
                     let render_started = crate::render_prof::timer();
+                    // Beside retained client-shell recipients, leave the dirty
+                    // rows for their next patch instead of consuming them here.
                     let (buffer, cursor) =
-                        crate::server::render_stream::render_terminal_virtual(runtime, area);
+                        crate::server::render_stream::render_terminal_virtual_with_dirty(
+                            runtime,
+                            area,
+                            only_clients.is_none(),
+                        );
                     crate::render_prof::duration_since(
                         "full_render.render_terminal_virtual",
                         render_started,

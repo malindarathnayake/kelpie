@@ -253,7 +253,7 @@ impl HeadlessServer {
         true
     }
 
-    fn render_retained_shell_surfaces(
+    pub(super) fn render_retained_shell_surfaces(
         &mut self,
         pty_sources: &HashSet<crate::layout::PaneId>,
     ) -> bool {

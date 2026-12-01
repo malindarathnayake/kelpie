@@ -427,6 +427,10 @@ impl TerminalRuntime {
         self.0.render(frame, area, show_cursor);
     }
 
+    pub fn render_preserving_dirty(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {
+        self.0.render_preserving_dirty(frame, area, show_cursor);
+    }
+
     pub(crate) fn collect_dirty_patch_snapshot(
         &self,
         area_width: u16,
