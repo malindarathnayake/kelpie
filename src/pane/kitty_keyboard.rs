@@ -88,12 +88,31 @@ enum ParseState {
     CsiParam,
     CsiIntermediate,
     CsiIgnore,
+    DcsEntry,
+    DcsParam,
+    DcsIntermediate,
+    /// `dcs_passthrough` and `dcs_ignore`: every byte but CAN, SUB and ESC
+    /// is payload there, 8-bit C1 controls included.
+    DcsString,
+    OscString,
+    SosPmApcString,
+}
+
+impl ParseState {
+    /// Whether an 8-bit C1 control takes libghostty's "anywhere" transition
+    /// in this state. Ground decodes UTF-8 instead, and OSC and DCS payload
+    /// states keep high bytes as data (the overrides in parse_table.zig); APC,
+    /// SOS and PM strings and the DCS header states do not override them.
+    fn takes_c1_controls(self) -> bool {
+        !matches!(self, Self::Ground | Self::DcsString | Self::OscString)
+    }
 }
 
 /// The part of libghostty's VT parser the tracker needs: escape and CSI
 /// sequences, with C0 controls executed inside them and CAN, SUB and ESC
-/// ending them. OSC, DCS and other strings also end on ESC, CAN or SUB and
-/// never dispatch a CSI, so treating them as ground gives the same result.
+/// ending them, and the OSC, DCS, APC, SOS and PM string states, which never
+/// dispatch a CSI but decide whether an 8-bit C1 control starts one
+/// (vendor/libghostty-vt/src/terminal/parse_table.zig).
 #[derive(Debug, Clone, Default)]
 struct SequenceParser {
     state: ParseState,
@@ -184,9 +203,30 @@ impl SequenceParser {
                 self.state = Ground;
                 return ParseEvent::None;
             }
-            0x80..=0x9f if self.state != Ground => {
+            0x80..=0x9f if self.state.takes_c1_controls() => {
                 self.clear();
-                self.state = if byte == 0x9b { CsiEntry } else { Ground };
+                self.state = match byte {
+                    0x90 => DcsEntry,
+                    0x98 | 0x9e | 0x9f => SosPmApcString,
+                    0x9b => CsiEntry,
+                    0x9d => OscString,
+                    _ => Ground,
+                };
+                return ParseEvent::None;
+            }
+            _ => {}
+        }
+        match self.state {
+            // BEL ends an OSC string; everything else in a string is data.
+            OscString => {
+                if byte == 0x07 {
+                    self.state = Ground;
+                }
+                return ParseEvent::None;
+            }
+            DcsString | SosPmApcString => return ParseEvent::None,
+            DcsEntry | DcsParam | DcsIntermediate => {
+                self.advance_dcs_header(byte);
                 return ParseEvent::None;
             }
             _ => {}
@@ -204,6 +244,9 @@ impl SequenceParser {
                     self.state = CsiEntry;
                 }
                 0x20..=0x2f => self.state = EscapeIntermediate,
+                b'P' => self.state = DcsEntry,
+                b']' => self.state = OscString,
+                b'X' | b'^' | b'_' => self.state = SosPmApcString,
                 b'c' => {
                     self.state = Ground;
                     return ParseEvent::FullReset;
@@ -259,8 +302,25 @@ impl SequenceParser {
                     self.state = Ground;
                 }
             }
+            DcsEntry | DcsParam | DcsIntermediate | DcsString | OscString | SosPmApcString => {}
         }
         ParseEvent::None
+    }
+
+    /// libghostty's `dcs_entry`, `dcs_param` and `dcs_intermediate` states;
+    /// bytes they do not list leave the state unchanged.
+    fn advance_dcs_header(&mut self, byte: u8) {
+        use ParseState::*;
+        self.state = match (self.state, byte) {
+            (DcsEntry | DcsParam, 0x20..=0x2f) => DcsIntermediate,
+            (DcsEntry, 0x30..=0x39 | 0x3b..=0x3f) => DcsParam,
+            (DcsParam, 0x30..=0x39 | 0x3b) => DcsParam,
+            (DcsEntry | DcsParam, 0x3a) | (DcsParam, 0x3c..=0x3f) => DcsString,
+            (DcsIntermediate, 0x20..=0x2f) => DcsIntermediate,
+            (DcsIntermediate, 0x30..=0x3f) => DcsString,
+            (_, 0x40..=0x7e) => DcsString,
+            (state, _) => state,
+        };
     }
 }
 
@@ -548,6 +608,39 @@ mod tests {
         tracker.observe(b"5u");
 
         assert_eq!(tracker.flags(), 0);
+    }
+
+    #[test]
+    fn eight_bit_controls_follow_libghostty_string_states() {
+        let csi = [0x9b];
+        for (prefix, expected) in [
+            // APC, SOS and PM strings and DCS headers take an 8-bit CSI.
+            (&b"\x1b_"[..], 1),
+            (b"\x1bX", 1),
+            (b"\x1b^", 1),
+            (b"\x1b[\x98", 1),
+            (b"\x1b[\x9e", 1),
+            (b"\x1b[\x9f", 1),
+            (b"\x1bP", 1),
+            (b"\x1bP1;2", 1),
+            (b"\x1bP$", 1),
+            // OSC strings and DCS payloads keep it as data.
+            (b"\x1b]", 0),
+            (b"\x1b[\x9d", 0),
+            (b"\x1bPq", 0),
+            (b"\x1bP:", 0),
+            (b"\x1b[\x90q", 0),
+        ] {
+            let mut tracker = KittyKeyboardTracker::default();
+            tracker.observe(prefix);
+            tracker.observe(&csi);
+            tracker.observe(b"=1u");
+            assert_eq!(tracker.flags(), expected, "after {prefix:?}");
+        }
+        // BEL ends an OSC string, so the next CSI applies.
+        let mut tracker = KittyKeyboardTracker::default();
+        tracker.observe(b"\x1b]0;title\x07\x1b[=1u");
+        assert_eq!(tracker.flags(), 1);
     }
 
     #[test]

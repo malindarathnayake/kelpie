@@ -5689,6 +5689,13 @@ mod tests {
         );
     }
 
+    /// Feeds raw bytes, which need not be UTF-8, like `seed_history_ansi`.
+    fn seed_bytes(pane: &GhosttyPaneTerminal, bytes: &[u8]) {
+        let mut core = pane.core.lock().unwrap();
+        core.kitty_keyboard.observe(bytes);
+        core.terminal.write(bytes);
+    }
+
     /// Pops each screen's stack one entry at a time, comparing every level.
     fn assert_kitty_stacks_match_libghostty(pane: &GhosttyPaneTerminal) {
         for screen in ["\x1b[?47h", "\x1b[?47l"] {
@@ -5710,12 +5717,38 @@ mod tests {
             seed % bound
         };
         let screen_modes = [47, 1047, 1049];
+        // String starts and ends in 7-bit and 8-bit form. Some CSIs below use
+        // the 8-bit introducer, which APC, SOS and PM strings and DCS headers
+        // act on but OSC strings and DCS payloads keep as data.
+        let string_controls: [&[u8]; 15] = [
+            b"\x1b_",
+            b"\x1bX",
+            b"\x1b^",
+            b"\x1b]",
+            b"\x1bP",
+            b"\x1bPq",
+            b"\x07",
+            b"\x1b\\",
+            &[0x98],
+            &[0x9e],
+            &[0x9f],
+            &[0x9d],
+            &[0x90],
+            &[0x9c],
+            &[0x9b],
+        ];
         for _ in 0..40 {
             let pane = input_mode_test_pane();
             for _ in 0..30 {
-                let mut chunk = String::new();
+                let mut chunk = Vec::new();
                 for _ in 0..1 + next(4) {
                     let mode = screen_modes[next(3) as usize];
+                    if next(3) == 0 {
+                        chunk.extend_from_slice(
+                            string_controls[next(string_controls.len() as u64) as usize],
+                        );
+                        continue;
+                    }
                     let op = match next(13) {
                         0 | 1 => format!("\x1b[>{}u", next(34)),
                         2 => "\x1b[>u".to_string(),
@@ -5730,14 +5763,22 @@ mod tests {
                         _ if next(8) == 0 => "\x1bc".to_string(),
                         _ => "text\r\n".to_string(),
                     };
-                    chunk.push_str(&op);
+                    match op.strip_prefix("\x1b[") {
+                        Some(csi) if next(3) == 0 => {
+                            chunk.push(0x9b);
+                            chunk.extend_from_slice(csi.as_bytes());
+                        }
+                        _ => chunk.extend_from_slice(op.as_bytes()),
+                    }
                 }
                 // Feed the chunk in two reads split anywhere.
                 let split = next(chunk.len() as u64 + 1) as usize;
-                pane.seed_history_ansi(&chunk[..split]);
-                pane.seed_history_ansi(&chunk[split..]);
-                assert_kitty_tracker_matches_libghostty(&pane, &chunk);
+                seed_bytes(&pane, &chunk[..split]);
+                seed_bytes(&pane, &chunk[split..]);
+                assert_kitty_tracker_matches_libghostty(&pane, &String::from_utf8_lossy(&chunk));
             }
+            // Leave any string the chunks left open before comparing stacks.
+            seed_bytes(&pane, b"\x18");
             assert_kitty_stacks_match_libghostty(&pane);
         }
     }
