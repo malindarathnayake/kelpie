@@ -39,7 +39,7 @@ jobs:
             os: windows-2022
             asset: kelpie-windows-x64.zip
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             asset: kelpie-macos-arm64.tar.gz
 
     runs-on: ${{ matrix.os }}
