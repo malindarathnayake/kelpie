@@ -18,7 +18,7 @@
 
 ### Security
 - Agent hooks on Linux and macOS run Python in isolated mode, so a `json.py` or `socket.py` in the project folder can't run when a hook fires.
-- Agent session ids must be letters, digits, `_` and `-` (plus Letta's `default:<agent id>`). Other ids are ignored when reported and dropped when a saved session loads, so they can't be typed into a restored shell.
+- Session ids from built-in integrations must be letters, digits, `_` and `-` (plus Letta's `default:<agent id>`). Other ids are ignored when reported and dropped when a saved session loads, so they can't be typed into a restored shell.
 - A program can no longer grow a pane's saved keyboard-mode stack without limit.
 
 ### Fixed
@@ -27,14 +27,13 @@
 - Typing is no longer refused behind a stuck supervised submit. On Linux and macOS a submit that misses its deadline is refused instead of typed late.
 - A clipboard image pasted into `kelpie attach` counts as owner input, like typing.
 - TUI clients no longer miss a changed row when another client draws the same pane.
-- Agent state still updates when a built-in integration reports a session id Kelpie rejects; only the id and its resume command are ignored.
 - A pane keeps its agent session when a report arrives without one, and a late report after a session switch no longer overwrites newer state.
 - Restart no longer reopens an old session after the agent moved to a new one. OpenCode keeps its resume command when you pick a session.
 - Host facts retry a failed tool check after five minutes instead of reporting it failed for good.
 - The release installers try every agent hook you asked for, then name any that failed with the retry command.
 
 ### Performance
-- Rendering for several clients builds session metadata once instead of once per client, and no longer slows down with many tabs.
+- Rendering for several clients builds session metadata once instead of once per client.
 - On Windows, idle connections poll less often.
 - Host facts do half the filesystem work when scanning PATH.
 
