@@ -2,27 +2,47 @@
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-01
+
+### Upgrade notes
+- After installing 0.3.0, run `kelpie integration status`. Reinstall each outdated hook you still use with `kelpie integration install <agent>`, then check status again.
+- On macOS and Linux this installs the hook security fix. On Windows it only refreshes the hook version.
+
 ### Added
-- Reset a pane's input modes when a program leaves mouse tracking, focus reporting or a keyboard protocol on: the `reset_input_modes` key action (unbound by default), `kelpie pane reset-input-modes [PANE_ID]` and the `pane.reset_input_modes` API method. It updates only Kelpie's view of the pane, keeping the screen, bracketed paste and cursor-key mode, and sends nothing to the program.
-- `kelpie status --json` reports `supervisor_v1` under the server capabilities, so an external supervisor can check that the supervisor is on before it writes.
+- `kelpie pane reset-input-modes` clears stuck mouse and keyboard modes in a pane. Also available as the `pane.reset_input_modes` API method and the `reset_input_modes` key action (unbound by default).
+- `kelpie status --json` reports `supervisor_v1` when the supervisor is on.
 
 ### Changed
-- The bundled Kelpie skill (`kelpie --skill`) now serves two roles: an agent inside a Kelpie pane and an external supervisor connecting through the CLI. It no longer tells an agent outside a pane to stop. It documents every supervised-write refusal and receipt state, treats pane output as untrusted data, explains the Windows Low-integrity refusal, and tells a supervisor that cannot see the TUI how to ask the owner for a hand-over.
+- The bundled Kelpie skill now covers external supervisors as well as agents in a pane.
+- Automated input is capped at 16 MiB per pane. A request that can't fit right now fails with `pane_input_full`; retry once the pane drains. A request over the cap fails with `pane_input_too_large`. Either way nothing is sent. The cap applies only to automated writes.
+
+### Security
+- Agent hooks on Linux and macOS run Python in isolated mode, so a `json.py` or `socket.py` in the project folder can't run when a hook fires.
+- Agent session ids must be letters, digits, `_` and `-` (plus Letta's `default:<agent id>`). Other ids are ignored when reported and dropped when a saved session loads, so they can't be typed into a restored shell.
+- A program can no longer grow a pane's saved keyboard-mode stack without limit.
 
 ### Fixed
-- A clipboard image pasted into an attached terminal (`kelpie attach`) now counts as owner input, like typing there: it stops a pending supervised submit and marks the pane as typed in.
-- With two or more TUI clients attached, a row written while the server was redrawing them no longer stays stale on one of them until it changes again.
-- Typing in a pane no longer gets refused when a supervised submit is stuck on a program that is not reading its input: input that arrives meanwhile waits, in order, behind the submit instead of filling the pane's command queue. On Linux and macOS a supervised submit that cannot start before its deadline is now refused instead of being typed late, as on Windows.
-- A pane no longer fills with raw mouse and key reports (`[555;12;7M`, `[99;5u`) at the shell prompt after a detected agent such as Claude Code or Codex exits without turning its mouse tracking, focus reporting or keyboard protocol off. When the agent leaves and the shell is back in front, Kelpie restores the input modes the shell had before the agent started.
-- A client that stops reading, such as a suspended attach or a stalled SSH session, no longer makes the server queue stale screens without limit. The server keeps only the latest screen per client and disconnects a client that falls more than 64 MiB behind. (herdr #6097)
-- The built-in terminal theme stays readable on light terminal backgrounds, including the active sidebar row, accent fills and grey labels. Kelpie's delegated tab and the delegate overlay's apply button stay visible too. (herdr #6092)
-- On Windows, removing a worktree that is already being removed reports `worktree_operation_in_progress` instead of telling the caller to retry with force. (herdr #6093)
-- On Linux, sessions with 500 or more panes keep reaping closed pane shells, and on Linux and macOS an interrupted handoff read is retried instead of failing the handoff. (herdr #6107)
-- Host facts retry a failed tool `--version` or PowerShell probe after five minutes, and on a forced refresh (which now waits for its own forced pass, and answers `host_facts_pending` rather than older results if that pass does not finish in time), instead of reporting the tool as failed until its executable changes. A tool whose helper process keeps the probe's output open is not probed again until that output closes, so retries cannot pile up blocked reader threads.
-- A pane whose program stops reading its input no longer makes the server buffer typed or sent input without limit. Automated input (`pane.send_text`, `pane.send_input`, `pane.send_keys`, agent start, `agent.resume`, supervised submits and the wheel reports behind API reads) is capped at 16 MiB of unwritten bytes per pane: each request reserves its bytes and a slot in the pane's input queue before anything is sent, recorded or consumed, and fails with `pane_input_full` (or `pane_input_too_large` for a single request over 16 MiB) instead of being partly applied. Typing, pastes and other input from attached clients is never refused for capacity. Terminal replies have their own 16 MiB budget and are dropped (and logged) past it.
-- A direct terminal observer or attach no longer forces every TUI client onto the full renderer: TUI clients keep sending only changed rows while the observer gets its own frame, and a full render builds the session metadata (which on Linux and macOS queries every pane's working directory) once per pass instead of once per client.
-- On Windows, an idle client connection, and the output pipe of a remote attach, wake less often: after 50 empty polls the pipe poll interval grows from 2 ms to 4 ms for a client connection and to 16 ms for a remote attach output pipe, and drops back as soon as data arrives or the client sends input.
-- Host facts check each PATH candidate with one filesystem call instead of two when the file is missing or a plain file, roughly halving the filesystem work of each collection sweep.
+- Panes no longer fill with junk like `[555;12;7M` after Claude Code or Codex exits. Kelpie restores the shell's mouse and keyboard modes, also when you exit one agent and start another right away, and across a server handoff.
+- A pane whose program stops reading input no longer grows the server's memory.
+- Typing is no longer refused behind a stuck supervised submit. On Linux and macOS a submit that misses its deadline is refused instead of typed late.
+- A clipboard image pasted into `kelpie attach` counts as owner input, like typing.
+- TUI clients no longer miss a changed row when another client draws the same pane.
+- Agent state still updates when a built-in integration reports a session id Kelpie rejects; only the id and its resume command are ignored.
+- A pane keeps its agent session when a report arrives without one, and a late report after a session switch no longer overwrites newer state.
+- Restart no longer reopens an old session after the agent moved to a new one. OpenCode keeps its resume command when you pick a session.
+- Host facts retry a failed tool check after five minutes instead of reporting it failed for good.
+- The release installers try every agent hook you asked for, then name any that failed with the retry command.
+
+### Performance
+- Rendering for several clients builds session metadata once instead of once per client, and no longer slows down with many tabs.
+- On Windows, idle connections poll less often.
+- Host facts do half the filesystem work when scanning PATH.
+
+### Fixes from herdr
+- A client that stops reading, such as a stalled SSH session, no longer makes the server queue stale screens. (herdr #6097)
+- The built-in theme stays readable on light terminal backgrounds. (herdr #6092)
+- On Windows, removing a worktree that is already being removed reports `worktree_operation_in_progress`. (herdr #6093)
+- On Linux, sessions with 500 or more panes keep cleaning up closed shells. Interrupted handoff reads are retried. (herdr #6107)
 
 ## [0.2.1] - 2026-11-04
 

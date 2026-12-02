@@ -2,13 +2,47 @@
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-01
+
+### Upgrade notes
+- After installing 0.3.0, run `kelpie integration status`. Reinstall each outdated hook you still use with `kelpie integration install <agent>`, then check status again.
+- On macOS and Linux this installs the hook security fix. On Windows it only refreshes the hook version.
+
+### Added
+- `kelpie pane reset-input-modes` clears stuck mouse and keyboard modes in a pane. Also available as the `pane.reset_input_modes` API method and the `reset_input_modes` key action (unbound by default).
+- `kelpie status --json` reports `supervisor_v1` when the supervisor is on.
+
+### Changed
+- The bundled Kelpie skill now covers external supervisors as well as agents in a pane.
+- Automated input is capped at 16 MiB per pane. A request that can't fit right now fails with `pane_input_full`; retry once the pane drains. A request over the cap fails with `pane_input_too_large`. Either way nothing is sent. The cap applies only to automated writes.
+
 ### Security
-- Agent hooks on Linux and macOS run Python in isolated mode, so a `json.py` or `socket.py` in the project directory can no longer run when a hook fires. Reinstall the Antigravity CLI, Claude, Codex, Copilot, Cursor, Devin, Droid, Grok, Kimi, Letta, Mastra Code, Qoder CLI and Qwen integrations to pick this up.
-- A program can no longer grow a pane's saved kitty keyboard stack without limit. Kelpie keeps the same 8 entries as its terminal engine, and resetting input modes clears the stack however deep it was.
-- Agent session ids are accepted only as letters, digits, `_` and `-` (not starting with `-`), plus Letta's `default:<agent id>`, both when an agent reports them and when a saved session is loaded. A saved id outside that set is dropped rather than typed into the restored pane's shell, where PowerShell or cmd.exe could run part of it. When a built-in `kelpie:<agent>` integration reports an id outside that set, Kelpie still applies its agent state but ignores the id and the report's `resume_argv`, and logs a warning.
+- Agent hooks on Linux and macOS run Python in isolated mode, so a `json.py` or `socket.py` in the project folder can't run when a hook fires.
+- Agent session ids must be letters, digits, `_` and `-` (plus Letta's `default:<agent id>`). Other ids are ignored when reported and dropped when a saved session loads, so they can't be typed into a restored shell.
+- A program can no longer grow a pane's saved keyboard-mode stack without limit.
 
 ### Fixed
-- The release installers try every agent hook you asked for, then name any that failed with the command to retry and exit with an error. Before, `install.ps1` ignored hook failures and `install.sh` stopped at the first one.
+- Panes no longer fill with junk like `[555;12;7M` after Claude Code or Codex exits. Kelpie restores the shell's mouse and keyboard modes, also when you exit one agent and start another right away, and across a server handoff.
+- A pane whose program stops reading input no longer grows the server's memory.
+- Typing is no longer refused behind a stuck supervised submit. On Linux and macOS a submit that misses its deadline is refused instead of typed late.
+- A clipboard image pasted into `kelpie attach` counts as owner input, like typing.
+- TUI clients no longer miss a changed row when another client draws the same pane.
+- Agent state still updates when a built-in integration reports a session id Kelpie rejects; only the id and its resume command are ignored.
+- A pane keeps its agent session when a report arrives without one, and a late report after a session switch no longer overwrites newer state.
+- Restart no longer reopens an old session after the agent moved to a new one. OpenCode keeps its resume command when you pick a session.
+- Host facts retry a failed tool check after five minutes instead of reporting it failed for good.
+- The release installers try every agent hook you asked for, then name any that failed with the retry command.
+
+### Performance
+- Rendering for several clients builds session metadata once instead of once per client, and no longer slows down with many tabs.
+- On Windows, idle connections poll less often.
+- Host facts do half the filesystem work when scanning PATH.
+
+### Fixes from herdr
+- A client that stops reading, such as a stalled SSH session, no longer makes the server queue stale screens. (herdr #6097)
+- The built-in theme stays readable on light terminal backgrounds. (herdr #6092)
+- On Windows, removing a worktree that is already being removed reports `worktree_operation_in_progress`. (herdr #6093)
+- On Linux, sessions with 500 or more panes keep cleaning up closed shells. Interrupted handoff reads are retried. (herdr #6107)
 
 ## [0.2.1] - 2026-11-04
 

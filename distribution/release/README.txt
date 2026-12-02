@@ -35,6 +35,9 @@ FIRST STEPS
 UPDATING
   Self-update is off for now. Download the latest release and run the
   installer again (stop Kelpie first with: kelpie server stop).
+  Then run kelpie integration status, reinstall each outdated hook you
+  still use with kelpie integration install <agent>, and check the status
+  again before starting Kelpie.
 
 UNINSTALL
   kelpie integration uninstall <agent> for each hook, then delete the install

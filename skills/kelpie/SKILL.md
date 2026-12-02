@@ -150,6 +150,8 @@ Other supervised writes use the same target and key rules:
 | `agent_not_ready` | `agent start` saw the agent but it is blocked during startup. | Wait with `agent wait --until idle`, then read the pane. The name stays usable for `agent read`. |
 | `agent_running` | `resume` on a pane that already hosts an agent. | Pick a pane with no agent. |
 | `unsupported_agent`, `draft_not_own`, `draft_already_clean` | `clear-draft` limits. | Stop; nothing to clear. |
+| `pane_input_full` | The pane already holds 16 MiB of unwritten automated input; its program is not reading. Nothing from your request was sent or recorded. | Read the pane to see why it is stuck, wait, then retry once. Do not split the request to squeeze it in. |
+| `pane_input_too_large` | The single request is over the 16 MiB cap. | Send less: shorten the text. It will never fit as is. |
 | `server_not_running` | No server at the resolved socket. | Compare the path with the user's `kelpie status`. Set `KELPIE_SOCKET_PATH` if your environment differs. Do not start a server for them. |
 | Access denied naming Low integrity (Windows) | Your process runs in a sandbox at Low integrity. | Run the command from an ordinary shell. Do not suggest `allow_low_integrity_clients`. |
 
