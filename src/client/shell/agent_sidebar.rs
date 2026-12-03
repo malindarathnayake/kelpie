@@ -88,6 +88,7 @@ pub(super) fn render_agent_panel(
             .as_ref()
             .map(|_| " no matching agents"),
         config,
+        config.agents.row_gap,
         agent_scroll,
         hits,
         |row| row.rows.len(),
@@ -200,6 +201,7 @@ pub(super) fn render_agent_list<T>(
     rows: &[T],
     empty_message: Option<&str>,
     config: &ClientShellConfig,
+    row_gap: u16,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
     row_lines: impl Fn(&T) -> usize,
@@ -236,13 +238,15 @@ pub(super) fn render_agent_list<T>(
     let gaps = rows
         .iter()
         .enumerate()
-        .map(|(index, _)| {
-            if index + 1 < rows.len() {
-                config.agents.row_gap
-            } else {
-                0
-            }
-        })
+        .map(
+            |(index, _)| {
+                if index + 1 < rows.len() {
+                    row_gap
+                } else {
+                    0
+                }
+            },
+        )
         .collect::<Vec<_>>();
     let metrics =
         super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, *agent_scroll);
@@ -263,11 +267,7 @@ pub(super) fn render_agent_list<T>(
         render_row(buffer, rect, row, hits);
         y = y
             .saturating_add(height)
-            .saturating_add(if index + 1 < rows.len() {
-                config.agents.row_gap
-            } else {
-                0
-            });
+            .saturating_add(if index + 1 < rows.len() { row_gap } else { 0 });
     }
 
     if show_scrollbar {

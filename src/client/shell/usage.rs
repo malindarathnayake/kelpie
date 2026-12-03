@@ -74,7 +74,7 @@ struct MeterKey {
     glyphs: UsageGlyphs,
     tab_bar: bool,
     sidebar_width: u16,
-    palette: [ratatui::style::Color; 8],
+    palette: [ratatui::style::Color; 9],
 }
 
 /// Per-endpoint documents plus the active endpoint's prepared meter.
@@ -181,6 +181,7 @@ impl ClientShellState {
                 palette.panel_bg,
                 palette.overlay1,
                 palette.surface1,
+                palette.sidebar_bg,
             ],
         });
         if key.is_some() && key == self.usage.key {
@@ -350,7 +351,7 @@ fn next_change_ms(document: &UsageDocument, now_ms: u64) -> Option<u64> {
 }
 
 pub(super) struct Styles {
-    text: Style,
+    pub(super) text: Style,
     pub(super) dim: Style,
     peach: Style,
     pub(super) red: Style,
@@ -361,7 +362,12 @@ pub(super) struct Styles {
 
 impl Styles {
     pub(super) fn new(palette: &Palette) -> Self {
-        let base = Style::default().bg(palette.panel_bg);
+        Self::with_bg(palette, palette.panel_bg)
+    }
+
+    /// The same colours on another background (the sidebar's own).
+    pub(super) fn with_bg(palette: &Palette, bg: ratatui::style::Color) -> Self {
+        let base = Style::default().bg(bg);
         Self {
             text: base.fg(palette.text),
             dim: base.fg(palette.overlay0).add_modifier(Modifier::DIM),

@@ -481,7 +481,6 @@ pub(super) fn panel_content(
 }
 
 /// Width the settings popup keeps for its other sections.
-const SETTINGS_MIN_WIDTH: usize = 76;
 /// Height the settings popup keeps for its other sections.
 const SETTINGS_MIN_HEIGHT: usize = 22;
 /// Settings rows around the Host body: border, title, tabs, rule, blank,
@@ -494,7 +493,7 @@ pub(super) fn popup_rect(overlay: &ClientHostFactsOverlay, screen: Rect) -> Opti
     let width = u16::try_from(
         natural_width(overlay)
             .saturating_add(2)
-            .max(SETTINGS_MIN_WIDTH),
+            .max(usize::from(super::usage_panel::settings_min_width())),
     )
     .unwrap_or(u16::MAX)
     .min(screen.width.saturating_sub(4));

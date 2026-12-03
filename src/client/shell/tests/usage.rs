@@ -318,7 +318,7 @@ fn usage_meter_ignores_a_server_without_the_capability() {
 
 use crate::client::shell::usage_sidebar::{age, build_sidebar, duration, SidebarBottomTab};
 
-fn sidebar_lines(document: &UsageDocument, width: u16) -> Vec<Vec<String>> {
+fn sidebar_lines(document: &UsageDocument, width: u16) -> Vec<String> {
     build_sidebar(
         document,
         width,
@@ -330,30 +330,86 @@ fn sidebar_lines(document: &UsageDocument, width: u16) -> Vec<Vec<String>> {
     .unwrap()
     .items
     .iter()
-    .map(|item| item.iter().map(|line| line.text()).collect())
+    .flat_map(|item| item.iter().map(|line| line.text()))
     .collect()
 }
 
 #[test]
-fn usage_sidebar_rows_match_the_spec_mockup() {
-    let mut five = window("5h", 62.0, hit(14, 20, 40 * MIN), NOON);
-    five.spark = [0, 20, 20, 35, 45, 60, 75, 85].map(Some).to_vec();
-    let doc = document(vec![source(
-        UsageSourceAgent::Claude,
-        UsageStatus::Ok,
-        vec![five],
-    )]);
-    assert_eq!(
-        sidebar_lines(&doc, 25),
-        vec![vec![
-            "✻ 5h █████████░░░░░░  62%".to_string(),
-            "  ▁▂▂▃▄▅▆▇ hits 14:20".to_string(),
-        ]]
+fn usage_sidebar_blocks_match_the_owner_mockup() {
+    // The owner's 2026-12-03 screenshot data at 26 columns (24 usable).
+    let mut codex_wk = window(
+        "wk",
+        9.0,
+        UsageForecast::Collecting {
+            reason: crate::protocol::account_usage::CollectingReason::FewSamples,
+        },
+        NOON - HOUR,
     );
-    // Wider: a longer candidate fits.
+    codex_wk.resets_at_ms = NOON + 2 * 24 * HOUR;
+    let codex = UsageSource {
+        observed_at_ms: Some(NOON - HOUR),
+        stale_after_ms: None,
+        ..source(UsageSourceAgent::Codex, UsageStatus::Ok, vec![codex_wk])
+    };
+    let claude = UsageSource {
+        next_check_at_ms: Some(at(18, 24)),
+        ..source(
+            UsageSourceAgent::Claude,
+            UsageStatus::RateLimited,
+            Vec::new(),
+        )
+    };
+    let agy = UsageSource {
+        scope: Some("Gemini Models".into()),
+        ..source(
+            UsageSourceAgent::Agy,
+            UsageStatus::Ok,
+            vec![
+                window("wk", 99.0, hit(18, 0, 115 * HOUR), NOON),
+                window(
+                    "5h",
+                    56.0,
+                    UsageForecast::OnPace {
+                        percent_at_reset: 86,
+                    },
+                    NOON,
+                ),
+            ],
+        )
+    };
+    let doc = document(vec![claude, codex, agy]);
+    let lines = sidebar_lines(&doc, 24);
     assert_eq!(
-        sidebar_lines(&doc, 35)[0][1],
-        "  ▁▂▂▃▄▅▆▇ hits 14:20 · 40m early"
+        lines,
+        [
+            "✻ Claude",
+            "  rate-limited",
+            "  next check 18:24",
+            "",
+            "⌬ Codex           1h ago",
+            "  wk █─────────────   9%",
+            &lines[6],
+            "",
+            "↥ agy  Gemini Models",
+            "  5h ████████──────  56%",
+            "  86% at reset",
+            "  wk █████████████─  99%",
+            "  hits 18:00, 4.8d early",
+        ]
+    );
+    assert!(lines[6].starts_with("  collecting, resets "), "{lines:?}");
+    // 20 usable columns: shorter bars and forecasts.
+    let narrow = sidebar_lines(&doc, 20);
+    assert!(
+        narrow.contains(&"  wk █████████─  99%".to_string()),
+        "{narrow:?}"
+    );
+    assert!(narrow.contains(&"  hits 18:00".to_string()), "{narrow:?}");
+    // Wide: the status fits on one line.
+    let wide = sidebar_lines(&doc, 28);
+    assert!(
+        wide.contains(&"  rate-limited · next 18:24".to_string()),
+        "{wide:?}"
     );
 }
 
@@ -372,13 +428,22 @@ fn usage_sidebar_states_and_messages() {
         source(UsageSourceAgent::Codex, UsageStatus::NoSessions, Vec::new()),
         source(UsageSourceAgent::Agy, UsageStatus::SpentTokens, Vec::new()),
     ]);
-    let lines = sidebar_lines(&doc, 35);
-    assert_eq!(lines[0][0], "✻ 5h ░░░░░░░░░░░░░░░░░░░░   --");
-    assert_eq!(lines[0][1], "           reset 11:00 · waiting");
-    assert_eq!(lines[1][0], "✻ wk ████████░░░░░░░░░░░░ ~41%");
-    assert_eq!(lines[1][1], "           stale 30m ago");
-    assert_eq!(lines[2], vec!["⌬ no Codex sessions"]);
-    assert_eq!(lines[3], vec!["↥ agy spent tokens; off"]);
+    assert_eq!(
+        sidebar_lines(&doc, 24),
+        [
+            "✻ Claude",
+            "  5h ──────────────   --",
+            "  awaiting reading",
+            "  wk ██████──────── ~41%",
+            "  stale 30m ago",
+            "",
+            "⌬ Codex",
+            "  no Codex sessions",
+            "",
+            "↥ agy",
+            "  spent tokens; off",
+        ]
+    );
     assert_eq!(duration(40 * MIN), "40m");
     assert_eq!(duration(4 * HOUR + 5 * MIN), "4h5m");
     assert_eq!(duration(12 * HOUR), "12h");
@@ -418,7 +483,7 @@ fn usage_sidebar_off_keeps_todays_header_and_on_shows_tabs() {
     })]);
     assert_eq!(state.sidebar_bottom_tab, SidebarBottomTab::Usage);
     let text = frame_rows(&state.compose(120, 40).unwrap()).join("\n");
-    assert!(text.contains("✻ 5h █"), "{text}");
+    assert!(text.contains("✻ Claude"), "{text}");
 }
 
 #[test]
@@ -765,7 +830,10 @@ fn usage_sidebar_shows_a_reached_model_limit() {
         )]),
         26,
     );
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines.contains(&"  ! reached, resets 15:00".to_string()),
+        "{lines:?}"
+    );
     assert!(!format!("{lines:?}").contains("private-model"));
 }
 
@@ -817,4 +885,90 @@ fn usage_toggle_is_guarded_and_tracks_a_pending_change() {
     let written = std::fs::read_to_string(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     assert!(written.contains("enabled = false"), "{written}");
+}
+
+#[test]
+fn settings_tab_row_fits_every_section_on_the_theme_section() {
+    let mut state = usage_state(true);
+    state.handle_raw_events(prefix('s'));
+    state.compose(160, 40);
+    let usage_tab = state
+        .hits
+        .settings_tabs
+        .iter()
+        .find(|(_, section)| *section == ClientSettingsSection::Usage)
+        .map(|(rect, _)| rect.width);
+    assert_eq!(usage_tab, Some(7), "{:?}", state.hits.settings_tabs);
+}
+
+#[test]
+fn usage_sidebar_review_fixes() {
+    // A stale 100% keeps its percent sign within the width.
+    let mut stale = window("wk", 100.0, UsageForecast::Unknown, NOON - 30 * MIN);
+    stale.resets_at_ms = NOON + 50 * HOUR;
+    let lines = sidebar_lines(
+        &document(vec![source(
+            UsageSourceAgent::Claude,
+            UsageStatus::Ok,
+            vec![stale],
+        )]),
+        24,
+    );
+    assert_eq!(lines[1], "  wk █████████████ ~100%", "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|line| crate::client::shell::render::display_width(line) <= 24),
+        "{lines:?}"
+    );
+
+    // 99.6% reads 100% and fills the bar; 89.6% reads 90%.
+    let lines = sidebar_lines(
+        &document(vec![source(
+            UsageSourceAgent::Codex,
+            UsageStatus::Ok,
+            vec![window("wk", 99.6, UsageForecast::Unknown, NOON)],
+        )]),
+        24,
+    );
+    assert_eq!(lines[1], "  wk ██████████████ 100%", "{lines:?}");
+
+    // agy off PATH: one block, not one per group.
+    let missing = |scope: &str| UsageSource {
+        scope: Some(scope.into()),
+        ..source(UsageSourceAgent::Agy, UsageStatus::NotInstalled, Vec::new())
+    };
+    let lines = sidebar_lines(
+        &document(vec![
+            missing("Gemini Models"),
+            missing("Claude and GPT models"),
+        ]),
+        24,
+    );
+    assert_eq!(lines, ["↥ agy", "  not found on PATH"]);
+
+    // A retry just past midnight keeps its clock time; ASCII uses `-`.
+    let claude = UsageSource {
+        next_check_at_ms: Some(NOON + 12 * HOUR + 5 * MIN),
+        ..source(
+            UsageSourceAgent::Claude,
+            UsageStatus::RateLimited,
+            Vec::new(),
+        )
+    };
+    let ascii = build_sidebar(
+        &document(vec![claude]),
+        30,
+        NOON,
+        0,
+        UsageGlyphs::Ascii,
+        &Palette::catppuccin(),
+    )
+    .unwrap();
+    let text: Vec<String> = ascii
+        .items
+        .iter()
+        .flat_map(|item| item.iter().map(|line| line.text()))
+        .collect();
+    assert_eq!(text[1], "  rate-limited - next 00:05", "{text:?}");
 }

@@ -19,7 +19,6 @@ use crate::protocol::account_usage::{
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
 const DAY_MS: u64 = 24 * HOUR_MS;
-const SPARK_CELLS: usize = 8;
 const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// Which list the sidebar's bottom section shows; kept in the chrome
@@ -32,7 +31,7 @@ pub(crate) enum SidebarBottomTab {
     Usage,
 }
 
-/// Prepared usage tab: one item per window (2 lines) or agent message (1).
+/// Prepared usage tab: one item per display line, so it scrolls by line.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct UsageSidebar {
     pub(crate) age: Option<String>,
@@ -107,7 +106,11 @@ pub(super) fn rate_text(per_hour: f64) -> String {
     }
 }
 
-/// Row-2 candidates, widest first (§7.2 table, §15.4 surge first).
+/// A forecast line: the main text in normal colour and an optional detail
+/// in dim, widest first.
+type Forecast = (String, String);
+
+/// Forecast candidates for the line under a bar, widest first.
 fn candidates(
     agent: UsageSourceAgent,
     window: &UsageWindow,
@@ -115,155 +118,259 @@ fn candidates(
     now_ms: u64,
     offset_ms: i64,
     glyphs: UsageGlyphs,
-) -> Vec<String> {
+) -> Vec<Forecast> {
     let t = |at: u64| short_time(at, now_ms, offset_ms);
     let reset = t(window.resets_at_ms);
     let unicode = glyphs == UsageGlyphs::Unicode;
+    let main = |text: String| (text, String::new());
     match fresh {
+        Freshness::Expired if agent == UsageSourceAgent::Codex => {
+            return vec![main("no turn since reset".into()), main("reset".into())];
+        }
         Freshness::Expired => {
-            let tail = if agent == UsageSourceAgent::Codex {
-                "no turn since"
-            } else {
-                "waiting"
-            };
-            return vec![
-                format!("reset {reset} · {tail}"),
-                format!("reset {reset}"),
-                "--".into(),
-            ];
+            return vec![main("awaiting reading".into()), main("reset".into())];
         }
         Freshness::Stale => {
             let ago = age(now_ms.saturating_sub(window.observed_at_ms));
-            return vec![
-                format!("stale {ago} · resets {reset}"),
-                format!("stale {ago}"),
-                "~".into(),
-            ];
+            return vec![main(format!("stale {ago}")), main("stale".into())];
         }
         Freshness::Fresh => {}
     }
-    let mut out = Vec::new();
-    if let Some(surge) = window.surge.filter(|_| !is_reached(window)) {
-        let arrow = if unicode { "→" } else { "->" };
-        out.push(format!(
-            "surge {}%/h {arrow} {}",
-            rate_text(surge.per_hour),
-            t(surge.at_ms)
-        ));
-    }
-    let up = if unicode { "↗" } else { ">" };
     if is_reached(window) {
-        out.extend([
-            format!("limit reached · resets {reset}"),
-            format!("resets {reset}"),
-            format!("!{reset}"),
-        ]);
-        return out;
+        return vec![
+            ("! reached".into(), format!(", resets {reset}")),
+            main("! reached".into()),
+        ];
+    }
+    let mut out = Vec::new();
+    if let Some(surge) = window.surge {
+        let arrow = if unicode { "→" } else { "->" };
+        out.push((
+            format!("surge {}%/h", rate_text(surge.per_hour)),
+            format!(" {arrow} {}", t(surge.at_ms)),
+        ));
     }
     match window.forecast {
         UsageForecast::Hit { at_ms, .. } if window.capped_by.is_some() => {
-            out.extend([
-                format!("weekly hits first {}", t(at_ms)),
-                format!("capped {}", t(at_ms)),
-                format!("{up}{}", t(at_ms)),
-            ]);
+            out.push(main(format!("wk hits first {}", t(at_ms))));
+            out.push(main(format!("wk first {}", t(at_ms))));
         }
         UsageForecast::Hit { at_ms, early_ms } => {
-            let early = duration(early_ms);
-            out.extend([
-                format!("hits 100% {} · {early} early", t(at_ms)),
-                format!("hits {} · {early} early", t(at_ms)),
+            out.push((
                 format!("hits {}", t(at_ms)),
-                format!("{up}{}", t(at_ms)),
-            ]);
+                format!(", {} early", duration(early_ms)),
+            ));
+            out.push(main(format!("hits {}", t(at_ms))));
         }
         UsageForecast::OnPace { percent_at_reset } => {
-            let arrow = if unicode { "→" } else { "=" };
-            out.extend([
-                format!("on pace {percent_at_reset}% · resets {reset}"),
-                format!("on pace {percent_at_reset}%"),
-                format!("{arrow}{percent_at_reset}%"),
-            ]);
+            out.push(main(format!("{percent_at_reset}% at reset")));
+            out.push(main(format!("{percent_at_reset}% at end")));
         }
-        _ => out.extend([
-            format!("collecting · resets {reset}"),
-            format!("resets {reset}"),
-            String::new(),
-        ]),
+        UsageForecast::Collecting { .. } => {
+            out.push(("collecting".into(), format!(", resets {reset}")));
+            out.push(main("collecting".into()));
+        }
+        _ => out.push(main(format!("resets {reset}"))),
     }
     out
 }
 
-fn message(agent: UsageSourceAgent, status: UsageStatus) -> Option<&'static str> {
+/// A retry time: the clock time when it is within a day, so a check just
+/// past midnight still reads `00:05`, not a weekday.
+fn retry_time(at_ms: u64, now_ms: u64, offset_ms: i64) -> String {
+    if at_ms.saturating_sub(now_ms) < DAY_MS {
+        let local = i64::try_from(at_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_add(offset_ms);
+        let minutes = local.rem_euclid(DAY_MS as i64) / MINUTE_MS as i64;
+        format!("{:02}:{:02}", minutes / 60, minutes % 60)
+    } else {
+        short_time(at_ms, now_ms, offset_ms)
+    }
+}
+
+fn agent_name(agent: UsageSourceAgent) -> &'static str {
+    match agent {
+        UsageSourceAgent::Claude => "Claude",
+        UsageSourceAgent::Codex => "Codex",
+        UsageSourceAgent::Agy => "agy",
+        UsageSourceAgent::Unknown => "?",
+    }
+}
+
+/// What a source with no reading to show says, and the time of its next
+/// check when one is set.
+fn status_text(agent: UsageSourceAgent, status: UsageStatus) -> Option<&'static str> {
     Some(match status {
         UsageStatus::Ok => return None,
         UsageStatus::Checking => "checking...",
         UsageStatus::NotSignedIn => "not signed in",
         UsageStatus::LoginExpired => "login expired",
         UsageStatus::AuthRejected => "login rejected",
+        UsageStatus::KeychainDenied => "Keychain locked",
+        UsageStatus::RateLimited => "rate-limited",
+        UsageStatus::Unavailable => "service unavailable",
+        UsageStatus::Offline => "offline",
+        UsageStatus::FormatChanged => "format changed",
         UsageStatus::NoSessions => "no Codex sessions",
-        UsageStatus::NotInstalled if agent == UsageSourceAgent::Agy => "agy not found",
-        UsageStatus::SpentTokens => "agy spent tokens; off",
-        _ => "usage unavailable",
+        UsageStatus::NotInstalled if agent == UsageSourceAgent::Agy => "not found on PATH",
+        UsageStatus::NotInstalled => return None,
+        UsageStatus::SpentTokens => "spent tokens; off",
+        UsageStatus::Error | UsageStatus::Unknown => "check failed",
     })
 }
 
-fn window_rows(
+/// Lines in prepared order; each is one list item so the tab scrolls by line.
+struct Lines<'a> {
+    items: Vec<Vec<MeterTier>>,
+    width: usize,
+    styles: &'a Styles,
+    separator: &'static str,
+}
+
+impl Lines<'_> {
+    fn push(&mut self, line: MeterTier) {
+        self.items.push(vec![line]);
+    }
+
+    fn spacer(&mut self) {
+        if !self.items.is_empty() {
+            self.items.push(vec![MeterTier::default()]);
+        }
+    }
+
+    /// `left` with `right` flush right when both fit.
+    fn header(&mut self, left: Vec<(String, Style)>, right: Option<String>) {
+        let mut line = MeterTier::default();
+        for (text, style) in left {
+            let room = self.width.saturating_sub(line.width as usize);
+            line.push(super::usage_panel::ellipsize(&text, room), style);
+        }
+        if let Some(right) = right {
+            let gap = self
+                .width
+                .saturating_sub(line.width as usize + display_width(&right) as usize);
+            if gap >= 1 {
+                line.push(" ".repeat(gap), self.styles.plain);
+                line.push(right, self.styles.dim);
+            }
+        }
+        self.push(line);
+    }
+
+    /// An indented status: one line when it fits, else the next check below.
+    fn status(&mut self, text: &str, next: Option<String>, style: Style) {
+        match next {
+            Some(next) if 2 + display_width(text) as usize + 3 + 5 + next.len() <= self.width => {
+                let mut line = MeterTier::default();
+                line.push(format!("  {text} {} next {next}", self.separator), style);
+                self.push(line);
+            }
+            Some(next) => {
+                let mut line = MeterTier::default();
+                let text = super::usage_panel::ellipsize(text, self.width.saturating_sub(2));
+                line.push(format!("  {text}"), style);
+                self.push(line);
+                let mut line = MeterTier::default();
+                line.push(format!("  next check {next}"), self.styles.text);
+                self.push(line);
+            }
+            None => {
+                let mut line = MeterTier::default();
+                let text = super::usage_panel::ellipsize(text, self.width.saturating_sub(2));
+                line.push(format!("  {text}"), style);
+                self.push(line);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn window_lines(
+    lines: &mut Lines<'_>,
     agent: UsageSourceAgent,
     source: &UsageSource,
     window: &UsageWindow,
-    width: u16,
     now_ms: u64,
     offset_ms: i64,
     glyphs: UsageGlyphs,
-    styles: &Styles,
     palette: &Palette,
-) -> Vec<MeterTier> {
+) {
+    let styles = lines.styles;
     let fresh = freshness(source, window, now_ms);
-    let bar = width.saturating_sub(10).clamp(4, 20) as usize;
-    let used = window.used_percent.clamp(0.0, 100.0);
-    let filled = if fresh == Freshness::Expired {
+    let label = window_label(window);
+    let label_cells = (display_width(&label) as usize).max(2);
+    // The label shows the rounded reading; bar and colour follow it.
+    let used = window.used_percent.clamp(0.0, 100.0).round();
+    let percent = match fresh {
+        Freshness::Expired => "--".to_string(),
+        Freshness::Stale => format!("~{used}%"),
+        Freshness::Fresh => format!("{used}%"),
+    };
+    let percent_cells = percent.len().max(4);
+    // Indent, label, a space, the bar, a space and the percent.
+    let bar = lines
+        .width
+        .saturating_sub(2 + label_cells + 1 + 1 + percent_cells)
+        .clamp(4, 30);
+    let mut filled = if fresh == Freshness::Expired {
         0
     } else {
         ((used / 100.0) * bar as f64).round() as usize
     };
-    let tone = styles.percent(used, fresh);
-    let mut row1 = MeterTier::default();
-    row1.push(format!("{} ", glyph(agent, glyphs)), styles.plain);
-    row1.push(format!("{} ", window_label(window)), styles.plain);
-    let fill_style = if fresh == Freshness::Fresh {
-        tone
-    } else {
-        styles.dim
-    };
-    row1.push("█".repeat(filled.min(bar)), fill_style);
-    row1.push(
-        "░".repeat(bar - filled.min(bar)),
-        Style::default().fg(palette.surface1).bg(palette.panel_bg),
-    );
-    let percent = match fresh {
-        Freshness::Expired => "--".to_string(),
-        Freshness::Stale => format!("~{}%", used.round() as i64),
-        Freshness::Fresh => format!("{}%", used.round() as i64),
-    };
-    row1.push(format!(" {percent:>4}"), tone);
-
-    let mut row2 = MeterTier::default();
-    row2.push("  ", styles.plain);
-    row2.push(spark_text(&window.spark, SPARK_CELLS, glyphs), styles.plain);
-    let room = width.saturating_sub(11);
-    if let Some(text) = candidates(agent, window, fresh, now_ms, offset_ms, glyphs)
-        .into_iter()
-        .find(|text| display_width(text) <= room)
-        .filter(|text| !text.is_empty())
-    {
-        row2.push(" ", styles.plain);
-        row2.push(text, styles.plain);
+    // Under 100% one track cell stays, so 99% never looks full.
+    if used < 100.0 {
+        filled = filled.min(bar - 1);
     }
-    vec![row1, row2]
+    let tone = styles.percent(used, fresh);
+    let (fill, track) = match glyphs {
+        UsageGlyphs::Ascii => ("#", "-"),
+        _ => ("█", "─"),
+    };
+    let mut row = MeterTier::default();
+    row.push(format!("  {label:<label_cells$} "), styles.text);
+    // The owner's warning colours mark the percent only.
+    row.push(
+        fill.repeat(filled),
+        if fresh == Freshness::Fresh {
+            styles.text
+        } else {
+            styles.dim
+        },
+    );
+    row.push(
+        track.repeat(bar - filled),
+        Style::default()
+            .fg(palette.surface1)
+            .bg(styles.plain.bg.unwrap_or(ratatui::style::Color::Reset)),
+    );
+    row.push(format!(" {percent:>percent_cells$}"), tone);
+    lines.push(row);
+
+    let room = lines.width.saturating_sub(2);
+    if let Some((main, detail)) = candidates(agent, window, fresh, now_ms, offset_ms, glyphs)
+        .into_iter()
+        .find(|(main, detail)| {
+            display_width(main) as usize + display_width(detail) as usize <= room
+        })
+    {
+        let mut line = MeterTier::default();
+        let style = if fresh == Freshness::Fresh {
+            styles.text
+        } else {
+            styles.dim
+        };
+        line.push(format!("  {main}"), style);
+        if !detail.is_empty() {
+            line.push(detail, styles.dim);
+        }
+        lines.push(line);
+    }
 }
 
-/// The usage tab for `document` at content width `width`.
+/// The usage tab for `document` at content width `width`: one block per
+/// agent (agy: per group), a bold heading, a bar row and a forecast line per
+/// window, and a blank line between blocks.
 pub(super) fn build_sidebar(
     document: &UsageDocument,
     width: u16,
@@ -275,32 +382,51 @@ pub(super) fn build_sidebar(
     if document.state != UsageState::On {
         return None;
     }
-    let styles = Styles::new(palette);
-    let mut items = Vec::new();
+    let styles = Styles::with_bg(palette, palette.sidebar_bg);
+    let bold = styles.text.add_modifier(Modifier::BOLD);
+    let mut lines = Lines {
+        items: Vec::new(),
+        width: usize::from(width),
+        styles: &styles,
+        separator: if glyphs == UsageGlyphs::Ascii {
+            "-"
+        } else {
+            "·"
+        },
+    };
+    let mut agy_missing_shown = false;
     for agent in [
         UsageSourceAgent::Claude,
         UsageSourceAgent::Codex,
         UsageSourceAgent::Agy,
     ] {
-        let sources: Vec<&UsageSource> = document
-            .sources
-            .iter()
-            .filter(|source| source.agent == agent)
-            .collect();
-        let Some(first) = sources.first() else {
-            continue;
-        };
-        let mut rows = 0;
-        // agy gone from PATH: its message, not an old reading.
-        let installed = first.status != UsageStatus::NotInstalled;
-        for source in sources.iter().filter(|_| installed) {
+        for source in document.sources.iter().filter(|s| s.agent == agent) {
+            // agy groups reported unused show only in settings › usage.
+            let unused = agent == UsageSourceAgent::Agy
+                && source.windows.is_empty()
+                && source.scope.is_some()
+                && source.status == UsageStatus::Ok;
+            // agy gone from PATH: every group says so; show it once.
+            let repeat = agent == UsageSourceAgent::Agy
+                && source.status == UsageStatus::NotInstalled
+                && agy_missing_shown;
+            if unused || repeat {
+                continue;
+            }
+            let status = status_text(agent, source.status);
+            // agy gone from PATH: its message, not an old reading.
+            let installed = source.status != UsageStatus::NotInstalled;
             let mut windows: Vec<&UsageWindow> = source
                 .windows
                 .iter()
+                .filter(|_| installed)
                 // §15.1: model-specific limits only once reached.
-                .filter(|w| !w.panel_only || super::usage::is_reached(w))
+                .filter(|w| !w.panel_only || is_reached(w))
                 .filter(|w| super::usage::fable_shown(w, true))
                 .collect();
+            if windows.is_empty() && status.is_none() {
+                continue;
+            }
             let order = |w: &UsageWindow| match w.id.as_str() {
                 "5h" => 0,
                 "wk" => 1,
@@ -308,28 +434,42 @@ pub(super) fn build_sidebar(
                 _ => 3,
             };
             windows.sort_by_key(|w| order(w));
-            for window in windows {
-                items.push(window_rows(
-                    agent, source, window, width, now_ms, offset_ms, glyphs, &styles, palette,
-                ));
-                rows += 1;
+
+            lines.spacer();
+            let mut left = vec![(
+                format!("{} {}", glyph(agent, glyphs), agent_name(agent)),
+                bold,
+            )];
+            if let Some(scope) = source.scope.as_ref().filter(|_| installed) {
+                left.push((format!("  {scope}"), styles.text));
             }
-        }
-        if rows == 0 {
-            let status = first.status;
-            if let Some(text) = message(agent, status) {
-                if status == UsageStatus::NotInstalled && agent != UsageSourceAgent::Agy {
-                    continue;
-                }
-                let mut line = MeterTier::default();
-                line.push(format!("{} ", glyph(agent, glyphs)), styles.plain);
-                let style = if status == UsageStatus::SpentTokens {
+            agy_missing_shown |= agent == UsageSourceAgent::Agy && !installed;
+            let right = (agent == UsageSourceAgent::Codex && !windows.is_empty())
+                .then_some(source.observed_at_ms)
+                .flatten()
+                .map(|at| age(now_ms.saturating_sub(at)));
+            lines.header(left, right);
+            if let Some(text) =
+                status.filter(|_| source.status != UsageStatus::Checking || windows.is_empty())
+            {
+                let next = matches!(
+                    source.status,
+                    UsageStatus::RateLimited | UsageStatus::Unavailable | UsageStatus::Offline
+                )
+                .then_some(source.next_check_at_ms)
+                .flatten()
+                .map(|at| retry_time(at, now_ms, offset_ms));
+                let style = if source.status == UsageStatus::SpentTokens {
                     styles.red
                 } else {
-                    styles.plain
+                    styles.text
                 };
-                line.push(text, style);
-                items.push(vec![line]);
+                lines.status(text, next, style);
+            }
+            for window in windows {
+                window_lines(
+                    &mut lines, agent, source, window, now_ms, offset_ms, glyphs, palette,
+                );
             }
         }
     }
@@ -345,7 +485,7 @@ pub(super) fn build_sidebar(
         .max();
     Some(UsageSidebar {
         age: newest.map(|at| age(now_ms.saturating_sub(at))),
-        items,
+        items: lines.items,
     })
 }
 
@@ -448,6 +588,7 @@ pub(super) fn render_usage_list(
         &view.prepared.items,
         Some(" no usage to show"),
         config,
+        0,
         agent_scroll,
         hits,
         |item| item.len(),

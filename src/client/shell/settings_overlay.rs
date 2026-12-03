@@ -65,7 +65,11 @@ pub(super) fn render_settings_overlay(
                 super::super::usage_panel::popup_size(buffer.area, usage, now_ms, palette);
             popup(buffer.area, width, height)?
         }
-        (None, None) => popup(buffer.area, 76, height)?,
+        (None, None) => popup(
+            buffer.area,
+            super::super::usage_panel::settings_min_width(),
+            height,
+        )?,
     };
     let inner = panel(buffer, popup, palette.accent, palette.panel_bg)?;
     if inner.width < 20 || inner.height < 8 {

@@ -421,7 +421,7 @@ fn sentence(
 }
 
 /// Text cut to `cells` terminal cells, ending in `…` when cut.
-fn ellipsize(text: &str, cells: usize) -> String {
+pub(super) fn ellipsize(text: &str, cells: usize) -> String {
     if display_width(text) as usize <= cells {
         return text.to_string();
     }
@@ -758,7 +758,12 @@ pub(super) fn popup_size(
     now_ms: u64,
     palette: &Palette,
 ) -> (u16, u16) {
-    let width = area.width.saturating_sub(4).clamp(40, 124);
+    let width = area
+        .width
+        .saturating_sub(4)
+        .clamp(settings_min_width().min(124), 124)
+        // The popup never outgrows the screen, so wrap for what is drawn.
+        .min(area.width.saturating_sub(4).max(20));
     let content = usize::from(width.saturating_sub(4));
     let (_, body) = panel_lines(state, content, now_ms, palette);
     let height = u16::try_from(body.len())
@@ -836,4 +841,15 @@ pub(super) fn render_usage_section(
         Style::default().fg(palette.overlay1).bg(palette.panel_bg),
     );
     toggle
+}
+
+/// Popup width that shows every section tab (and the integrations badge)
+/// on one row: the tab labels, a gap after each, and the border.
+pub(super) fn settings_min_width() -> u16 {
+    let tabs: u16 = ClientSettingsSection::ALL
+        .iter()
+        .map(|section| display_width(&format!(" {} ", section.label())).saturating_add(1))
+        .sum();
+    // The badge adds "● " to one tab; the border and padding take 4 cells.
+    tabs.saturating_add(2).saturating_add(4).max(76)
 }
