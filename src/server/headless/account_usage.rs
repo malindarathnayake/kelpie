@@ -15,6 +15,15 @@ impl HeadlessServer {
             (None, None) => {}
             (None, Some(_)) => {
                 self.account_usage = None;
+                // Other servers sharing the usage folder stop too (they may
+                // still hold settings from before this change).
+                let now = crate::account_usage::worker::now_ms();
+                if let Err(error) = crate::account_usage::history::write_opt_out(
+                    &crate::account_usage::history::usage_dir(),
+                    now,
+                ) {
+                    warn!(err = %error, "account usage opt-out not recorded");
+                }
                 self.broadcast_account_usage();
             }
             (Some(settings), Some(worker)) => worker.reload(settings),

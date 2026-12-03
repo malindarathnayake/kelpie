@@ -115,6 +115,7 @@ impl ClientShellState {
 
     pub(crate) fn retire_endpoint(&mut self, endpoint_id: &ClientEndpointId) {
         self.clear_machine_diagnostic(endpoint_id);
+        self.set_endpoint_account_usage_supported(endpoint_id, false);
         if endpoint_id == &self.active_endpoint_id {
             self.pending_workspace_highlight = None;
         }

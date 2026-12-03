@@ -153,6 +153,14 @@ impl ClientShellState {
     }
 
     /// Rebuilds the meter when its inputs changed; cheap when they did not.
+    /// Nothing to show or clear: compose can skip the usage work.
+    pub(super) fn usage_idle(&self) -> bool {
+        self.usage.key.is_none()
+            && self.usage.meter.is_none()
+            && self.usage.sidebar.is_none()
+            && !self.usage.documents.contains_key(&self.active_endpoint_id)
+    }
+
     pub(super) fn refresh_usage_meter(&mut self, sidebar_width: u16) {
         let (now, now_ms) = self.sidebar_clock();
         let document = self.usage.documents.get(&self.active_endpoint_id);

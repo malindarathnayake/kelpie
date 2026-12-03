@@ -552,3 +552,71 @@ fn account_usage_review_u9_backoff_follower_and_replay() {
     let latest = restored.windows[0].tracker.latest().unwrap();
     assert_eq!((latest.t_ms, latest.used), (t, 99.96));
 }
+
+#[test]
+fn account_usage_final_review_opt_out_published_readings_and_disk_text() {
+    // An opt-out recorded by another server makes the holder let go.
+    let dir = temp_usage_dir("opt-out");
+    let fake = FakeSources::default();
+    fake.set(UsageAgent::Claude, claude_reading(20.0));
+    let holder = AccountUsageWorker::start(
+        settings(&[UsageAgent::Claude]),
+        dir.clone(),
+        Box::new(fake.clone()),
+        Box::new(|| true),
+    )
+    .unwrap();
+    wait_for(&holder, "holder reading", |d| {
+        used(d, UsageSourceAgent::Claude) == Some(20.0)
+    });
+    history::write_opt_out(&dir, now_ms() + 1).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    holder.request_refresh();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(Some(lease)) = lease::try_acquire(&dir) {
+            drop(lease);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "holder kept the lease"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The released holder no longer reads the source.
+    holder.request_refresh();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(fake.polls(UsageAgent::Claude), 1);
+    drop(holder);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A holder-confirmed drop is applied at once by a follower.
+    let t = 1_796_000_000_000_i64;
+    let mut tracker = crate::account_usage::forecast::WindowTracker::new(5 * HOUR_MS);
+    let reset = t + 3 * HOUR_MS;
+    let at = |t_ms, used| Reading {
+        t_ms,
+        used,
+        resets_at_ms: reset,
+    };
+    assert!(tracker.accept_published(at(t, 80.0)));
+    assert!(tracker.accept_published(at(t + 15 * MINUTE_MS, 11.0)));
+    assert_eq!(tracker.latest().map(|r| r.used), Some(11.0));
+    assert!(!tracker.accept_published(at(t + 15 * MINUTE_MS, 11.0)));
+
+    // History never rounds a near-limit reading up to the limit.
+    let line = HistoryLine::new(UsageAgent::Claude, "5h", &at(t, 99.96));
+    assert_eq!(line.u, 99.9);
+
+    // Account-like ids never reach latest.json.
+    assert_eq!(
+        disk_safe_text("team 1b4e28ba-2fa1-11d2-883f-0016d3cca427", 40),
+        None
+    );
+    assert_eq!(disk_safe_text("account 12345678", 40), None);
+    assert_eq!(
+        disk_safe_text("gemini-4-carbon", 40).as_deref(),
+        Some("gemini-4-carbon")
+    );
+}

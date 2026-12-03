@@ -484,6 +484,20 @@ impl SourceState {
         }
     }
 
+    /// A reading a holder already accepted and published (`latest.json`):
+    /// applied without the drop and blip confirmation (§15.2).
+    fn observe_published(&mut self, meta: &WindowReading) {
+        let index = self.window_index(meta);
+        let window = &mut self.windows[index];
+        if window.tracker.accept_published(meta.reading) {
+            window.meta = meta.clone();
+            self.observed_at_ms = Some(
+                self.observed_at_ms
+                    .map_or(meta.reading.t_ms, |t| t.max(meta.reading.t_ms)),
+            );
+        }
+    }
+
     fn forget_old_windows(&mut self, now_ms: i64) {
         self.windows.retain(|w| {
             w.tracker
@@ -583,6 +597,9 @@ struct Worker {
     zone: SystemZone,
     jitter: Jitter,
     lease: Option<lease::Lease>,
+    /// When these settings took effect; an opt-out written later by another
+    /// server sharing the usage folder wins over them.
+    settings_at_ms: i64,
     next_follow_ms: i64,
     latest_modified: Option<SystemTime>,
     next_compact_ms: i64,
@@ -606,6 +623,7 @@ impl Worker {
             zone: SystemZone::default(),
             jitter: Jitter::new(),
             lease: None,
+            settings_at_ms: now_ms(),
             next_follow_ms: 0,
             latest_modified: None,
             next_compact_ms: 0,
@@ -640,6 +658,11 @@ impl Worker {
             let now = now_ms();
             if let Some(settings) = settings {
                 self.apply_settings(settings);
+                self.settings_at_ms = now;
+            }
+            self.clamp_future_checks(now);
+            if self.opted_out() && self.lease.take().is_some() {
+                tracing::debug!("account_usage.lease.released_opt_out");
             }
             if refresh {
                 match self.role() {
@@ -677,8 +700,11 @@ impl Worker {
         Pace {
             poll_interval_ms: self.settings.poll_interval_ms,
             watching: lease::someone_watching(subscribers, demand),
-            claude_working: shared.claude_working.load(Ordering::Relaxed),
-            agy_working: shared.agy_working.load(Ordering::Relaxed),
+            // A follower does not poll: its staleness follows the holder's
+            // normal cadence, which its working agents do not speed up.
+            claude_working: self.role() == Role::Holder
+                && shared.claude_working.load(Ordering::Relaxed),
+            agy_working: self.role() == Role::Holder && shared.agy_working.load(Ordering::Relaxed),
         }
     }
 
@@ -732,8 +758,28 @@ impl Worker {
         }
     }
 
+    /// Another server sharing this usage folder turned usage off after these
+    /// settings took effect: stop reading until this server's config reloads.
+    fn opted_out(&self) -> bool {
+        history::opt_out_ms(&self.dir).is_some_and(|at| at > self.settings_at_ms)
+    }
+
+    /// A clock moved backwards must not hold a source's next check far in
+    /// the future.
+    fn clamp_future_checks(&mut self, now: i64) {
+        for state in &mut self.states {
+            if state.checked_at_ms.is_some_and(|at| at > now + MINUTE_MS) {
+                state.checked_at_ms = Some(now);
+            }
+        }
+    }
+
     fn try_lease(&mut self, now: i64) {
         if self.lease.is_some() {
+            return;
+        }
+        if self.opted_out() {
+            self.next_follow_ms = now + FOLLOWER_INTERVAL_MS;
             return;
         }
         match lease::try_acquire(&self.dir) {
@@ -1003,6 +1049,15 @@ impl SourceState {
         let mut lines = Vec::new();
         for window in &reading.windows {
             lines.extend(self.observe(window, now));
+        }
+        // A full network answer lists every active Claude window: one it
+        // leaves out (Fable marked inactive) is gone.
+        if self.status == UsageStatus::Ok
+            && self.agent == UsageAgent::Claude
+            && self.via != Some(UsageVia::Statusline)
+        {
+            self.windows
+                .retain(|w| reading.windows.iter().any(|r| r.id == w.meta.id));
         }
         if self.status == UsageStatus::Ok && self.agent == UsageAgent::Agy {
             // A group reported unused leaves the meter and sidebar (§5.3).
@@ -1342,7 +1397,7 @@ impl LatestSource {
                 panel_only: window.panel_only,
                 scope: window.scope.and_then(|s| disk_safe_text(&s, 40)),
             };
-            state.observe(&meta, now);
+            state.observe_published(&meta);
         }
     }
 }
@@ -1350,7 +1405,18 @@ impl LatestSource {
 /// Display text that may reach `latest.json`: sanitized, and never anything
 /// shaped like an email address or a path (§4.4).
 fn disk_safe_text(text: &str, max_chars: usize) -> Option<String> {
-    sanitize_text(text, max_chars).filter(|t| !t.contains(['@', '/', '\\']))
+    sanitize_text(text, max_chars)
+        .filter(|t| !t.contains(['@', '/', '\\']) && !looks_like_identifier(t))
+}
+
+/// An account or key id: a run of 8+ hex characters that has a digit (a
+/// UUID part), or 6+ digits.
+fn looks_like_identifier(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_hexdigit())
+        .any(|run| run.len() >= 8 && run.chars().any(|c| c.is_ascii_digit()))
+        || text
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|run| run.len() >= 6)
 }
 
 #[cfg(test)]

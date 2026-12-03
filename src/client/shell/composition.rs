@@ -172,8 +172,10 @@ impl ClientShellState {
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
-        let sidebar_width = self.layout(cols, rows).sidebar.width;
-        self.refresh_usage_meter(sidebar_width);
+        if !self.usage_idle() {
+            let sidebar_width = self.layout(cols, rows).sidebar.width;
+            self.refresh_usage_meter(sidebar_width);
+        }
         let (_, usage_now_ms) = self.sidebar_clock();
         self.sync_settings_usage(usage_now_ms);
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {

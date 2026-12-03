@@ -706,6 +706,34 @@ impl WindowTracker {
         self.accepted.iter()
     }
 
+    /// A reading another worker already accepted: a drop or a moved reset
+    /// starts a new segment at once. False when not newer than the last.
+    pub fn accept_published(&mut self, reading: Reading) -> bool {
+        if !reading.used.is_finite()
+            || reading.used < 0.0
+            || !is_timestamp(reading.t_ms)
+            || !is_timestamp(reading.resets_at_ms)
+        {
+            return false;
+        }
+        self.hold = None;
+        match self.latest() {
+            Some(last) if reading.t_ms <= last.t_ms => false,
+            Some(last)
+                if reading.t_ms - last.t_ms <= self.window_ms
+                    && same_reset(&reading, &last)
+                    && reading.used > last.used - DROP_POINTS + EPSILON =>
+            {
+                self.push(reading);
+                true
+            }
+            _ => {
+                self.start_segment(reading);
+                true
+            }
+        }
+    }
+
     /// Applies the confirmation rules of §15.2 to a new reading.
     pub fn observe(&mut self, reading: Reading, now_ms: i64) -> Observed {
         if !reading.used.is_finite()

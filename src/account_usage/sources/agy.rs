@@ -153,13 +153,29 @@ impl Run for ProcessRun {
             Err(_) => return start_error("could not start"),
         };
         let (sender, receiver) = mpsc::channel();
+        // Bytes land here as they are read, so a run whose pipe stays open
+        // (a helper that inherited stdout) still shows what it printed to the
+        // spend guard.
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&buffer);
         let reader = child.stdout.take().map(|stdout| {
             std::thread::Builder::new()
                 .name("kelpie-usage-agy".into())
                 .spawn(move || {
-                    let mut bytes = Vec::new();
-                    let _ = stdout.take(MAX_STDOUT_BYTES + 1).read_to_end(&mut bytes);
-                    let _ = sender.send(bytes);
+                    let mut stdout = stdout.take(MAX_STDOUT_BYTES + 1);
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        match stdout.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(read) => sink
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .extend_from_slice(&chunk[..read]),
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = sender.send(());
                 })
         });
         let reader = match reader {
@@ -191,10 +207,12 @@ impl Run for ProcessRun {
         let wait = deadline
             .saturating_duration_since(Instant::now())
             .max(Duration::from_millis(500));
-        let (mut stdout, collected) = match receiver.recv_timeout(wait) {
-            Ok(bytes) => (bytes, true),
-            Err(_) => (Vec::new(), false),
-        };
+        let collected = receiver.recv_timeout(wait).is_ok();
+        let mut stdout = std::mem::take(
+            &mut *buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         match reader {
             Some(handle) if collected => {
                 let _ = handle.join();

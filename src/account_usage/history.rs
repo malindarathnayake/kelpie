@@ -44,6 +44,24 @@ pub const LATEST_MAX_BYTES: u64 = 16 * 1024;
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 /// `state_dir()/usage/`.
+const OPT_OUT_FILE: &str = "opted-out";
+
+/// Records that a server turned usage off, for other servers sharing the folder.
+pub fn write_opt_out(dir: &Path, now_ms: i64) -> std::io::Result<()> {
+    prepare_dir(dir)?;
+    write_atomic(&dir.join(OPT_OUT_FILE), now_ms.to_string().as_bytes())
+}
+
+/// When usage was last turned off in this folder.
+pub fn opt_out_ms(dir: &Path) -> Option<i64> {
+    let path = dir.join(OPT_OUT_FILE);
+    if !matches!(check_regular_file(&path), Ok(true)) {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    text.trim().parse().ok()
+}
+
 pub fn usage_dir() -> PathBuf {
     crate::config::state_dir().join("usage")
 }
@@ -241,7 +259,8 @@ impl HistoryLine {
             t: reading.t_ms.div_euclid(1000),
             a: agent.as_str().to_string(),
             w: window.to_string(),
-            u: (reading.used * 10.0).round() / 10.0,
+            // Rounded down: a replayed sample never reads higher than it was.
+            u: (reading.used * 10.0).floor() / 10.0,
             r: reading.resets_at_ms.div_euclid(1000),
         }
     }
@@ -409,6 +428,8 @@ impl History {
         let content = compact_lines(lines, now_ms);
         let kept = content.iter().filter(|byte| **byte == b'\n').count();
         write_atomic(&self.path, &content)?;
+        // Forget windows the compaction dropped.
+        self.load()?;
         Ok(unreadable + before.saturating_sub(kept))
     }
 }

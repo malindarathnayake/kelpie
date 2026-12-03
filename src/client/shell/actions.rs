@@ -843,16 +843,23 @@ impl ClientShellState {
                 return (repaint || outcome.repaint, outcome.actions);
             }
             PendingEndpointKind::ReloadConfig => {
-                let repaint = match result {
-                    Ok(crate::api::schema::ResponseResult::ConfigReload { .. }) => false,
-                    Ok(_) => {
-                        self.set_endpoint_error(
-                            "endpoint returned an unexpected config reload result",
-                        );
-                        true
-                    }
-                    Err(_) => true,
-                };
+                // The server has applied (or refused) the file: its next usage
+                // document is the truth, not a toggle still pending.
+                let mut cleared = false;
+                if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+                    cleared = settings.usage.pending.take().is_some();
+                }
+                let repaint = cleared
+                    || match result {
+                        Ok(crate::api::schema::ResponseResult::ConfigReload { .. }) => false,
+                        Ok(_) => {
+                            self.set_endpoint_error(
+                                "endpoint returned an unexpected config reload result",
+                            );
+                            true
+                        }
+                        Err(_) => true,
+                    };
                 return (repaint, Vec::new());
             }
             kind @ (PendingEndpointKind::IntegrationList

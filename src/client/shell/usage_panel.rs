@@ -11,7 +11,7 @@ use super::*;
 use crate::config::UsageGlyphs;
 use crate::protocol::account_usage::{
     CollectingReason, UsageDocument, UsageForecast, UsageSource, UsageSourceAgent, UsageState,
-    UsageStatus, UsageWindow, UsageWindowKind,
+    UsageStatus, UsageVia, UsageWindow, UsageWindowKind,
 };
 
 const MINUTE_MS: u64 = 60_000;
@@ -302,6 +302,10 @@ fn status_text(source: &UsageSource, state: &UsagePanelState, now_ms: u64) -> St
     match source.status {
         UsageStatus::Ok if source.agent == UsageSourceAgent::Codex => format!(
             "from last session {}",
+            since(source.observed_at_ms).unwrap_or_else(|| "unknown".into())
+        ),
+        UsageStatus::Ok if source.via == Some(UsageVia::Statusline) => format!(
+            "from the Claude Code statusline cache, {}",
             since(source.observed_at_ms).unwrap_or_else(|| "unknown".into())
         ),
         UsageStatus::Ok => format!(
