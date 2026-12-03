@@ -13,6 +13,8 @@ pub(crate) enum EndpointControlMessage {
     Snapshot(Box<crate::protocol::ClientShellSnapshot>),
     /// Fork: raw `host.facts` API response JSON for the host panel.
     HostFacts(String),
+    /// Fork: owner-private account usage, already on the client clock.
+    AccountUsage(Box<crate::protocol::account_usage::UsageDocument>),
     Ignored,
 }
 
@@ -25,6 +27,14 @@ pub(crate) fn decode_endpoint_control(
     }
     if kind == crate::protocol::endpoint::HOST_FACTS_RESPONSE_KIND {
         return Ok(EndpointControlMessage::HostFacts(data.to_owned()));
+    }
+    if kind == crate::protocol::endpoint::ACCOUNT_USAGE_UPDATE_KIND {
+        return Ok(crate::protocol::account_usage::UsageDocument::decode(
+            data,
+            crate::supervisor::now_ms(),
+        )
+        .map(|document| EndpointControlMessage::AccountUsage(Box::new(document)))
+        .unwrap_or(EndpointControlMessage::Ignored));
     }
     if kind == crate::protocol::endpoint::AGENT_COMPLETIONS_KIND {
         return Ok(serde_json::from_str(data)
@@ -171,6 +181,33 @@ mod tests {
             .unwrap(),
             EndpointControlMessage::Ignored
         ));
+    }
+
+    #[test]
+    fn account_usage_wire_control_decodes_or_is_ignored() {
+        let document = crate::protocol::account_usage::UsageDocument {
+            revision: 7,
+            server_now_ms: crate::supervisor::now_ms(),
+            state: crate::protocol::account_usage::UsageState::Off,
+            sources: Vec::new(),
+        };
+        let crate::protocol::ServerMessage::EndpointControl { kind, data } =
+            document.update_message(document.server_now_ms).unwrap()
+        else {
+            panic!("expected optional control");
+        };
+        let EndpointControlMessage::AccountUsage(decoded) =
+            decode_endpoint_control(&kind, &data).unwrap()
+        else {
+            panic!("expected account usage");
+        };
+        assert_eq!(decoded.revision, 7);
+        for bad in ["not json", "[1]", "{}"] {
+            assert!(matches!(
+                decode_endpoint_control(&kind, bad).unwrap(),
+                EndpointControlMessage::Ignored
+            ));
+        }
     }
 
     #[test]

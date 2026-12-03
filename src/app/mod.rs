@@ -25,6 +25,7 @@ mod session;
 pub mod state;
 mod supervisor_scan;
 mod tab_bar_status;
+pub(crate) use tab_bar_status::is_unicode_format_control;
 mod terminal_targets;
 mod terminal_titles;
 mod theme_sync;

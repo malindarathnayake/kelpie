@@ -37,6 +37,14 @@ pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
 pub const HOST_FACTS_CAPABILITY: &str = "host_facts";
 pub const HOST_FACTS_REQUEST_KIND: &str = "endpoint.host-facts.request.v1";
 pub const HOST_FACTS_RESPONSE_KIND: &str = "endpoint.host-facts.response.v1";
+/// Fork: owner-private account usage (Claude, Codex, agy plan limits). A shell
+/// client sends `ACCOUNT_USAGE_SUBSCRIBE_KIND` once after welcome; the server
+/// then pushes the whole `UsageDocument` as `ACCOUNT_USAGE_UPDATE_KIND`. Types
+/// live in `crate::protocol::account_usage`. Never on the JSON API.
+pub const ACCOUNT_USAGE_CAPABILITY: &str = "account_usage";
+#[allow(dead_code)] // sent by the client and read by the server once they land
+pub const ACCOUNT_USAGE_SUBSCRIBE_KIND: &str = "endpoint.account-usage.subscribe.v1";
+pub const ACCOUNT_USAGE_UPDATE_KIND: &str = "endpoint.account-usage.update.v1";
 
 /// Fork: payload of a `HOST_FACTS_REQUEST_KIND` control.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +233,7 @@ impl EndpointServerWelcome {
                 AGENT_VIEW_PROJECTION_CAPABILITY.into(),
                 AGENT_COMPLETIONS_CAPABILITY.into(),
                 HOST_FACTS_CAPABILITY.into(),
+                ACCOUNT_USAGE_CAPABILITY.into(),
             ],
             error: None,
         }
@@ -465,6 +474,7 @@ mod tests {
                 AGENT_VIEW_PROJECTION_CAPABILITY.to_string(),
                 AGENT_COMPLETIONS_CAPABILITY.to_string(),
                 HOST_FACTS_CAPABILITY.to_string(),
+                ACCOUNT_USAGE_CAPABILITY.to_string(),
             ]
         );
     }
