@@ -338,3 +338,37 @@ fn host_panel_binding_is_listed_in_help_and_defaults() {
     );
     assert!(crate::DEFAULT_CONFIG.contains("# host_facts = \"prefix+i\""));
 }
+
+#[test]
+fn usage_keybind_defaults_to_prefix_u_and_opens_settings() {
+    let config = Config::default();
+    assert_eq!(
+        config.keys.usage,
+        crate::config::BindingConfig::one("prefix+u")
+    );
+    let groups = crate::input::keybind_help_groups(&config.keybinds(), &[]);
+    assert!(
+        groups
+            .iter()
+            .flat_map(|(_, entries)| entries.iter())
+            .any(|(key, label)| label == "settings: usage" && key == "prefix+u"),
+        "{groups:?}"
+    );
+    assert!(crate::DEFAULT_CONFIG.contains("# usage = \"prefix+u\""));
+    assert!(
+        crate::DEFAULT_CONFIG.contains("\n[usage]\n# enabled = false\n")
+            || crate::DEFAULT_CONFIG
+                .contains("\n# enabled = false\n# agents = [\"claude\", \"codex\", \"agy\"]\n")
+    );
+
+    let mut state = host_state(true);
+    state.handle_raw_events(vec![
+        key(KeyCode::Char('b'), KeyModifiers::CONTROL),
+        key(KeyCode::Char('u'), KeyModifiers::NONE),
+    ]);
+    assert!(
+        matches!(state.overlay, Some(ClientShellOverlay::Settings(_))),
+        "{:?}",
+        state.overlay
+    );
+}

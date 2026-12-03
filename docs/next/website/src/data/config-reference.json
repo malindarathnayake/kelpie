@@ -848,6 +848,12 @@
           "description": "Toggle sidebar collapse."
         },
         {
+          "key": "keys.usage",
+          "type": "keybinding",
+          "default": "\"prefix+u\"",
+          "description": "Open settings on the usage section (account usage meter detail)."
+        },
+        {
           "key": "keys.indexed.tabs",
           "type": "string",
           "default": "unset",
@@ -1471,6 +1477,46 @@
           "type": "boolean",
           "default": "true",
           "description": "Add keepalive fallbacks and private connection reuse for `kelpie --remote`. Set false to run plain ssh unchanged."
+        }
+      ]
+    },
+    {
+      "id": "usage",
+      "title": "Usage meter",
+      "keys": [
+        {
+          "key": "usage.enabled",
+          "type": "boolean",
+          "default": "false",
+          "description": "Show how much of your Claude, Codex and agy plan limits is used. When on, the server reads Claude Code's login read-only, tails Codex session logs and runs `agy /usage`. The numbers go only to your Kelpie windows."
+        },
+        {
+          "key": "usage.agents",
+          "type": "list of strings",
+          "default": "[\"claude\", \"codex\", \"agy\"]",
+          "description": "Sources to read. Unknown names are ignored with a warning."
+        },
+        {
+          "key": "usage.poll_interval_secs",
+          "type": "integer",
+          "default": "300",
+          "description": "Claude and agy check interval in seconds while a Kelpie window is attached; clamped to 180..=3600."
+        },
+        {
+          "key": "usage.glyphs",
+          "type": "enum",
+          "default": "\"unicode\"",
+          "description": "Agent marks in the meter.",
+          "values": [
+            "unicode",
+            "ascii"
+          ]
+        },
+        {
+          "key": "usage.tab_bar",
+          "type": "boolean",
+          "default": "true",
+          "description": "Show the compact meter at the right of the tab bar."
         }
       ]
     },

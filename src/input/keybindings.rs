@@ -77,6 +77,8 @@ pub(crate) enum KeybindAction {
     ThemePicker,
     /// Open the read-only host facts panel.
     HostFacts,
+    /// Open settings › usage.
+    Usage,
     /// Open the close-stale-workspaces review dialog.
     CloseStaleWorkspaces,
 }
@@ -163,6 +165,7 @@ pub(crate) fn resolve_non_indexed_action(
         ),
         (&keybinds.theme_picker, KeybindAction::ThemePicker),
         (&keybinds.host_facts, KeybindAction::HostFacts),
+        (&keybinds.usage, KeybindAction::Usage),
         (
             &keybinds.close_stale_workspaces,
             KeybindAction::CloseStaleWorkspaces,

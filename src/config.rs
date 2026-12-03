@@ -11,6 +11,9 @@ mod theme;
 mod window_title;
 mod write;
 
+// Read by the account usage collector and meter; unused until they land.
+#[allow(unused_imports)]
+pub use self::model::{UsageAgent, UsageConfig, UsageGlyphs};
 pub use self::{
     attention::{AnimationsConfig, StaleAfterConfig, ANIMATIONS_ENV_VAR},
     io::{
@@ -127,6 +130,7 @@ impl Config {
             .chain(window_title_diagnostics(&self.ui.window_title))
             .chain(self.invalid_sidebar_bounds_diagnostic())
             .chain(self.invalid_headless_size_diagnostic())
+            .chain(self.usage.diagnostics())
             .collect()
     }
 
@@ -192,7 +196,11 @@ impl Config {
 }
 
 pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybindConfig, String> {
-    let config = toml::from_str::<Config>(profile)
+    let mut value = toml::from_str::<toml::Value>(profile)
+        .map_err(|err| format!("invalid keybinding profile: {err}"))?;
+    unbind_actions_missing_from_profile(&mut value);
+    let config = value
+        .try_into::<Config>()
         .map_err(|err| format!("invalid keybinding profile: {err}"))?;
     config
         .live_keybinds_with_diagnostics()
@@ -200,9 +208,64 @@ pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybind
         .map_err(|diagnostics| diagnostics.join("; "))
 }
 
+/// An endpoint publishes every action it knows in its keybinding profile. An
+/// action missing from the profile is newer than the endpoint, so it stays
+/// unbound instead of taking this client's default, which could otherwise
+/// shadow one of the endpoint's own command bindings on the same key.
+fn unbind_actions_missing_from_profile(profile: &mut toml::Value) {
+    static CLIENT_ACTIONS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let client_actions = CLIENT_ACTIONS.get_or_init(|| {
+        Config::default()
+            .local_keybindings_profile_toml()
+            .ok()
+            .and_then(|profile| toml::from_str::<toml::Value>(&profile).ok())
+            .and_then(|value| value.get("keys").and_then(toml::Value::as_table).cloned())
+            .map(|keys| {
+                keys.into_iter()
+                    .filter(|(name, value)| {
+                        name != "prefix"
+                            && matches!(value, toml::Value::String(_) | toml::Value::Array(_))
+                    })
+                    .map(|(name, _)| name)
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let Some(keys) = profile.get_mut("keys").and_then(toml::Value::as_table_mut) else {
+        return;
+    };
+    for action in client_actions {
+        keys.entry(action.clone())
+            .or_insert_with(|| toml::Value::String(String::new()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoint_profile_without_an_action_leaves_it_unbound() {
+        let profile = Config::default().local_keybindings_profile_toml().unwrap();
+        let mut value = toml::from_str::<toml::Value>(&profile).unwrap();
+        let keys = value.get_mut("keys").unwrap().as_table_mut().unwrap();
+        assert!(keys.remove("usage").is_some(), "{profile}");
+        let older = toml::to_string(&value).unwrap();
+
+        let restored = keybindings_from_profile_toml(&older).unwrap();
+        assert!(restored.keybinds.usage.bindings.is_empty());
+        assert_eq!(
+            restored.keybinds.host_facts.bindings,
+            Config::default().keybinds().host_facts.bindings
+        );
+
+        let current = keybindings_from_profile_toml(&profile).unwrap();
+        assert_eq!(
+            current.keybinds.usage.bindings,
+            Config::default().keybinds().usage.bindings
+        );
+        assert!(!current.keybinds.usage.bindings.is_empty());
+    }
 
     #[test]
     fn local_keybindings_profile_preserves_plus_prefixes() {

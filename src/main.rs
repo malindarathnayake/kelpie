@@ -200,6 +200,7 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # supervisor_handoff = "prefix+shift+a"   # delegate menu: hand the focused pane to the supervisor once, for 30m/2h/8h, permanently, or revoke
 # theme_picker = "prefix+t"   # pick a theme with live preview; enter saves theme.name, esc reverts
 # host_facts = "prefix+i"   # opens settings on the host section (read-only facts of the attached server); r refreshes
+# usage = "prefix+u"        # opens settings on the usage section (account usage meter detail)
 # close_stale_workspaces = "prefix+shift+s"   # review stale workspaces; risky rows start unticked
 
 # Navigate-mode movement. These local shortcuts win while navigate mode is open.
@@ -445,6 +446,22 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # enabled = true
 # Base refresh beat in seconds (minimum 30). nvidia-smi runs every 300 s.
 # interval_secs = 60
+
+[usage]
+# Account usage meter: how much of your Claude, Codex and agy plan limits is
+# used, and whether the current pace hits a limit before it resets. Off by
+# default. When on, the server reads Claude Code's login read-only (it never
+# refreshes or copies it), tails Codex session logs and runs `agy /usage`.
+# The numbers go only to your Kelpie windows, never to panes or the API.
+# Changes apply on config reload (prefix+shift+r).
+# enabled = false
+# agents = ["claude", "codex", "agy"]
+# Claude and agy check interval in seconds (180..=3600).
+# poll_interval_secs = 300
+# Agent marks: "unicode" or "ascii".
+# glyphs = "unicode"
+# Compact meter at the right of the tab bar.
+# tab_bar = true
 
 [experimental]
 # Allow launching kelpie from inside a kelpie-managed pane.

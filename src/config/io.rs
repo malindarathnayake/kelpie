@@ -18,6 +18,7 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "theme",
     "ui",
     "update",
+    "usage",
     "worktrees",
 ];
 
@@ -377,8 +378,20 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         &mut invalid_sections,
         |section| config.remote = section,
     );
+    if let Some(value) = table.get("usage") {
+        match crate::config::UsageConfig::from_toml(value.clone()) {
+            Ok(section) => config.usage = section,
+            Err(err) => {
+                diagnostics.push(format!(
+                    "invalid usage config: {err}; keeping current usage settings"
+                ));
+                invalid_sections.push("usage".to_string());
+            }
+        }
+    }
 
     diagnostics.extend(config.theme.diagnostics());
+    diagnostics.extend(config.usage.diagnostics());
 
     Ok(LoadedConfig {
         config,
@@ -801,6 +814,155 @@ mod tests {
         let (unknown, diagnostics) = unknown_top_level_sections_from_str(content);
         assert!(unknown.is_empty());
         assert!(diagnostics.is_empty());
+    }
+
+    fn startup_config(content: &str) -> Config {
+        deserialize_with_ignored::<Config, _>(toml::Deserializer::new(content))
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn usage_config_defaults_off_and_parses() {
+        let config = startup_config("");
+        assert!(!config.usage.enabled);
+        assert_eq!(
+            config.usage.effective_agents(),
+            crate::config::UsageAgent::ALL.to_vec()
+        );
+        assert_eq!(config.usage.effective_poll_interval_secs(), 300);
+        assert_eq!(config.usage.glyphs, crate::config::UsageGlyphs::Unicode);
+        assert!(config.usage.tab_bar);
+        assert!(config.collect_diagnostics().is_empty());
+
+        let content = "[usage]
+enabled = true
+agents = [\"agy\", \"claude\", \"agy\"]
+poll_interval_secs = 600
+glyphs = \"ascii\"
+tab_bar = false
+";
+        let config = startup_config(content);
+        assert!(config.usage.enabled);
+        assert_eq!(
+            config.usage.effective_agents(),
+            vec![
+                crate::config::UsageAgent::Claude,
+                crate::config::UsageAgent::Agy
+            ]
+        );
+        assert_eq!(config.usage.effective_poll_interval_secs(), 600);
+        assert_eq!(config.usage.glyphs, crate::config::UsageGlyphs::Ascii);
+        assert!(!config.usage.tab_bar);
+        assert!(config.collect_diagnostics().is_empty());
+        let (unknown, diagnostics) = unknown_top_level_sections_from_str(content);
+        assert!(unknown.is_empty());
+        assert!(diagnostics.is_empty());
+        let live = load_live_config_from_str(content).unwrap();
+        assert_eq!(live.config.usage, config.usage);
+        assert!(live.diagnostics.is_empty(), "{:?}", live.diagnostics);
+    }
+
+    #[test]
+    fn usage_config_soft_problems_warn_and_keep_the_section() {
+        let content = "[usage]
+enabled = true
+agents = [\"claude\", \"gemini\"]
+poll_interval_secs = 30
+colour = \"red\"
+";
+        for (config, diagnostics) in [
+            {
+                let config = startup_config(content);
+                let diagnostics = config.collect_diagnostics();
+                (config, diagnostics)
+            },
+            {
+                let loaded = load_live_config_from_str(content).unwrap();
+                assert!(loaded.invalid_sections.is_empty());
+                (loaded.config, loaded.diagnostics)
+            },
+        ] {
+            assert!(config.usage.enabled);
+            assert_eq!(
+                config.usage.effective_agents(),
+                vec![crate::config::UsageAgent::Claude]
+            );
+            assert_eq!(config.usage.effective_poll_interval_secs(), 180);
+            let joined = diagnostics.join(
+                "
+",
+            );
+            assert!(
+                joined.contains("usage.agents: unknown agent \"gemini\""),
+                "{joined}"
+            );
+            assert!(joined.contains("usage.poll_interval_secs = 30"), "{joined}");
+            assert!(
+                joined.contains("unknown config key usage.colour; ignoring key"),
+                "{joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn bad_usage_section_never_resets_the_rest_of_the_config() {
+        for usage in [
+            "[usage]
+poll_interval_secs = -1
+enabled = true
+",
+            "[usage]
+agents = [\"claude\", 1]
+enabled = true
+",
+            "[usage]
+enabled = \"true\"
+",
+            "[usage]
+enabled = true
+glyphs = \"typo\"
+",
+            "usage = [true]
+",
+            "usage = true
+",
+        ] {
+            let content = format!(
+                "{usage}
+[ui]
+sidebar_width = 31
+"
+            );
+            let config = startup_config(&content);
+            assert_eq!(config.ui.sidebar_width, 31, "{usage}");
+            assert!(!config.usage.enabled, "{usage}");
+            let diagnostics = config.collect_diagnostics();
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.starts_with("invalid usage config:")
+                        && d.ends_with("usage stays off until it is fixed")),
+                "{usage}: {diagnostics:?}"
+            );
+            assert!(
+                !diagnostics.iter().any(|d| d.contains("using defaults")),
+                "{usage}: {diagnostics:?}"
+            );
+
+            let loaded = load_live_config_from_str(&content).unwrap();
+            assert_eq!(loaded.invalid_sections, vec!["usage"], "{usage}");
+            assert_eq!(loaded.config.ui.sidebar_width, 31, "{usage}");
+            assert!(
+                loaded
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.starts_with("invalid usage config:")
+                        && d.ends_with("keeping current usage settings")),
+                "{usage}: {:?}",
+                loaded.diagnostics
+            );
+        }
     }
 
     #[test]

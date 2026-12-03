@@ -350,6 +350,8 @@ pub struct Config {
     pub remote: RemoteConfig,
     pub supervisor: SupervisorConfig,
     pub host_facts: HostFactsConfig,
+    #[serde(deserialize_with = "UsageConfig::deserialize_lenient")]
+    pub usage: UsageConfig,
 }
 
 #[derive(Debug)]
@@ -492,6 +494,8 @@ pub struct KeysConfig {
     pub theme_picker: BindingConfig,
     /// Open the read-only host facts panel for the attached server. Default: "prefix+i"
     pub host_facts: BindingConfig,
+    /// Open settings › usage (account usage meter detail). Default: "prefix+u"
+    pub usage: BindingConfig,
     /// Review and close stale workspaces (idle past `ui.stale_after`). Default: "prefix+shift+s"
     pub close_stale_workspaces: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
@@ -639,6 +643,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     host_facts: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     close_stale_workspaces: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     indexed: Option<IndexedKeysConfig>,
@@ -756,6 +762,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(supervisor_handoff);
         apply_field!(theme_picker);
         apply_field!(host_facts);
+        apply_field!(usage);
         apply_field!(close_stale_workspaces);
         apply_field!(indexed);
         apply_field!(command);
@@ -866,6 +873,7 @@ impl KeysConfig {
         copy_effective_action_field!(supervisor_handoff, keybinds.supervisor_handoff);
         copy_effective_action_field!(theme_picker, keybinds.theme_picker);
         copy_effective_action_field!(host_facts, keybinds.host_facts);
+        copy_effective_action_field!(usage, keybinds.usage);
         copy_effective_action_field!(close_stale_workspaces, keybinds.close_stale_workspaces);
         copy_user_field!(indexed);
 
@@ -1130,6 +1138,159 @@ impl Default for HostFactsConfig {
     }
 }
 
+/// Account usage meter (Claude, Codex and agy plan limits). Opt-in.
+///
+/// The server keys (`enabled`, `agents`, `poll_interval_secs`) are read by the
+/// server's collector and reload live; `glyphs` and `tab_bar` are client
+/// presentation keys. A bad `[usage]` section never resets the rest of the
+/// config: at startup it leaves usage off, on live reload it keeps the current
+/// usage settings. Unknown agent names are ignored and the interval is clamped,
+/// both with a diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct UsageConfig {
+    /// Read account usage. When false nothing is read, spawned or fetched. Default: false.
+    pub enabled: bool,
+    /// Sources to read: any of "claude", "codex", "agy". Unknown names are ignored.
+    pub agents: Vec<String>,
+    /// Claude and agy check interval in seconds while a Kelpie window is attached;
+    /// clamped to 180..=3600. Default: 300.
+    pub poll_interval_secs: u64,
+    /// Agent marks in the meter. Default: "unicode".
+    pub glyphs: UsageGlyphs,
+    /// Show the compact meter at the right of the tab bar. Default: true.
+    pub tab_bar: bool,
+    /// Problems found while loading the section (unknown keys, a rejected section).
+    #[serde(skip)]
+    load_diagnostics: Vec<String>,
+}
+
+/// An account usage source Kelpie knows how to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum UsageAgent {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl UsageAgent {
+    pub const ALL: [UsageAgent; 3] = [UsageAgent::Claude, UsageAgent::Codex, UsageAgent::Agy];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UsageAgent::Claude => "claude",
+            UsageAgent::Codex => "codex",
+            UsageAgent::Agy => "agy",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|agent| agent.as_str() == name.trim())
+    }
+}
+
+/// How the usage meter draws agent marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageGlyphs {
+    #[default]
+    Unicode,
+    Ascii,
+}
+
+pub const USAGE_POLL_INTERVAL_DEFAULT_SECS: u64 = 300;
+pub const USAGE_POLL_INTERVAL_MIN_SECS: u64 = 180;
+pub const USAGE_POLL_INTERVAL_MAX_SECS: u64 = 3600;
+
+impl Default for UsageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            agents: UsageAgent::ALL
+                .iter()
+                .map(|agent| agent.as_str().to_string())
+                .collect(),
+            poll_interval_secs: USAGE_POLL_INTERVAL_DEFAULT_SECS,
+            glyphs: UsageGlyphs::Unicode,
+            tab_bar: true,
+            load_diagnostics: Vec::new(),
+        }
+    }
+}
+
+impl UsageConfig {
+    /// Parses a `[usage]` value. Fails when it is not a table or a key has the
+    /// wrong type or value; unknown keys become diagnostics.
+    pub(crate) fn from_toml(value: toml::Value) -> Result<Self, String> {
+        if !value.is_table() {
+            return Err("[usage] must be a table".to_string());
+        }
+        let mut unknown = Vec::new();
+        let mut config: Self = serde_ignored::deserialize(value, |path| {
+            unknown.push(format!("unknown config key usage.{path}; ignoring key"));
+        })
+        .map_err(|err| err.to_string())?;
+        unknown.sort();
+        unknown.dedup();
+        config.load_diagnostics = unknown;
+        Ok(config)
+    }
+
+    /// Startup parsing: a bad section leaves usage off instead of failing the
+    /// whole config.
+    fn deserialize_lenient<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = toml::Value::deserialize(deserializer)?;
+        Ok(Self::from_toml(value).unwrap_or_else(|err| Self {
+            load_diagnostics: vec![format!(
+                "invalid usage config: {err}; usage stays off until it is fixed"
+            )],
+            ..Self::default()
+        }))
+    }
+
+    /// Known sources in `agents`, in canonical order, without duplicates.
+    #[allow(dead_code)] // read by the usage collector once it lands
+    pub fn effective_agents(&self) -> Vec<UsageAgent> {
+        UsageAgent::ALL
+            .into_iter()
+            .filter(|agent| {
+                self.agents
+                    .iter()
+                    .any(|name| UsageAgent::parse(name) == Some(*agent))
+            })
+            .collect()
+    }
+
+    pub fn effective_poll_interval_secs(&self) -> u64 {
+        self.poll_interval_secs
+            .clamp(USAGE_POLL_INTERVAL_MIN_SECS, USAGE_POLL_INTERVAL_MAX_SECS)
+    }
+
+    pub fn diagnostics(&self) -> Vec<String> {
+        let mut diagnostics = self.load_diagnostics.clone();
+        for name in &self.agents {
+            if UsageAgent::parse(name).is_none() {
+                diagnostics.push(format!(
+                    "usage.agents: unknown agent {name:?}; expected claude, codex or agy; ignoring it"
+                ));
+            }
+        }
+        if self.effective_poll_interval_secs() != self.poll_interval_secs {
+            diagnostics.push(format!(
+                "usage.poll_interval_secs = {} is outside {USAGE_POLL_INTERVAL_MIN_SECS}..={USAGE_POLL_INTERVAL_MAX_SECS}; using {}",
+                self.poll_interval_secs,
+                self.effective_poll_interval_secs()
+            ));
+        }
+        diagnostics
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
@@ -1282,6 +1443,7 @@ impl Default for KeysConfig {
             supervisor_handoff: BindingConfig::one("prefix+shift+a"),
             theme_picker: BindingConfig::one("prefix+t"),
             host_facts: BindingConfig::one("prefix+i"),
+            usage: BindingConfig::one("prefix+u"),
             close_stale_workspaces: BindingConfig::one("prefix+shift+s"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),

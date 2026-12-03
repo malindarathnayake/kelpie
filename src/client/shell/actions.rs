@@ -77,6 +77,13 @@ impl ClientShellState {
                     self.select_settings_section(ClientSettingsSection::Host, outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::Usage {
+                    // The usage section lands with the usage panel; until then the
+                    // binding opens settings.
+                    self.open_settings_overlay();
+                    outcome.repaint = true;
+                    return;
+                }
                 if action == crate::input::KeybindAction::CloseStaleWorkspaces {
                     self.open_close_stale_overlay(outcome);
                     return;

@@ -70,6 +70,8 @@ Before adding state, API fields, events, commands, or socket messages, classify 
 
 Do not add new shared behavior that only works through the private TUI client socket. Use neutral server/API names, not UI-surface names like sidebar, row, card, or widget.
 
+Exception: account usage (plan limits read from the owner's Claude, Codex and agy logins) is owner-private. It travels only on the endpoint control lane to subscribed TUI clients and is deliberately absent from the JSON API, pane env, host facts and snapshots, so that one agent cannot read another agent's account through Kelpie. The exception covers account usage only.
+
 Examples:
 
 - Pane/agent metadata, process state, terminal state, events: server/runtime.
