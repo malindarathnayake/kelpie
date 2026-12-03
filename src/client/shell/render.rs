@@ -285,6 +285,10 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) workspace_drop_indicator_row: Option<u16>,
     /// Fork (Q1): clock and attention state for idle, stale and waiting badges.
     pub(super) activity: super::sidebar_activity::SidebarActivityContext<'a>,
+    /// Fork: the prepared usage meter, when usage is on.
+    pub(super) usage_meter: Option<&'a super::usage::UsageMeter>,
+    /// Fork: the sidebar usage tab, when usage is on.
+    pub(super) usage_sidebar: Option<super::usage_sidebar::UsageSidebarView<'a>>,
 }
 
 pub(super) fn render_shell(
@@ -355,6 +359,7 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
+            state.usage_meter,
             &mut hits,
         );
     }
@@ -364,6 +369,8 @@ pub(super) fn render_shell(
         hits.workspace_scrollbar = Rect::default();
         hits.agent_scrollbar = Rect::default();
         hits.agent_sort_toggle = Rect::default();
+        hits.sidebar_tab_agents = Rect::default();
+        hits.sidebar_tab_usage = Rect::default();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
         hits.workspaces.clear();

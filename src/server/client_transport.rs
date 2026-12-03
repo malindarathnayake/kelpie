@@ -659,6 +659,10 @@ pub(crate) enum ServerEvent {
     ClientShellMouseCapture { client_id: u64, enabled: bool },
     /// The committed shell asks the server to replay presentation effects before input resumes.
     ClientShellPresentationSync { client_id: u64, token: String },
+    /// Fork: a shell client asked for account usage updates.
+    ClientShellAccountUsageSubscribe { client_id: u64, refresh: bool },
+    /// Fork: the usage worker has a new document for subscribers.
+    AccountUsageChanged,
     /// Fork: the operator pressed the supervisor handoff keybinding for one pane.
     ClientShellSupervisorHandoff { client_id: u64, pane_id: String },
     ClientShellSupervisorDelegate {
@@ -1525,6 +1529,21 @@ fn client_read_loop_with_endpoint_controls(
                     client_id,
                     pane_id: pane_id.to_owned(),
                     choice,
+                }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::endpoint::ACCOUNT_USAGE_SUBSCRIBE_KIND =>
+            {
+                // Oversized or malformed: ignored, the connection stays.
+                let Some(subscribe) =
+                    crate::protocol::account_usage::AccountUsageSubscribe::parse(&data)
+                else {
+                    debug!(client_id, "ignoring malformed account usage subscribe");
+                    continue;
+                };
+                ServerEvent::ClientShellAccountUsageSubscribe {
+                    client_id,
+                    refresh: subscribe.refresh,
                 }
             }
             ClientMessage::EndpointControl { kind, data }

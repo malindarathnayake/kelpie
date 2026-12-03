@@ -21,6 +21,14 @@ pub(crate) struct ClientShellConfig {
     pub(super) mobile_width_threshold: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
     pub(super) hide_tab_bar_when_single_tab: bool,
+    /// Fork: `[usage] glyphs` and `[usage] tab_bar` (client keys).
+    pub(super) usage_glyphs: crate::config::UsageGlyphs,
+    /// Fork: `[usage] enabled` in this machine's config (settings › usage).
+    pub(super) usage_enabled: bool,
+    /// Fork: the SSH target of a direct `kelpie --remote` attach. The server is then
+    /// remote even though it sits in the Local endpoint slot.
+    pub(super) direct_remote_target: Option<String>,
+    pub(super) usage_tab_bar: bool,
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
@@ -106,12 +114,17 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
+    /// Fork: the sidebar `agents | usage` tabs (§7.2).
+    pub(super) sidebar_tab_agents: Rect,
+    pub(super) sidebar_tab_usage: Rect,
     pub(super) sidebar_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
     pub(super) new_workspace: Rect,
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
+    /// Fork: the usage meter in the tab bar (click opens settings › usage).
+    pub(super) usage_meter: Rect,
     pub(super) tab_scroll_right: Rect,
     pub(super) mobile_switch: Rect,
     pub(super) mobile_close: Rect,
@@ -402,6 +415,8 @@ pub(super) enum ClientSettingsSection {
     Access,
     /// Fork: read-only host facts of the attached server.
     Host,
+    /// Fork: account usage of the active endpoint, with the on/off switch.
+    Usage,
 }
 
 impl ClientSettingsSection {
@@ -413,6 +428,7 @@ impl ClientSettingsSection {
         Self::Integrations,
         Self::Access,
         Self::Host,
+        Self::Usage,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -424,6 +440,7 @@ impl ClientSettingsSection {
             Self::Integrations => "integrations",
             Self::Access => "access",
             Self::Host => "host",
+            Self::Usage => "usage",
         }
     }
 }
@@ -447,6 +464,8 @@ pub(super) struct ClientSettingsOverlay {
     pub(super) access: crate::config::AccessSettings,
     /// Fork: the delegate key in words for the Access section's reminder; None when unbound.
     pub(super) handover_keys: Option<String>,
+    /// Fork: the Usage section's view, refreshed at compose while it is open.
+    pub(super) usage: Box<super::usage_panel::UsagePanelState>,
 }
 
 #[derive(Debug)]
@@ -892,6 +911,10 @@ pub(super) struct ClientCopyModeState {
 pub(crate) struct ClientShellState {
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     pub(super) host_facts: super::host_facts_panel::HostFactsPanel,
+    /// Fork: account usage per endpoint and the prepared meter.
+    pub(super) usage: super::usage::UsageStore,
+    /// Fork: the sidebar's bottom section list (kept in the preferences).
+    pub(super) sidebar_bottom_tab: super::usage_sidebar::SidebarBottomTab,
     /// Fork (Q1): when each waiting row entered waiting (pulse window start).
     pub(super) attention: super::sidebar_activity::AttentionTracker,
     /// Fork (Q1): next pulse phase flip to repaint at; None when nothing pulses.
@@ -1078,6 +1101,8 @@ impl ClientShellState {
         Self {
             machine_diagnostics: Default::default(),
             host_facts: Default::default(),
+            usage: Default::default(),
+            sidebar_bottom_tab: preferences.sidebar_bottom_tab.unwrap_or_default(),
             attention: Default::default(),
             attention_repaint_at: None,
             sidebar_label_deadline: None,
@@ -1279,6 +1304,7 @@ impl ClientShellState {
             self.sidebar_collapsed,
             self.focused_tab_count(),
             self.sidebar_width,
+            self.usage_forces_tab_bar(),
         )
     }
 

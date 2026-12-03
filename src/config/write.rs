@@ -6,6 +6,8 @@ pub(crate) enum ConfigEdit<'a> {
     ToastDelivery(super::ToastDelivery),
     /// Fork: a server access or supervisor switch from Settings -> access.
     Access(AccessSetting, bool),
+    /// Fork: `[usage] enabled` from Settings -> usage.
+    Usage(bool),
 }
 
 /// Server-start switches the Settings access section can flip. Each takes effect the
@@ -97,6 +99,7 @@ impl ConfigEdit<'_> {
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
             Self::Access(_, _) => "access setting",
+            Self::Usage(_) => "usage setting",
         }
     }
 
@@ -135,6 +138,9 @@ impl ConfigEdit<'_> {
             Self::Access(setting, enabled) => {
                 let (section, key) = setting.section_and_key();
                 super::upsert_section_bool(content, section, key, enabled)
+            }
+            Self::Usage(enabled) => {
+                super::upsert_section_bool(content, "usage", "enabled", enabled)
             }
         }
     }

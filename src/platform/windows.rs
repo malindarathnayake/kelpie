@@ -1311,6 +1311,44 @@ pub(crate) fn local_datetime() -> Option<time::PrimitiveDateTime> {
     Some(time::PrimitiveDateTime::new(date, time))
 }
 
+/// Fork: a regular `.exe` file that starts with the `MZ` executable header;
+/// a batch file is never runnable here ([CWE-78]).
+pub(crate) fn is_runnable_file(path: &std::path::Path) -> bool {
+    use std::io::Read as _;
+    let is_exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !is_exe || !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut magic = [0u8; 2];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && magic == *b"MZ"
+}
+
+/// Fork: the local UTC offset in seconds at `unix_secs`, from the system
+/// zone rules (so a DST change between now and then is honoured).
+pub(crate) fn local_offset_secs_at(unix_secs: i64) -> Option<i64> {
+    let timestamp = libc::time_t::try_from(unix_secs).ok()?;
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_s(&mut local, &timestamp) } != 0 {
+        return None;
+    }
+    let date = time::Date::from_calendar_date(
+        local.tm_year + 1900,
+        time::Month::try_from(u8::try_from(local.tm_mon + 1).ok()?).ok()?,
+        u8::try_from(local.tm_mday).ok()?,
+    )
+    .ok()?;
+    let local_secs = date.midnight().assume_utc().unix_timestamp()
+        + i64::from(local.tm_hour) * 3600
+        + i64::from(local.tm_min) * 60
+        + i64::from(local.tm_sec);
+    Some(local_secs - unix_secs)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WindowsProcessCommand {
     creation_time: Option<u64>,

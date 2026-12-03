@@ -55,10 +55,17 @@ pub(super) fn render_settings_overlay(
         .host
         .as_ref()
         .filter(|_| settings.section == ClientSettingsSection::Host);
-    let popup = match host {
+    let usage = (settings.section == ClientSettingsSection::Usage).then_some(&settings.usage);
+    let popup = match (host, usage) {
         // Fork: the Host section grows to fit the facts table.
-        Some(host) => super::host_facts_overlay::popup_rect(host, buffer.area)?,
-        None => popup(buffer.area, 76, height)?,
+        (Some(host), _) => super::host_facts_overlay::popup_rect(host, buffer.area)?,
+        // Fork: so does the Usage section.
+        (None, Some(usage)) => {
+            let (width, height) =
+                super::super::usage_panel::popup_size(buffer.area, usage, now_ms, palette);
+            popup(buffer.area, width, height)?
+        }
+        (None, None) => popup(buffer.area, 76, height)?,
     };
     let inner = panel(buffer, popup, palette.accent, palette.panel_bg)?;
     if inner.width < 20 || inner.height < 8 {
@@ -289,7 +296,7 @@ pub(super) fn render_settings_overlay(
                 }
             }
         }
-        ClientSettingsSection::Host => {}
+        ClientSettingsSection::Host | ClientSettingsSection::Usage => {}
     }
 
     let installable = settings
@@ -298,7 +305,7 @@ pub(super) fn render_settings_overlay(
         .any(super::super::settings::integration_needs_install);
     let show_primary = match settings.section {
         ClientSettingsSection::Integrations => installable,
-        ClientSettingsSection::Host => false,
+        ClientSettingsSection::Host | ClientSettingsSection::Usage => false,
         _ => true,
     };
     let labels = if show_primary { vec![10, 12] } else { vec![12] };
@@ -332,11 +339,18 @@ pub(super) fn render_settings_overlay(
             .add_modifier(Modifier::BOLD),
     );
     let hint = Rect::new(inner.x, inner.bottom().saturating_sub(2), inner.width, 1);
-    match host {
-        Some(host) => super::host_facts_overlay::render_host_facts_section(
+    match (host, usage) {
+        (Some(host), _) => super::host_facts_overlay::render_host_facts_section(
             buffer, content, hint, host, now_ms, palette,
         ),
-        None => put_text(
+        (None, Some(usage)) => {
+            if let Some(toggle) = super::super::usage_panel::render_usage_section(
+                buffer, content, hint, usage, now_ms, palette,
+            ) {
+                choice_hits.push((toggle, 0));
+            }
+        }
+        (None, None) => put_text(
             buffer,
             hint.x,
             hint.y,

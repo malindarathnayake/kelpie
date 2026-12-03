@@ -42,7 +42,6 @@ pub const HOST_FACTS_RESPONSE_KIND: &str = "endpoint.host-facts.response.v1";
 /// then pushes the whole `UsageDocument` as `ACCOUNT_USAGE_UPDATE_KIND`. Types
 /// live in `crate::protocol::account_usage`. Never on the JSON API.
 pub const ACCOUNT_USAGE_CAPABILITY: &str = "account_usage";
-#[allow(dead_code)] // sent by the client and read by the server once they land
 pub const ACCOUNT_USAGE_SUBSCRIBE_KIND: &str = "endpoint.account-usage.subscribe.v1";
 pub const ACCOUNT_USAGE_UPDATE_KIND: &str = "endpoint.account-usage.update.v1";
 

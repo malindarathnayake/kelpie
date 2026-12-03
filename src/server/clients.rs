@@ -163,6 +163,8 @@ pub(crate) struct ClientConnection {
     pub(crate) shell_surface_active: bool,
     /// Whether this shell wants host mouse capture without pane demand.
     pub(crate) shell_mouse_capture: bool,
+    /// Fork: this shell subscribed to account usage updates.
+    pub(crate) account_usage_subscribed: bool,
     /// Last host mouse capture mode sent to this client.
     pub(crate) host_mouse_capture_active: Option<bool>,
     /// Last SGR pixel provenance mode sent to this client.
@@ -240,6 +242,7 @@ impl ClientConnection {
             render_pending: false,
             shell_surface_active: true,
             shell_mouse_capture: false,
+            account_usage_subscribed: false,
             host_mouse_capture_active: None,
             host_sgr_pixels_active: None,
             host_keyboard_protocol_active: None,

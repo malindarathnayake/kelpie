@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+- Opt-in usage meter. Set `[usage] enabled = true` to see how much of your Claude, Codex and agy plan limits is used, with a forecast of when each limit runs out. A compact meter sits at the right of the tab bar; the sidebar gains an `agents | usage` switch; `prefix+u` (or a click on the meter) opens settings › usage with every window, its forecast and an on/off switch.
+- The server reads Claude Code's login read-only and never refreshes it, tails Codex session logs and runs `agy /usage`. Readings go only to your attached Kelpie windows: never to the socket API, pane environment, host facts or saved sessions. Checks continue every 30 minutes when no window is attached.
+- A remote server reports its own usage when it runs Kelpie 0.3.1 or later; the meter follows the active machine.
+
 ## [0.3.0] - 2026-12-01
 
 ### Upgrade notes

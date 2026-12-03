@@ -53,6 +53,7 @@ pub(super) fn render_expanded(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
+    usage: Option<super::usage_sidebar::UsageSidebarView<'_>>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -61,8 +62,13 @@ pub(super) fn render_expanded(
         area,
         agent_view_label,
         config,
+        usage,
         hits,
     ) {
+        return;
+    }
+    if let Some(view) = usage.filter(|view| view.usage_tab) {
+        super::usage_sidebar::render_usage_list(buffer, area, view, config, agent_scroll, hits);
         return;
     }
     let rows = agent_rows(endpoints, active_endpoint_id, config);

@@ -54,6 +54,7 @@ impl ClientShellState {
             host: None,
             access: self.config.access,
             handover_keys: super::delegate::handover_keys(&self.config.keybinds),
+            usage: Default::default(),
         }));
     }
 
@@ -74,7 +75,8 @@ impl ClientShellState {
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
             ClientSettingsSection::Integrations
             | ClientSettingsSection::Access
-            | ClientSettingsSection::Host => 0,
+            | ClientSettingsSection::Host
+            | ClientSettingsSection::Usage => 0,
         }
     }
 
@@ -103,6 +105,10 @@ impl ClientShellState {
         if section == ClientSettingsSection::Host {
             self.ensure_settings_host_facts(outcome);
         }
+        if section == ClientSettingsSection::Usage {
+            let (_, now_ms) = self.sidebar_clock();
+            self.sync_settings_usage(now_ms);
+        }
         outcome.repaint = true;
     }
 
@@ -128,7 +134,7 @@ impl ClientShellState {
                 ClientSettingsSection::Toast => 4,
                 ClientSettingsSection::Integrations => settings.integrations.len(),
                 ClientSettingsSection::Access => crate::config::AccessSetting::SHOWN.len(),
-                ClientSettingsSection::Host => 0,
+                ClientSettingsSection::Host | ClientSettingsSection::Usage => 0,
             },
             _ => 0,
         }
@@ -206,7 +212,7 @@ impl ClientShellState {
         self.config.palette = settings.original_palette;
     }
 
-    fn save_settings_edit(
+    pub(super) fn save_settings_edit(
         &mut self,
         edit: crate::config::ConfigEdit<'_>,
         outcome: &mut ClientShellInput,
@@ -310,6 +316,7 @@ impl ClientShellState {
             }
             // Read-only: nothing to apply.
             ClientSettingsSection::Host => {}
+            ClientSettingsSection::Usage => self.toggle_usage(outcome),
         }
     }
 
@@ -489,6 +496,9 @@ impl ClientShellState {
             return true;
         }
         if self.route_settings_host_key(key, outcome) {
+            return true;
+        }
+        if self.route_settings_usage_key(key, outcome) {
             return true;
         }
         if matches!(code, KeyCode::Up | KeyCode::Char('k')) && modifiers.is_empty() {

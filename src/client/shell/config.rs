@@ -89,6 +89,9 @@ impl ClientShellState {
                 .then_some(self.config.agent_panel_sort),
             collapsed_groups,
             remote_collapsed_groups,
+            sidebar_bottom_tab: (self.sidebar_bottom_tab
+                != super::usage_sidebar::SidebarBottomTab::Agents)
+                .then_some(self.sidebar_bottom_tab),
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);
@@ -144,6 +147,10 @@ impl ClientShellConfig {
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
+            usage_glyphs: config.usage.glyphs,
+            usage_enabled: config.usage.enabled,
+            direct_remote_target: None,
+            usage_tab_bar: config.usage.tab_bar,
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
@@ -239,7 +246,11 @@ impl ClientShellConfig {
             .filter(|(target, session)| !target.is_empty() && !session.is_empty());
         match identity {
             Some((target, session)) => {
-                self.with_preferences_path(preferences::path_for_remote_endpoint(&target, &session))
+                let mut config = self.with_preferences_path(preferences::path_for_remote_endpoint(
+                    &target, &session,
+                ));
+                config.direct_remote_target = Some(target);
+                config
             }
             None => self.with_local_endpoint(socket_path),
         }
@@ -398,6 +409,11 @@ impl ClientShellConfig {
             }
         }
 
+        if !invalid_section("usage") {
+            self.usage_glyphs = config.usage.glyphs;
+            self.usage_enabled = config.usage.enabled;
+            self.usage_tab_bar = config.usage.tab_bar;
+        }
         if !invalid_section("theme") {
             self.theme_runtime = crate::app::client_theme_runtime_from_config(config);
             self.theme_name = self.theme_runtime.manual_name.clone();
@@ -418,6 +434,7 @@ impl ClientShellConfig {
         sidebar_collapsed: bool,
         tab_count: usize,
         sidebar_width: u16,
+        usage_forces_tab_bar: bool,
     ) -> ClientShellLayout {
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(2);
@@ -444,7 +461,9 @@ impl ClientShellConfig {
         }
         .min(cols.saturating_sub(1));
         let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
-        let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
+        // Usage on keeps the bar visible for the meter (D13).
+        let show_tab_bar = rows > 1
+            && !(self.hide_tab_bar_when_single_tab && tab_count == 1 && !usage_forces_tab_bar);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
             TabBarPositionConfig::Top => (
@@ -489,7 +508,7 @@ impl ClientShellConfig {
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
         let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width)
+            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width, false)
             .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),

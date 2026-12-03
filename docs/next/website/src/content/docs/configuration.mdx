@@ -479,6 +479,19 @@ Metadata reporters provide values only; styling stays in the local sidebar confi
 
 Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mobile views keep their compact layouts.
 
+## Usage meter
+
+The usage meter is off by default. Turn it on in settings › usage (`prefix+u`, then `t`) or in the config file:
+
+```toml
+[usage]
+enabled = true
+```
+
+When it is on, the server reads Claude Code's login read-only (on macOS from the Keychain) and calls the plan usage endpoint every 5 minutes while a Kelpie window is attached, every 30 minutes otherwise. It never refreshes the login: when the login expires, open Claude Code to refresh it. Codex usage comes from its session logs, and agy usage from `agy /usage`, which starts no model turn. Readings go only to your attached Kelpie windows.
+
+The tab bar shows the most urgent window per agent. Percent is plain below 70, amber from 70 and red from 90. `↗` means the window runs out before it resets, `→` that it is on pace at reset, `!` that the limit is reached, and `~` that the reading is stale. The meter hides at 64 columns or fewer; with `usage.tab_bar = true` the tab bar stays visible while the meter is on. Search `usage.` in the [Config reference](/docs/config-reference/) for the agent list, check interval and glyph set.
+
 ## Notifications
 
 Kelpie can notify you when a background agent finishes or needs input:

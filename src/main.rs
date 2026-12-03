@@ -11,6 +11,7 @@ const NESTED_KELPIE_MESSAGES: [&str; 6] = [
     "recursion detected. base case not found. aborting.",
 ];
 
+mod account_usage;
 mod agent_resume;
 mod agent_view_eval;
 mod api;
@@ -462,6 +463,9 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # glyphs = "unicode"
 # Compact meter at the right of the tab bar.
 # tab_bar = true
+# Use a fresh Claude statusline usage cache (statusline/.usage-cache.json in
+# the Claude config folder) instead of a network call when one exists.
+# claude_statusline_cache = true
 
 [experimental]
 # Allow launching kelpie from inside a kelpie-managed pane.

@@ -145,6 +145,14 @@ pub(crate) fn local_datetime() -> Option<time::PrimitiveDateTime> {
     None
 }
 
+pub(crate) fn is_runnable_file(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+pub(crate) fn local_offset_secs_at(_unix_secs: i64) -> Option<i64> {
+    None
+}
+
 pub(crate) fn status_commands_supported() -> bool {
     false
 }

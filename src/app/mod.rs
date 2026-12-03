@@ -173,6 +173,13 @@ pub struct App {
     pub(crate) config_reloaded_from_disk: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
+    /// Fork: the `[usage]` section in effect; a reload that rejects the
+    /// section keeps the previous one.
+    pub(crate) usage_config: crate::config::UsageConfig,
+    /// Fork: a reload applied a valid `[usage]` section; the server takes it
+    /// (a failed or rejected reload keeps the worker, and the agy spend
+    /// latch, as they are).
+    pub(crate) usage_config_reloaded: bool,
     // Drop after terminal runtimes have shut down their processes. Command
     // workers retain their own references until completion.
     // ponytail: server-lifetime pins defer reclamation until restart; use
@@ -714,6 +721,8 @@ impl App {
             config_reloaded_from_disk: false,
             client_shell_keybindings_profile,
             endpoint_commands,
+            usage_config: config.usage.clone(),
+            usage_config_reloaded: false,
         };
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
@@ -1001,6 +1010,11 @@ impl App {
 
         if !invalid_section("advanced") {
             self.state.pane_scrollback_limit_bytes = config.advanced.scrollback_limit_bytes;
+        }
+
+        if !invalid_section("usage") {
+            self.usage_config = config.usage.clone();
+            self.usage_config_reloaded = true;
         }
 
         if !invalid_section("update") {

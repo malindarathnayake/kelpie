@@ -75,6 +75,7 @@ use crate::server::socket_paths::{
 };
 use crate::server::terminal_attach::paste_payload_for_runtime;
 
+mod account_usage;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
@@ -263,6 +264,8 @@ pub struct HeadlessServer {
     server_event_rx: mpsc::Receiver<ServerEvent>,
     /// Sender for server events (cloned for each client thread).
     server_event_tx: mpsc::Sender<ServerEvent>,
+    /// Fork: the account usage worker while `[usage] enabled = true`.
+    account_usage: Option<crate::account_usage::AccountUsageWorker>,
 }
 
 #[cfg(windows)]
@@ -401,6 +404,11 @@ impl HeadlessServer {
             server_stop,
             server_event_rx,
             server_event_tx,
+            account_usage: None,
+        })
+        .map(|mut server: Self| {
+            server.reconcile_account_usage(false);
+            server
         })
     }
 
@@ -882,6 +890,9 @@ impl HeadlessServer {
         self.server_config_diagnostic_without_keybindings =
             server_config_diagnostic_without_keybindings;
         self.sync_foreground_client_state();
+        if std::mem::take(&mut self.app.usage_config_reloaded) {
+            self.reconcile_account_usage(true);
+        }
         report
     }
 
@@ -967,6 +978,12 @@ impl HeadlessServer {
         });
         let was_foreground = self.foreground_client_id == Some(client_id);
         let removed = self.clients.remove(&client_id);
+        if removed
+            .as_ref()
+            .is_some_and(|client| client.account_usage_subscribed)
+        {
+            self.sync_account_usage_subscribers();
+        }
         self.tab_geometry_controllers
             .retain(|_, controller_id| *controller_id != client_id);
         if let Some(mut removed) = removed {
@@ -2455,6 +2472,14 @@ impl HeadlessServer {
                     )
                     .is_ok()
             }
+            ServerEvent::ClientShellAccountUsageSubscribe { client_id, refresh } => {
+                self.subscribe_account_usage(client_id, refresh);
+                false
+            }
+            ServerEvent::AccountUsageChanged => {
+                self.broadcast_account_usage();
+                false
+            }
             ServerEvent::ClientShellPresentationSync { client_id, token } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     return false;
@@ -3278,6 +3303,10 @@ impl HeadlessServer {
         } else {
             false
         };
+
+        // Fork: API requests report agent states and close panes outside the
+        // notification hook; keep the usage worker's working flags current.
+        self.sync_all_account_usage_working();
 
         // Forward notifications for effective pane state changes that occurred
         // during the API request. Hook authority is already folded into

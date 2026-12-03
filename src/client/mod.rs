@@ -527,6 +527,17 @@ async fn run_client_loop(
                     })
                 }),
         );
+        shell.set_endpoint_account_usage_supported(
+            &endpoint::ClientEndpointId::Local,
+            initial
+                .as_ref()
+                .and_then(|(_, handshake)| handshake.endpoint_capabilities.as_ref())
+                .is_some_and(|capabilities| {
+                    capabilities.iter().any(|capability| {
+                        capability == crate::protocol::endpoint::ACCOUNT_USAGE_CAPABILITY
+                    })
+                }),
+        );
         if local_unavailable {
             shell.set_endpoint_status(
                 &endpoint::ClientEndpointId::Local,
@@ -643,9 +654,14 @@ async fn run_client_loop(
             max_frame_size,
             surface_decoder,
         )?;
+        let account_usage =
+            negotiation.supports_capability(crate::protocol::endpoint::ACCOUNT_USAGE_CAPABILITY);
         let mut registry = endpoint::EndpointRegistry::new(transport, 1, negotiation);
         if state.shell.is_some() {
             registry.send(&ClientMessage::ClientShellFocus { focused: true });
+            if account_usage {
+                subscribe_account_usage(&mut registry, &endpoint::ClientEndpointId::Local);
+            }
         }
         registry
     } else {
@@ -1398,6 +1414,8 @@ async fn run_client_loop(
                     let agent_view_projection_supported = negotiation.supports_capability(
                         crate::protocol::endpoint::AGENT_VIEW_PROJECTION_CAPABILITY,
                     );
+                    let account_usage_supported = negotiation
+                        .supports_capability(crate::protocol::endpoint::ACCOUNT_USAGE_CAPABILITY);
                     let frame = state.shell.as_mut().and_then(|shell| {
                         shell.set_endpoint_methods_for(&endpoint_id, Some(negotiation.methods()));
                         shell.set_endpoint_agent_view_projection_supported(
@@ -1410,8 +1428,13 @@ async fn run_client_loop(
                                 crate::protocol::endpoint::HOST_FACTS_CAPABILITY,
                             ),
                         );
+                        shell.set_endpoint_account_usage_supported(
+                            &endpoint_id,
+                            account_usage_supported,
+                        );
                         shell.compose(state.reported_size.0, state.reported_size.1)
                     });
+                    let subscribe_usage = account_usage_supported && state.shell.is_some();
                     let reader_quit = writer.stop_handle();
                     #[cfg(unix)]
                     state.start_endpoint_graphics_generation(&endpoint_id, generation);
@@ -1422,6 +1445,9 @@ async fn run_client_loop(
                         negotiation,
                         false,
                     );
+                    if subscribe_usage {
+                        subscribe_account_usage(&mut write_stream, &endpoint_id);
+                    }
                     if let Some(frame) = frame {
                         state.present_frame(frame);
                     }
@@ -2170,8 +2196,40 @@ async fn run_client_loop(
                                 }
                                 continue;
                             }
-                            Ok(endpoint::EndpointControlMessage::AccountUsage(_document)) => {
-                                // The usage store and meter consume this once they land.
+                            Ok(endpoint::EndpointControlMessage::AccountUsage(document)) => {
+                                let pixel_mouse_available = state.pixel_mouse_available();
+                                let (cols, rows) = state.reported_size;
+                                let (cell_width_px, cell_height_px) = state.reported_cell_size;
+                                let (frame, resize) = match state.shell.as_mut() {
+                                    Some(shell) => {
+                                        let before = shell.surface_size(cols, rows);
+                                        if shell.receive_account_usage(&endpoint_id, *document) {
+                                            // Usage on can force the tab bar, which
+                                            // changes the pane surface.
+                                            let resize = (shell.surface_size(cols, rows) != before)
+                                                .then(|| {
+                                                    client_shell_resize_message(
+                                                        shell,
+                                                        cols,
+                                                        rows,
+                                                        cell_width_px,
+                                                        cell_height_px,
+                                                        pixel_mouse_available,
+                                                    )
+                                                });
+                                            (shell.compose(cols, rows), resize)
+                                        } else {
+                                            (None, None)
+                                        }
+                                    }
+                                    None => (None, None),
+                                };
+                                if let Some(resize) = resize {
+                                    write_stream.send_to(&endpoint_id, &resize);
+                                }
+                                if let Some(frame) = frame {
+                                    state.present_frame(frame);
+                                }
                                 continue;
                             }
                             Ok(endpoint::EndpointControlMessage::Ignored) => {
@@ -2389,7 +2447,8 @@ async fn run_client_loop(
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_endpoint_error(now)
                             | shell.tick_host_facts(now)
-                            | shell.tick_sidebar_activity(now);
+                            | shell.tick_sidebar_activity(now)
+                            | shell.tick_usage(now);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
@@ -2429,3 +2488,18 @@ async fn run_client_loop(
 
 #[cfg(test)]
 mod tests;
+
+/// Fork: asks one endpoint for account usage updates (spec 0.3.1 §3 client
+/// step 1). An older server never advertises the capability, so it is never
+/// asked.
+fn subscribe_account_usage(
+    registry: &mut endpoint::EndpointRegistry,
+    endpoint_id: &endpoint::ClientEndpointId,
+) {
+    match crate::protocol::account_usage::AccountUsageSubscribe::default().message() {
+        Ok(message) => {
+            registry.send_to(endpoint_id, &message);
+        }
+        Err(error) => warn!(%error, "failed to encode account usage subscribe"),
+    }
+}

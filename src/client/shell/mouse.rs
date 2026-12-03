@@ -1542,7 +1542,8 @@ impl ClientShellState {
                         Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
                             section: ClientSettingsSection::Indicators
                                 | ClientSettingsSection::Sound
-                                | ClientSettingsSection::Toast,
+                                | ClientSettingsSection::Toast
+                                | ClientSettingsSection::Usage,
                             ..
                         }))
                     );
@@ -2030,6 +2031,26 @@ impl ClientShellState {
                     }
                     return;
                 }
+                for (rect, tab) in [
+                    (
+                        self.hits.sidebar_tab_agents,
+                        super::usage_sidebar::SidebarBottomTab::Agents,
+                    ),
+                    (
+                        self.hits.sidebar_tab_usage,
+                        super::usage_sidebar::SidebarBottomTab::Usage,
+                    ),
+                ] {
+                    if super::contains(rect, point) {
+                        if self.sidebar_bottom_tab != tab {
+                            self.sidebar_bottom_tab = tab;
+                            self.agent_scroll = 0;
+                            self.persist_chrome_preferences(outcome);
+                        }
+                        outcome.repaint = true;
+                        return;
+                    }
+                }
                 if super::contains(self.hits.agent_sort_toggle, point) {
                     let sort = match self.config.agent_panel_sort {
                         crate::config::AgentPanelSortConfig::Spaces => {
@@ -2066,6 +2087,14 @@ impl ClientShellState {
                 if super::contains(self.hits.new_tab, point) {
                     self.record_binding(
                         crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewTab),
+                        outcome,
+                    );
+                    return;
+                }
+                if super::contains(self.hits.usage_meter, point) {
+                    // Fork: the meter opens settings › usage (§7.1).
+                    self.record_binding(
+                        crate::input::KeybindMatch::Action(crate::input::KeybindAction::Usage),
                         outcome,
                     );
                     return;

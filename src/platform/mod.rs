@@ -595,6 +595,12 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
+/// Fork: only macOS keeps Claude Code's login in the Keychain.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn claude_keychain_credentials() -> Result<Option<Vec<u8>>, ()> {
+    Ok(None)
+}
+
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]

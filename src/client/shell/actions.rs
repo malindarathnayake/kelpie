@@ -78,10 +78,9 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::Usage {
-                    // The usage section lands with the usage panel; until then the
-                    // binding opens settings.
+                    // Fork: settings › usage (prefix+u and the tab bar meter).
                     self.open_settings_overlay();
-                    outcome.repaint = true;
+                    self.select_settings_section(ClientSettingsSection::Usage, outcome);
                     return;
                 }
                 if action == crate::input::KeybindAction::CloseStaleWorkspaces {

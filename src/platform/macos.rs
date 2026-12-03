@@ -16,11 +16,12 @@ use super::{
 
 pub(crate) use super::unix_common::{
     configure_status_command, create_remote_private_dir, create_remote_ssh_config_dir,
-    create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
-    remote_private_temp_base, remote_reattach_argument, remote_reattach_program,
-    remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
-    status_commands_supported, wait_client_stream_readable, write_client_stream,
-    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
+    create_remote_ssh_config_file, hostname, is_runnable_file, local_datetime,
+    local_offset_secs_at, remote_bridge_endpoint_path, remote_private_temp_base,
+    remote_reattach_argument, remote_reattach_program, remote_ssh_config_paths,
+    set_default_plugin_pane_pwd, shutdown_client_stream, status_commands_supported,
+    wait_client_stream_readable, write_client_stream, ClientStreamReader, PinnedSshControlSocket,
+    StatusCommandGuard,
 };
 
 mod bootstrap;
@@ -1430,4 +1431,96 @@ printf '%s\n' "$@" > "$KELPIE_NOTIFY_ARGS"
         assert!(argv[2].contains("EDITOR:-vi"));
         assert!(argv[2].contains("/tmp/kelpie scrollback.txt"));
     }
+}
+
+/// Fork: Claude Code's login from the login Keychain (spec 0.3.1 §5.1; the
+/// service name is UNVERIFIED). `Ok(None)` when there is no such item, `Err`
+/// when `security` fails or runs longer than 5 seconds. The bytes are the
+/// same JSON as `.credentials.json`; the caller zeroes them after parsing.
+pub(crate) fn claude_keychain_credentials() -> Result<Option<Vec<u8>>, ()> {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+
+    const ITEM_NOT_FOUND: i32 = 44;
+    fn wipe(mut bytes: Vec<u8>) {
+        for byte in bytes.iter_mut() {
+            // SAFETY: `byte` is a valid, exclusive reference into the vector.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+    }
+    let mut child = crate::noninteractive_process::command("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-w",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    };
+    let reader = std::thread::Builder::new()
+        .name("kelpie-usage-keychain".into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.take(64 * 1024).read_to_end(&mut bytes);
+            bytes
+        });
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // The pipe is closed once the child is gone, so the reader always ends.
+    let bytes = reader.join().map_err(|_| ())?;
+    match status.and_then(|status| status.code()) {
+        Some(0) if !bytes.is_empty() => Ok(Some(keychain_password_bytes(bytes))),
+        Some(ITEM_NOT_FOUND) => {
+            wipe(bytes);
+            Ok(None)
+        }
+        _ => {
+            wipe(bytes);
+            Err(())
+        }
+    }
+}
+
+/// `security -w` prints a password with a non-printable byte (such as a
+/// newline in pretty-printed JSON) as hex; decode that form.
+fn keychain_password_bytes(bytes: Vec<u8>) -> Vec<u8> {
+    let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let is_hex = !text.is_empty() && text.len() % 2 == 0 && text.iter().all(u8::is_ascii_hexdigit);
+    if !is_hex {
+        return bytes;
+    }
+    let digit = |byte: u8| (byte as char).to_digit(16).unwrap_or(0) as u8;
+    let decoded: Vec<u8> = text
+        .chunks_exact(2)
+        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
+        .collect();
+    let mut bytes = bytes;
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, exclusive reference into the vector.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    decoded
 }

@@ -12,6 +12,7 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
+    usage_meter: Option<&super::usage::UsageMeter>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
@@ -28,7 +29,6 @@ pub(crate) fn render_tab_bar(
             display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
-    let content = tab_bar_content_area(snapshot, area);
     let mouse_chrome = config.mouse_capture;
     let new_tab_width = if mouse_chrome { NEW_TAB_WIDTH } else { 0 };
     let desired_total = desired_widths
@@ -37,6 +37,24 @@ pub(crate) fn render_tab_bar(
         .fold(0_u16, u16::saturating_add)
         .saturating_add(tabs.len().saturating_sub(1).min(u16::MAX as usize) as u16)
         .saturating_add(new_tab_width);
+    // Fork: the widest prepared usage tier that leaves the tabs their share
+    // (§7.1); nothing on narrow terminals.
+    let status_reserved = tab_bar_status_area(snapshot, area)
+        .map(|status| status.width.saturating_add(1))
+        .unwrap_or(0);
+    let meter = usage_meter
+        .filter(|_| buffer.area.width >= super::usage::METER_MIN_COLS)
+        .and_then(|meter| {
+            let tabs_reserve = MIN_TAB_STRIP_WIDTH.max(desired_total.min(area.width / 2));
+            let budget = area
+                .width
+                .saturating_sub(status_reserved)
+                .saturating_sub(1)
+                .saturating_sub(tabs_reserve);
+            meter.fit(budget)
+        });
+    let meter_reserved = meter.map_or(0, |tier| tier.width.saturating_add(1));
+    let content = tab_bar_content_area(snapshot, area, meter_reserved);
     let overflow =
         desired_total > content.width && (!mouse_chrome || content.width >= MIN_TAB_STRIP_WIDTH);
     let available = if overflow && mouse_chrome {
@@ -233,6 +251,20 @@ pub(crate) fn render_tab_bar(
         }
     }
     render_tab_bar_status(buffer, area, snapshot, palette);
+    hits.usage_meter = Rect::default();
+    if let Some(tier) = meter {
+        let x = area
+            .right()
+            .saturating_sub(status_reserved)
+            .saturating_sub(tier.width);
+        hits.usage_meter = Rect::new(x, area.y, tier.width, 1);
+        let mut cursor = x;
+        for (text, style) in &tier.spans {
+            let width = display_width(text);
+            put_text(buffer, cursor, area.y, width, text, *style);
+            cursor = cursor.saturating_add(width);
+        }
+    }
 }
 
 pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {
@@ -256,10 +288,11 @@ fn tab_bar_status_area(snapshot: &ClientShellSnapshot, area: Rect) -> Option<Rec
         .then(|| Rect::new(area.right().saturating_sub(width), area.y, width, 1))
 }
 
-fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect) -> Rect {
+fn tab_bar_content_area(snapshot: &ClientShellSnapshot, area: Rect, meter_reserved: u16) -> Rect {
     let reserved = tab_bar_status_area(snapshot, area)
         .map(|status| status.width.saturating_add(1))
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .saturating_add(meter_reserved);
     Rect {
         width: area.width.saturating_sub(reserved),
         ..area

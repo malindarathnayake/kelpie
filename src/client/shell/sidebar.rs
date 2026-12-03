@@ -453,6 +453,7 @@ pub(crate) fn render_sidebar(
         detail_area,
         snapshot,
         config,
+        state.usage_sidebar,
         state.agent_scroll,
         hits,
     );

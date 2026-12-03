@@ -1517,6 +1517,12 @@
           "type": "boolean",
           "default": "true",
           "description": "Show the compact meter at the right of the tab bar."
+        },
+        {
+          "key": "usage.claude_statusline_cache",
+          "type": "boolean",
+          "default": "true",
+          "description": "When a Claude Code statusline script keeps a usage cache at `statusline/.usage-cache.json` in the Claude config folder and it is fresh, read it instead of calling the usage endpoint."
         }
       ]
     },

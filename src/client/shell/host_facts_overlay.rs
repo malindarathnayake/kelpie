@@ -111,6 +111,7 @@ mod tests {
             host: Some(overlay.clone()),
             access: Default::default(),
             handover_keys: None,
+            usage: Default::default(),
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
         let rendered = super::super::settings_overlay::render_settings_overlay(

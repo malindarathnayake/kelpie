@@ -156,8 +156,11 @@ fn settings_lists_a_host_section_that_requests_once_when_selected() {
         .iter()
         .any(|(_, section)| *section == ClientSettingsSection::Host));
 
-    // Host is the last section, so shift+tab from the first reaches it.
-    let selected = state.handle_raw_events(vec![key(KeyCode::BackTab, KeyModifiers::SHIFT)]);
+    // Host is second to last (Usage follows it), so shift+tab twice from the first reaches it.
+    let mut selected = state.handle_raw_events(vec![key(KeyCode::BackTab, KeyModifiers::SHIFT)]);
+    assert_eq!(settings_section(&state), ClientSettingsSection::Usage);
+    assert!(host_requests(&selected).is_empty());
+    selected = state.handle_raw_events(vec![key(KeyCode::BackTab, KeyModifiers::SHIFT)]);
     assert_eq!(settings_section(&state), ClientSettingsSection::Host);
     let requests = host_requests(&selected);
     assert_eq!(requests.len(), 1, "{:?}", selected.requests);
@@ -165,7 +168,7 @@ fn settings_lists_a_host_section_that_requests_once_when_selected() {
 
     // Section keys still move away and back; coming back keeps the state.
     let away = state.handle_raw_events(vec![key(KeyCode::Tab, KeyModifiers::NONE)]);
-    assert_eq!(settings_section(&state), ClientSettingsSection::Theme);
+    assert_eq!(settings_section(&state), ClientSettingsSection::Usage);
     assert!(host_requests(&away).is_empty());
     let back = state.handle_raw_events(vec![key(KeyCode::Char('h'), KeyModifiers::NONE)]);
     assert_eq!(settings_section(&state), ClientSettingsSection::Host);
@@ -178,7 +181,7 @@ fn settings_lists_a_host_section_that_requests_once_when_selected() {
     assert!(text.contains(" settings"), "{text}");
     assert!(text.contains("docker   running"), "{text}");
     let left = state.handle_raw_events(vec![key(KeyCode::Char('l'), KeyModifiers::NONE)]);
-    assert_eq!(settings_section(&state), ClientSettingsSection::Theme);
+    assert_eq!(settings_section(&state), ClientSettingsSection::Usage);
     assert!(host_requests(&left).is_empty());
 }
 

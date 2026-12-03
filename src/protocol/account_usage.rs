@@ -19,7 +19,6 @@ use super::endpoint::{ACCOUNT_USAGE_SUBSCRIBE_KIND, ACCOUNT_USAGE_UPDATE_KIND};
 use super::ServerMessage;
 
 /// Largest subscribe payload the server accepts.
-#[allow(dead_code)] // used by the usage collector and client subscribe once they land
 pub const SUBSCRIBE_MAX_BYTES: usize = 256;
 /// Largest serialized document on the wire, either direction. It also bounds
 /// how many sources and windows a document can carry.
@@ -32,18 +31,16 @@ const MAX_LABEL_CHARS: usize = 16;
 const MAX_WINDOW_ID_CHARS: usize = 40;
 const MAX_CAPPED_BY_CHARS: usize = 8;
 /// §6.2 step 10: an on-pace forecast never reads 100 %.
-const ON_PACE_MAX_PERCENT: u8 = 99;
+pub const ON_PACE_MAX_PERCENT: u8 = 99;
 
 /// `endpoint.account-usage.subscribe.v1` payload (client → server).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[allow(dead_code)] // used by the usage collector and client subscribe once they land
 pub struct AccountUsageSubscribe {
     /// Ask for an out-of-cycle check (rate-limited by the server).
     #[serde(default, deserialize_with = "null_as_default")]
     pub refresh: bool,
 }
 
-#[allow(dead_code)] // used by the usage collector and client subscribe once they land
 impl AccountUsageSubscribe {
     /// Server side: `None` for an oversized or malformed payload, which the
     /// server ignores without disconnecting the client.
@@ -165,6 +162,10 @@ pub struct UsageWindow {
     /// Window whose limit runs out first (`wk` for Fable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capped_by: Option<String>,
+    /// With `capped_by`: the window's own on-pace percent at reset, when its
+    /// own projection was on pace (§7.3 "Fable capped").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_percent_at_reset: Option<u8>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub bucket_secs: u64,
     /// Oldest first, percent `0..=100` (rounded) or `null` for no data.
@@ -249,7 +250,6 @@ impl UsageDocument {
     /// clean is dropped or cleaned here and every successful encoding decodes.
     /// Fails when the result is over [`DOCUMENT_MAX_BYTES`]; the producer trims
     /// before sending.
-    #[allow(dead_code)] // used by the usage collector once it lands
     pub fn update_message(&self, server_now_ms: u64) -> Result<ServerMessage, String> {
         let mut outbound = self.clone();
         outbound.server_now_ms = server_now_ms;
@@ -369,7 +369,7 @@ impl UsageWindow {
 }
 
 /// Lowercase ASCII letters, digits, `:`, `_` and `-`, at most 40 chars.
-fn is_valid_window_id(id: &str) -> bool {
+pub(crate) fn is_valid_window_id(id: &str) -> bool {
     (1..=MAX_WINDOW_ID_CHARS).contains(&id.len())
         && id.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b':' | b'_' | b'-')

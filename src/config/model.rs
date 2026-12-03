@@ -1160,6 +1160,9 @@ pub struct UsageConfig {
     pub glyphs: UsageGlyphs,
     /// Show the compact meter at the right of the tab bar. Default: true.
     pub tab_bar: bool,
+    /// Use a fresh `statusline/.usage-cache.json` in the Claude config folder,
+    /// when a statusline script writes one, instead of a network call. Default: true.
+    pub claude_statusline_cache: bool,
     /// Problems found while loading the section (unknown keys, a rejected section).
     #[serde(skip)]
     load_diagnostics: Vec<String>,
@@ -1215,6 +1218,7 @@ impl Default for UsageConfig {
             poll_interval_secs: USAGE_POLL_INTERVAL_DEFAULT_SECS,
             glyphs: UsageGlyphs::Unicode,
             tab_bar: true,
+            claude_statusline_cache: true,
             load_diagnostics: Vec::new(),
         }
     }
@@ -1254,7 +1258,6 @@ impl UsageConfig {
     }
 
     /// Known sources in `agents`, in canonical order, without duplicates.
-    #[allow(dead_code)] // read by the usage collector once it lands
     pub fn effective_agents(&self) -> Vec<UsageAgent> {
         UsageAgent::ALL
             .into_iter()

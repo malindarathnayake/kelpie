@@ -1,5 +1,6 @@
 use super::*;
 
+mod account_usage;
 mod event_fairness;
 mod native_graphics;
 #[path = "pane_move.rs"]
@@ -138,6 +139,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         shutting_down: false,
         host_shutdown_requested: Arc::new(AtomicBool::new(false)),
         host_shutdown_intent: Default::default(),
+        account_usage: None,
         host_shutdown_probe: crate::platform::host_shutdown_in_progress,
         handoff_in_progress: false,
         #[cfg(unix)]

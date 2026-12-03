@@ -87,6 +87,14 @@ impl ClientShellState {
                 attention: Some(&self.attention),
                 pulses: activity_pulses,
             },
+            usage_meter: None,
+            usage_sidebar: self.usage.sidebar().map(|prepared| {
+                super::usage_sidebar::UsageSidebarView {
+                    prepared,
+                    usage_tab: self.sidebar_bottom_tab
+                        == super::usage_sidebar::SidebarBottomTab::Usage,
+                }
+            }),
         };
         if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
@@ -164,6 +172,10 @@ impl ClientShellState {
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
+        let sidebar_width = self.layout(cols, rows).sidebar.width;
+        self.refresh_usage_meter(sidebar_width);
+        let (_, usage_now_ms) = self.sidebar_clock();
+        self.sync_settings_usage(usage_now_ms);
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
             self.reveal_navigation_workspace = true;
             self.reveal_mobile_workspace = true;
@@ -253,6 +265,14 @@ impl ClientShellState {
                     attention: Some(&self.attention),
                     pulses: activity_pulses,
                 },
+                usage_meter: self.usage.meter(),
+                usage_sidebar: self.usage.sidebar().map(|prepared| {
+                    super::usage_sidebar::UsageSidebarView {
+                        prepared,
+                        usage_tab: self.sidebar_bottom_tab
+                            == super::usage_sidebar::SidebarBottomTab::Usage,
+                    }
+                }),
             },
         );
         self.hits.panes = surface
@@ -357,6 +377,7 @@ impl ClientShellState {
             self.hits.new_tab = Rect::default();
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();
+            self.hits.usage_meter = Rect::default();
         }
         let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
         let mode_bar_cells = mode_bar.map(|bar| {

@@ -584,6 +584,30 @@ pub(crate) fn local_datetime() -> Option<time::PrimitiveDateTime> {
     datetime_from_tm(&local)
 }
 
+/// Fork: a regular file this user may execute (`access(X_OK)`), so a file
+/// with only another class's execute bit is skipped.
+pub(crate) fn is_runnable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+}
+
+/// Fork: the local UTC offset in seconds at `unix_secs`, from the system
+/// zone rules (so a DST change between now and then is honoured).
+pub(crate) fn local_offset_secs_at(unix_secs: i64) -> Option<i64> {
+    let timestamp = libc::time_t::try_from(unix_secs).ok()?;
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&timestamp, &mut local) }.is_null() {
+        return None;
+    }
+    Some(i64::from(local.tm_gmtoff))
+}
+
 pub(crate) fn status_commands_supported() -> bool {
     true
 }

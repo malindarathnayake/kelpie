@@ -23,6 +23,7 @@ impl HeadlessServer {
         &mut self,
         update: &crate::app::actions::PaneStateUpdate,
     ) -> bool {
+        self.sync_account_usage_working(update);
         if update.suppress_completion {
             return false;
         }

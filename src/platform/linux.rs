@@ -15,11 +15,12 @@ mod clipboard;
 
 pub(crate) use super::unix_common::{
     configure_status_command, create_remote_private_dir, create_remote_ssh_config_dir,
-    create_remote_ssh_config_file, hostname, local_datetime, remote_bridge_endpoint_path,
-    remote_private_temp_base, remote_reattach_argument, remote_reattach_program,
-    remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
-    status_commands_supported, wait_client_stream_readable, write_client_stream,
-    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
+    create_remote_ssh_config_file, hostname, is_runnable_file, local_datetime,
+    local_offset_secs_at, remote_bridge_endpoint_path, remote_private_temp_base,
+    remote_reattach_argument, remote_reattach_program, remote_ssh_config_paths,
+    set_default_plugin_pane_pwd, shutdown_client_stream, status_commands_supported,
+    wait_client_stream_readable, write_client_stream, ClientStreamReader, PinnedSshControlSocket,
+    StatusCommandGuard,
 };
 
 #[cfg(test)]

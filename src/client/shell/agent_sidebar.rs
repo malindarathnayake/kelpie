@@ -59,6 +59,7 @@ pub(super) fn render_agent_panel(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    usage: Option<super::usage_sidebar::UsageSidebarView<'_>>,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
 ) {
@@ -67,8 +68,13 @@ pub(super) fn render_agent_panel(
         area,
         snapshot.agent_view_label.as_deref(),
         config,
+        usage,
         hits,
     ) {
+        return;
+    }
+    if let Some(view) = usage.filter(|view| view.usage_tab) {
+        super::usage_sidebar::render_usage_list(buffer, area, view, config, agent_scroll, hits);
         return;
     }
 
@@ -97,6 +103,7 @@ pub(super) fn render_agent_panel_header(
     area: Rect,
     agent_view_label: Option<&str>,
     config: &ClientShellConfig,
+    usage: Option<super::usage_sidebar::UsageSidebarView<'_>>,
     hits: &mut ShellHitMap,
 ) -> bool {
     if area.height == 0 {
@@ -113,6 +120,16 @@ pub(super) fn render_agent_panel_header(
     if area.height < 2 {
         return false;
     }
+    if let Some(view) = usage {
+        // Fork: usage on shows the `agents | usage` tabs (§7.2).
+        super::usage_sidebar::render_tabs_header(buffer, area, view, config, hits);
+        if view.usage_tab {
+            hits.agent_sort_toggle = Rect::default();
+            super::usage_sidebar::render_age(buffer, area, view, &config.palette);
+            return true;
+        }
+        return render_sort_label(buffer, area, agent_view_label, config, hits, true);
+    }
     put_text(
         buffer,
         area.x,
@@ -123,11 +140,32 @@ pub(super) fn render_agent_panel_header(
             .fg(config.palette.overlay0)
             .add_modifier(Modifier::BOLD),
     );
+    render_sort_label(buffer, area, agent_view_label, config, hits, false)
+}
+
+fn render_sort_label(
+    buffer: &mut Buffer,
+    area: Rect,
+    agent_view_label: Option<&str>,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+    tabs: bool,
+) -> bool {
     let sort_label = agent_view_label.unwrap_or(match config.agent_panel_sort {
         crate::config::AgentPanelSortConfig::Spaces => "grouped",
         crate::config::AgentPanelSortConfig::Priority => "priority",
     });
     let sort_width = display_width(sort_label).min(area.width as usize) as u16;
+    // With the tabs, the label only goes where it does not cover them.
+    if tabs
+        && area.width
+            < super::render::display_width(" agents │ usage")
+                .saturating_add(2)
+                .saturating_add(sort_width)
+    {
+        hits.agent_sort_toggle = Rect::default();
+        return true;
+    }
     let sort_rect = Rect::new(
         area.right().saturating_sub(sort_width),
         area.y + 1,
