@@ -49,7 +49,6 @@ impl HeadlessServer {
                     }
                 }
                 self.sync_account_usage_subscribers();
-                self.sync_all_account_usage_working();
             }
         }
     }
@@ -121,32 +120,5 @@ impl HeadlessServer {
                 .count();
             worker.set_subscribers(count);
         }
-    }
-
-    /// §15.7: one flag per agent kind, recomputed on agent state transitions
-    /// only; no pane ids or names reach the worker.
-    pub(super) fn sync_account_usage_working(&self, update: &crate::app::actions::PaneStateUpdate) {
-        use crate::detect::Agent;
-        let relevant =
-            |agent: Option<Agent>| matches!(agent, Some(Agent::Claude | Agent::Antigravity));
-        if self.account_usage.is_some()
-            && (relevant(update.known_agent) || relevant(update.previous_known_agent))
-        {
-            self.sync_all_account_usage_working();
-        }
-    }
-
-    pub(super) fn sync_all_account_usage_working(&self) {
-        use crate::detect::{Agent, AgentState};
-        let Some(worker) = &self.account_usage else {
-            return;
-        };
-        let working = |kind: Agent| {
-            self.app.state.terminals.values().any(|terminal| {
-                terminal.state == AgentState::Working
-                    && terminal.effective_known_agent() == Some(kind)
-            })
-        };
-        worker.set_working(working(Agent::Claude), working(Agent::Antigravity));
     }
 }

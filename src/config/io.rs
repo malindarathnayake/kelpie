@@ -830,7 +830,8 @@ mod tests {
             config.usage.effective_agents(),
             crate::config::UsageAgent::ALL.to_vec()
         );
-        assert_eq!(config.usage.effective_poll_interval_secs(), 300);
+        assert_eq!(config.usage.effective_poll_interval_secs(), 900);
+        assert_eq!(config.usage.effective_check_now_cooldown_secs(), 60);
         assert_eq!(config.usage.glyphs, crate::config::UsageGlyphs::Unicode);
         assert!(config.usage.tab_bar);
         assert!(config.collect_diagnostics().is_empty());
@@ -869,6 +870,7 @@ tab_bar = false
 enabled = true
 agents = [\"claude\", \"gemini\"]
 poll_interval_secs = 30
+check_now_cooldown_secs = 900
 colour = \"red\"
 ";
         for (config, diagnostics) in [
@@ -889,6 +891,7 @@ colour = \"red\"
                 vec![crate::config::UsageAgent::Claude]
             );
             assert_eq!(config.usage.effective_poll_interval_secs(), 180);
+            assert_eq!(config.usage.effective_check_now_cooldown_secs(), 600);
             let joined = diagnostics.join(
                 "
 ",
@@ -898,6 +901,10 @@ colour = \"red\"
                 "{joined}"
             );
             assert!(joined.contains("usage.poll_interval_secs = 30"), "{joined}");
+            assert!(
+                joined.contains("usage.check_now_cooldown_secs = 900"),
+                "{joined}"
+            );
             assert!(
                 joined.contains("unknown config key usage.colour; ignoring key"),
                 "{joined}"

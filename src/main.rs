@@ -457,8 +457,13 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # Changes apply on config reload (prefix+shift+r).
 # enabled = false
 # agents = ["claude", "codex", "agy"]
-# Claude and agy check interval in seconds (180..=3600).
-# poll_interval_secs = 300
+# Least seconds between calls to Claude's usage endpoint (180..=3600). The
+# endpoint is called only when no local reading is fresh: the statusline
+# cache that `kelpie statusline` writes, or Claude Code's own saved reading.
+# poll_interval_secs = 900
+# After "check now" (r in settings > usage), reuse the result for this many
+# seconds before another forced check (60..=600).
+# check_now_cooldown_secs = 60
 # Agent marks: "unicode" or "ascii".
 # glyphs = "unicode"
 # Compact meter at the right of the tab bar.
@@ -616,6 +621,11 @@ fn main() -> io::Result<()> {
         return remote::run_remote_api_bridge(&args[2..]);
     }
 
+    // Fork: Claude Code statusLine command; feeds the usage meter.
+    if args.get(1).map(String::as_str) == Some("statusline") {
+        return account_usage::statusline::run(&args[2..]);
+    }
+
     // Subcommands and flags (no TUI, no logging needed)
     if args.get(1).map(|s| s.as_str()) == Some("remote-client-bridge") {
         return remote::run_remote_client_bridge(&args[2..]);
@@ -673,6 +683,7 @@ fn main() -> io::Result<()> {
         println!("       kelpie machine <subcommand> ...");
         println!("       kelpie server stop");
         println!("       kelpie server reload-config");
+        println!("       kelpie statusline [-- <statusLine command>]");
         println!("       kelpie api <subcommand> ...");
         println!("       kelpie completion <shell>");
         println!("       kelpie config <subcommand> ...");

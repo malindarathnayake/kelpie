@@ -48,6 +48,7 @@ pub(crate) fn settings(agents: &[UsageAgent]) -> UsageSettings {
     UsageSettings {
         agents: agents.to_vec(),
         poll_interval_ms: 300_000,
+        check_now_cooldown_ms: 60_000,
         statusline_cache: true,
     }
 }
@@ -55,7 +56,7 @@ pub(crate) fn settings(agents: &[UsageAgent]) -> UsageSettings {
 /// A Claude 5-hour reading at `used`, observed now.
 pub(crate) fn claude_reading(used: f64) -> SourceReading {
     let now = now_ms();
-    SourceReading::ok(vec![WindowReading {
+    let mut reading = SourceReading::ok(vec![WindowReading {
         id: "5h".into(),
         label: "5-hour".into(),
         kind: UsageWindowKind::Session,
@@ -68,7 +69,9 @@ pub(crate) fn claude_reading(used: f64) -> SourceReading {
         reached: false,
         panel_only: false,
         scope: None,
-    }])
+    }]);
+    reading.via = Some(UsageVia::Network);
+    reading
 }
 
 pub(crate) fn wait_for(
@@ -228,11 +231,10 @@ fn account_usage_backoff_sequences() {
     let pace = Pace {
         poll_interval_ms: 600_000,
         watching: true,
-        claude_working: true,
-        agy_working: false,
     };
-    assert_eq!(pace.ok_interval_ms(UsageAgent::Claude), 180_000);
-    assert_eq!(pace.ok_interval_ms(UsageAgent::Agy), 600_000);
+    // Claude looks at its local readings every minute; agy has its own beat.
+    assert_eq!(pace.ok_interval_ms(UsageAgent::Claude), 60_000);
+    assert_eq!(pace.ok_interval_ms(UsageAgent::Agy), 300_000);
     assert_eq!(pace.ok_interval_ms(UsageAgent::Codex), 60_000);
     let detached = Pace {
         watching: false,
@@ -264,8 +266,6 @@ fn account_usage_agy_groups_become_scoped_sources() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
-        claude_working: false,
-        agy_working: false,
     };
     let sources = source_documents(&mut state, &pace, now, &forecast_zone());
     let scopes: Vec<(Option<&str>, usize)> = sources
@@ -310,8 +310,6 @@ fn account_usage_document_stays_under_the_wire_limit() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
-        claude_working: false,
-        agy_working: false,
     };
     let mut sources = Vec::new();
     for _ in 0..6 {
@@ -354,10 +352,8 @@ fn account_usage_review_failure_families_and_jitter_floors() {
     let pace = Pace {
         poll_interval_ms: 600_000,
         watching: true,
-        claude_working: true,
-        agy_working: false,
     };
-    let mut state = SourceState::new(UsageAgent::Claude);
+    let mut state = SourceState::new(UsageAgent::Agy);
     for _ in 0..3 {
         state.apply(SourceReading::status(UsageStatus::Unavailable), now, 1.0);
     }
@@ -365,13 +361,12 @@ fn account_usage_review_failure_families_and_jitter_floors() {
     state.apply(SourceReading::status(UsageStatus::RateLimited), now, 1.0);
     assert_eq!(due_after(&state, &pace, now), 600);
     // A non-failure status in between does not restart a sequence.
-    let mut state = SourceState::new(UsageAgent::Claude);
+    let mut state = SourceState::new(UsageAgent::Agy);
     state.apply(SourceReading::status(UsageStatus::Unavailable), now, 1.0);
     state.apply(SourceReading::status(UsageStatus::NotSignedIn), now, 1.0);
     state.apply(SourceReading::status(UsageStatus::Unavailable), now, 1.0);
     assert_eq!(due_after(&state, &pace, now), 600);
-    // Jitter never shortens a provider wait, the 30-minute recheck or the
-    // working floor.
+    // Jitter never shortens a provider wait or the 30-minute recheck.
     let mut limited = SourceReading::status(UsageStatus::RateLimited);
     limited.retry_after_secs = Some(300);
     state.apply(limited, now, 0.9);
@@ -379,9 +374,9 @@ fn account_usage_review_failure_families_and_jitter_floors() {
     let mut agy = SourceState::new(UsageAgent::Agy);
     agy.apply(SourceReading::status(UsageStatus::NotInstalled), now, 0.9);
     assert_eq!(due_after(&agy, &pace, now), 1800);
-    let mut working = SourceState::new(UsageAgent::Claude);
-    working.apply(claude_reading(5.0), now, 0.9);
-    assert_eq!(due_after(&working, &pace, now), 180);
+    let mut checked = SourceState::new(UsageAgent::Agy);
+    checked.apply(claude_reading(5.0), now, 0.9);
+    assert_eq!(due_after(&checked, &pace, now), 300);
 }
 
 #[test]
@@ -467,12 +462,10 @@ fn account_usage_review_restart_keeps_waits_and_the_spend_latch() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
-        claude_working: false,
-        agy_working: false,
     };
     let mut spent = SourceState::new(UsageAgent::Agy);
     spent.apply(SourceReading::status(UsageStatus::SpentTokens), now, 1.0);
-    let mut limited = SourceState::new(UsageAgent::Claude);
+    let mut limited = SourceState::new(UsageAgent::Agy);
     let mut reading = SourceReading::status(UsageStatus::RateLimited);
     reading.retry_after_secs = Some(1800);
     limited.apply(reading, now, 1.0);
@@ -497,11 +490,9 @@ fn account_usage_review_u9_backoff_follower_and_replay() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
-        claude_working: false,
-        agy_working: false,
     };
     // 429 → 503 → 429 continues the 429 sequence.
-    let mut state = SourceState::new(UsageAgent::Claude);
+    let mut state = SourceState::new(UsageAgent::Agy);
     for status in [
         UsageStatus::RateLimited,
         UsageStatus::Unavailable,
@@ -512,11 +503,11 @@ fn account_usage_review_u9_backoff_follower_and_replay() {
     assert_eq!(due_after(&state, &pace, now), 1200);
 
     // A follower takes the holder's window set and its next check.
-    let mut holder = SourceState::new(UsageAgent::Claude);
+    let mut holder = SourceState::new(UsageAgent::Agy);
     let mut limited = SourceReading::status(UsageStatus::RateLimited);
     limited.retry_after_secs = Some(1800);
     holder.apply(limited, now, 1.0);
-    let mut follower = SourceState::new(UsageAgent::Claude);
+    let mut follower = SourceState::new(UsageAgent::Agy);
     follower.apply(
         SourceReading::ok(vec![window("5h", 10.0, now - MINUTE_MS, now + HOUR_MS)]),
         now,
@@ -619,4 +610,93 @@ fn account_usage_final_review_opt_out_published_readings_and_disk_text() {
         disk_safe_text("gemini-4-carbon", 40).as_deref(),
         Some("gemini-4-carbon")
     );
+}
+
+#[test]
+fn account_usage_claude_network_gate() {
+    let now = now_ms();
+    let (min, cooldown) = (900_000, 60_000);
+    let mut gate = NetworkGate::default();
+    assert!(gate.allows(now, min, false, cooldown));
+    // A 429 with an hour's Retry-After holds every call, forced or not.
+    let mut limited = SourceReading::status(UsageStatus::RateLimited);
+    limited.via = Some(UsageVia::Network);
+    limited.retry_after_secs = Some(3600);
+    gate.record(&limited, now, 0.9);
+    assert!(!gate.allows(now + 17 * MINUTE_MS, min, true, cooldown));
+    assert_eq!(
+        gate.waiting_status(now + MINUTE_MS),
+        Some(UsageStatus::RateLimited)
+    );
+    assert_eq!(gate.waiting_status(now + 61 * MINUTE_MS), None);
+    assert!(gate.allows(now + 61 * MINUTE_MS, min, false, cooldown));
+    // It survives a restart through latest.json.
+    let restored: NetworkGate =
+        serde_json::from_slice(&serde_json::to_vec(&gate).unwrap()).unwrap();
+    assert!(!restored
+        .restored(now)
+        .allows(now + MINUTE_MS, min, true, cooldown));
+    // After a success: the least interval, or the cooldown when forced.
+    let mut ok = claude_reading(10.0);
+    ok.via = Some(UsageVia::Network);
+    gate.record(&ok, now, 1.0);
+    assert_eq!(gate.wait_until_ms, None);
+    assert!(!gate.allows(now + 5 * MINUTE_MS, min, false, cooldown));
+    assert!(!gate.allows(now + 30_000, min, true, cooldown));
+    assert!(gate.allows(now + 61_000, min, true, cooldown));
+    assert!(gate.allows(now + 15 * MINUTE_MS, min, false, cooldown));
+    assert_eq!(gate.next_ms(min), Some(now + min));
+    // A first 503 waits the least interval too, not just its backoff.
+    let mut down = SourceReading::status(UsageStatus::Unavailable);
+    down.via = Some(UsageVia::Network);
+    gate.record(&down, now, 0.9);
+    assert!(!gate.allows(now + 6 * MINUTE_MS, min, false, cooldown));
+
+    // An older local reading is not newer than what is shown.
+    let mut state = SourceState::new(UsageAgent::Claude);
+    state.apply(claude_reading(30.0), now, 1.0);
+    let mut older = claude_reading(20.0);
+    older.windows[0].reading.t_ms = now - MINUTE_MS;
+    assert!(!state.is_newer(&older));
+    let mut newer = claude_reading(31.0);
+    newer.windows[0].reading.t_ms = now + 1000;
+    assert!(state.is_newer(&newer));
+    // agy runs on its own five-minute beat; Claude looks every minute.
+    let pace = Pace {
+        poll_interval_ms: 900_000,
+        watching: true,
+    };
+    assert_eq!(pace.ok_interval_ms(UsageAgent::Agy), 300_000);
+    assert_eq!(pace.ok_interval_ms(UsageAgent::Claude), 60_000);
+}
+
+#[test]
+fn account_usage_older_latest_keeps_the_claude_wait() {
+    let dir = temp_usage_dir("upgrade");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = now_ms();
+    // latest.json as the previous build wrote it: no `claude_net`.
+    std::fs::write(
+        dir.join(history::LATEST_FILE),
+        format!(
+            r#"{{"v":1,"sources":[{{"a":"claude","status":"rate_limited","checked_ms":{},"next_ms":{},"failures":1,"windows":[]}}]}}"#,
+            now - MINUTE_MS,
+            now + HOUR_MS
+        ),
+    )
+    .unwrap();
+    let mut worker = Worker::new(
+        settings(&[UsageAgent::Claude]),
+        dir.clone(),
+        Box::new(FakeSources::default()),
+    );
+    worker.load_latest(now, true);
+    assert!(!worker
+        .claude_net
+        .allows(now + 2 * MINUTE_MS, 900_000, true, 60_000));
+    assert_eq!(
+        worker.claude_net.waiting_status(now),
+        Some(UsageStatus::RateLimited)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

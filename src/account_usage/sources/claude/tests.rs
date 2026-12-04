@@ -313,10 +313,10 @@ fn usage_claude_fresh_statusline_cache_replaces_the_call() {
     // On again, but the cache is not newer than the network reading.
     claude.set_statusline_cache(true);
     assert_eq!(claude.poll(now + 1000).via, Some(UsageVia::Network));
-    // Older than 10 minutes: ignored.
+    // Older than 15 minutes: ignored.
     let mut fresh_reader = reader(&dir, &fake, true);
     assert_eq!(
-        fresh_reader.poll(now + 11 * MINUTE_MS).via,
+        fresh_reader.poll(now + 16 * MINUTE_MS).via,
         Some(UsageVia::Network)
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -450,4 +450,65 @@ fn usage_claude_review_curl_ignores_user_config_and_env() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn saved_usage_is_read_only_for_the_signed_in_account() {
+    let saved = |account: &str| {
+        format!(
+            r#"{{"oauthAccount":{{"accountUuid":"a-1","emailAddress":"never-read"}},
+            "cachedUsageUtilization":{{"fetchedAtMs":{NOW_MS},"accountUuid":"{account}",
+            "utilization":{{"five_hour":null,"seven_day":{{"utilization":12,"resets_at":"2026-12-07T00:00:00Z"}}}}}}}}"#
+        )
+    };
+    let reading = parse_saved_usage(saved("a-1").as_bytes()).unwrap();
+    assert_eq!(reading.via, Some(UsageVia::Saved));
+    assert_eq!(reading.windows.len(), 1);
+    assert_eq!(reading.windows[0].id, "wk");
+    assert_eq!(reading.windows[0].reading.t_ms, NOW_MS);
+    // Another account's reading, or none, is not used.
+    assert!(parse_saved_usage(saved("b-2").as_bytes()).is_none());
+    assert!(parse_saved_usage(&br#"{"oauthAccount":{"accountUuid":"a-1"}}"#[..]).is_none());
+}
+
+#[test]
+fn local_readings_come_first_and_the_newest_wins() {
+    let dir = temp_claude_dir("local").join(".claude");
+    std::fs::create_dir_all(dir.join("statusline")).unwrap();
+    let now = crate::account_usage::worker::now_ms();
+    std::fs::write(
+        dir.join("statusline").join(".usage-cache.json"),
+        format!(r#"{{"fiveHour":40,"fiveHourResets":{}}}"#, now + HOUR_MS),
+    )
+    .unwrap();
+    // Claude Code's saved reading, beside the Claude folder, five minutes old.
+    std::fs::write(
+        dir.parent().unwrap().join(".claude.json"),
+        format!(
+            r#"{{"oauthAccount":{{"accountUuid":"a"}},"cachedUsageUtilization":{{"fetchedAtMs":{},"accountUuid":"a","utilization":{{"five_hour":{{"utilization":30,"resets_at":"2099-01-01T00:00:00Z"}}}}}}}}"#,
+            now - 5 * MINUTE_MS
+        ),
+    )
+    .unwrap();
+    let calls = Arc::new(Mutex::new(0));
+    struct Count(Arc<Mutex<u32>>);
+    impl Fetch for Count {
+        fn fetch(&mut self, _token: &SecretString) -> FetchOutcome {
+            *self.0.lock().unwrap() += 1;
+            FetchOutcome::default()
+        }
+    }
+    let mut reader = ClaudeReader::with_fetcher(&dir, true, Box::new(Count(calls.clone())));
+    // The statusline cache was just written, so it is newer than the saved one.
+    let reading = reader.poll(now);
+    assert_eq!(reading.via, Some(UsageVia::Statusline));
+    assert_eq!(*calls.lock().unwrap(), 0);
+    std::fs::remove_file(dir.join("statusline").join(".usage-cache.json")).unwrap();
+    let reading = reader.poll(now);
+    assert_eq!(reading.via, Some(UsageVia::Saved));
+    assert_eq!(reading.windows[0].reading.t_ms, now - 5 * MINUTE_MS);
+    assert_eq!(*calls.lock().unwrap(), 0);
+    // Turned off: neither is read.
+    reader.set_statusline_cache(false);
+    assert!(reader.read_local(now).is_none());
 }

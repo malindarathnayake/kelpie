@@ -9,6 +9,7 @@ pub mod forecast;
 pub mod history;
 pub mod lease;
 pub mod sources;
+pub mod statusline;
 pub mod worker;
 
 pub use worker::{off_document, AccountUsageWorker, UsageSettings};

@@ -1140,7 +1140,8 @@ impl Default for HostFactsConfig {
 
 /// Account usage meter (Claude, Codex and agy plan limits). Opt-in.
 ///
-/// The server keys (`enabled`, `agents`, `poll_interval_secs`) are read by the
+/// The server keys (`enabled`, `agents`, `poll_interval_secs`,
+/// `check_now_cooldown_secs`) are read by the
 /// server's collector and reload live; `glyphs` and `tab_bar` are client
 /// presentation keys. A bad `[usage]` section never resets the rest of the
 /// config: at startup it leaves usage off, on live reload it keeps the current
@@ -1153,9 +1154,14 @@ pub struct UsageConfig {
     pub enabled: bool,
     /// Sources to read: any of "claude", "codex", "agy". Unknown names are ignored.
     pub agents: Vec<String>,
-    /// Claude and agy check interval in seconds while a Kelpie window is attached;
-    /// clamped to 180..=3600. Default: 300.
+    /// Least time in seconds between calls to Claude's usage endpoint while a
+    /// Kelpie window is attached. The endpoint is called only when no local
+    /// reading (statusline cache, Claude Code's saved reading) is fresh;
+    /// clamped to 180..=3600. Default: 900.
     pub poll_interval_secs: u64,
+    /// After "check now" (`r` in settings › usage), the result is reused for this
+    /// many seconds before another forced check; clamped to 60..=600. Default: 60.
+    pub check_now_cooldown_secs: u64,
     /// Agent marks in the meter. Default: "unicode".
     pub glyphs: UsageGlyphs,
     /// Show the compact meter at the right of the tab bar. Default: true.
@@ -1203,9 +1209,12 @@ pub enum UsageGlyphs {
     Ascii,
 }
 
-pub const USAGE_POLL_INTERVAL_DEFAULT_SECS: u64 = 300;
+pub const USAGE_POLL_INTERVAL_DEFAULT_SECS: u64 = 900;
 pub const USAGE_POLL_INTERVAL_MIN_SECS: u64 = 180;
 pub const USAGE_POLL_INTERVAL_MAX_SECS: u64 = 3600;
+pub const USAGE_CHECK_NOW_COOLDOWN_DEFAULT_SECS: u64 = 60;
+pub const USAGE_CHECK_NOW_COOLDOWN_MIN_SECS: u64 = 60;
+pub const USAGE_CHECK_NOW_COOLDOWN_MAX_SECS: u64 = 600;
 
 impl Default for UsageConfig {
     fn default() -> Self {
@@ -1216,6 +1225,7 @@ impl Default for UsageConfig {
                 .map(|agent| agent.as_str().to_string())
                 .collect(),
             poll_interval_secs: USAGE_POLL_INTERVAL_DEFAULT_SECS,
+            check_now_cooldown_secs: USAGE_CHECK_NOW_COOLDOWN_DEFAULT_SECS,
             glyphs: UsageGlyphs::Unicode,
             tab_bar: true,
             claude_statusline_cache: true,
@@ -1274,6 +1284,13 @@ impl UsageConfig {
             .clamp(USAGE_POLL_INTERVAL_MIN_SECS, USAGE_POLL_INTERVAL_MAX_SECS)
     }
 
+    pub fn effective_check_now_cooldown_secs(&self) -> u64 {
+        self.check_now_cooldown_secs.clamp(
+            USAGE_CHECK_NOW_COOLDOWN_MIN_SECS,
+            USAGE_CHECK_NOW_COOLDOWN_MAX_SECS,
+        )
+    }
+
     pub fn diagnostics(&self) -> Vec<String> {
         let mut diagnostics = self.load_diagnostics.clone();
         for name in &self.agents {
@@ -1288,6 +1305,13 @@ impl UsageConfig {
                 "usage.poll_interval_secs = {} is outside {USAGE_POLL_INTERVAL_MIN_SECS}..={USAGE_POLL_INTERVAL_MAX_SECS}; using {}",
                 self.poll_interval_secs,
                 self.effective_poll_interval_secs()
+            ));
+        }
+        if self.effective_check_now_cooldown_secs() != self.check_now_cooldown_secs {
+            diagnostics.push(format!(
+                "usage.check_now_cooldown_secs = {} is outside {USAGE_CHECK_NOW_COOLDOWN_MIN_SECS}..={USAGE_CHECK_NOW_COOLDOWN_MAX_SECS}; using {}",
+                self.check_now_cooldown_secs,
+                self.effective_check_now_cooldown_secs()
             ));
         }
         diagnostics

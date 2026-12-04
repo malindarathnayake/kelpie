@@ -1499,8 +1499,14 @@
         {
           "key": "usage.poll_interval_secs",
           "type": "integer",
-          "default": "300",
-          "description": "Claude and agy check interval in seconds while a Kelpie window is attached; clamped to 180..=3600."
+          "default": "900",
+          "description": "Least time in seconds between calls to Claude's usage endpoint while a Kelpie window is attached. The endpoint is called only when no local reading is fresh (the statusline cache `kelpie statusline` writes, or Claude Code's saved reading); clamped to 180..=3600."
+        },
+        {
+          "key": "usage.check_now_cooldown_secs",
+          "type": "integer",
+          "default": "60",
+          "description": "After \"check now\" (`r` in settings › usage), the result is reused for this many seconds before another forced check; clamped to 60..=600."
         },
         {
           "key": "usage.glyphs",
@@ -1522,7 +1528,7 @@
           "key": "usage.claude_statusline_cache",
           "type": "boolean",
           "default": "true",
-          "description": "When a Claude Code statusline script keeps a usage cache at `statusline/.usage-cache.json` in the Claude config folder and it is fresh, read it instead of calling the usage endpoint."
+          "description": "Read Claude's local readings before calling the usage endpoint: the statusline cache at `statusline/.usage-cache.json` in the Claude config folder (written by `kelpie statusline` or another script) and the last reading Claude Code saved in `.claude.json`, when either is under 15 minutes old."
         }
       ]
     },

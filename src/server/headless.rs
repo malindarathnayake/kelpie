@@ -3304,10 +3304,6 @@ impl HeadlessServer {
             false
         };
 
-        // Fork: API requests report agent states and close panes outside the
-        // notification hook; keep the usage worker's working flags current.
-        self.sync_all_account_usage_working();
-
         // Forward notifications for effective pane state changes that occurred
         // during the API request. Hook authority is already folded into
         // pane.state, so raw hook transitions must not produce separate sounds.

@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,9 +29,12 @@ use crate::protocol::account_usage::{
 
 const CODEX_INTERVAL_MS: i64 = MINUTE_MS;
 const DETACHED_INTERVAL_MS: i64 = 30 * MINUTE_MS;
-/// §15.7: Claude and agy while an agent of that kind is working.
-const WORKING_INTERVAL_MS: i64 = 3 * MINUTE_MS;
-const MANUAL_REFRESH_MIN_MS: i64 = MINUTE_MS;
+/// agy `/usage` starts no model turn and costs no quota.
+const AGY_INTERVAL_MS: i64 = 5 * MINUTE_MS;
+/// Claude's beat: its local readings (statusline cache, Claude Code's saved
+/// reading) cost no request and are looked at this often; the endpoint is
+/// called only when the [`NetworkGate`] allows.
+const LOCAL_INTERVAL_MS: i64 = MINUTE_MS;
 const FOLLOWER_INTERVAL_MS: i64 = lease::FOLLOWER_INTERVAL.as_millis() as i64;
 /// Upper bound on one wait, so time-driven forecast changes are published.
 const MAX_WAIT_MS: i64 = MINUTE_MS;
@@ -71,6 +74,7 @@ pub fn off_document() -> UsageDocument {
 pub struct UsageSettings {
     pub agents: Vec<UsageAgent>,
     pub poll_interval_ms: i64,
+    pub check_now_cooldown_ms: i64,
     pub statusline_cache: bool,
 }
 
@@ -82,6 +86,9 @@ impl UsageSettings {
             poll_interval_ms: i64::try_from(config.effective_poll_interval_secs())
                 .unwrap_or(i64::MAX / 1000)
                 * 1000,
+            check_now_cooldown_ms: i64::try_from(config.effective_check_now_cooldown_secs())
+                .unwrap_or(i64::MAX / 1000)
+                * 1000,
             statusline_cache: config.claude_statusline_cache,
         })
     }
@@ -90,6 +97,17 @@ impl UsageSettings {
 /// The readers, behind a trait so tests inject fakes.
 pub trait Sources: Send {
     fn poll(&mut self, agent: UsageAgent, now_ms: i64, zone: &dyn LocalZone) -> SourceReading;
+    /// Claude: a fresh local reading, else the endpoint when `network`
+    /// allows; `None` when neither. Other agents always poll.
+    fn poll_gated(
+        &mut self,
+        agent: UsageAgent,
+        now_ms: i64,
+        zone: &dyn LocalZone,
+        network: bool,
+    ) -> Option<SourceReading> {
+        (network || agent != UsageAgent::Claude).then(|| self.poll(agent, now_ms, zone))
+    }
     /// Applies reloaded settings; a reload also lifts the agy spend latch.
     fn configure(&mut self, settings: &UsageSettings);
 }
@@ -121,6 +139,19 @@ impl SystemSources {
 }
 
 impl Sources for SystemSources {
+    fn poll_gated(
+        &mut self,
+        agent: UsageAgent,
+        now_ms: i64,
+        zone: &dyn LocalZone,
+        network: bool,
+    ) -> Option<SourceReading> {
+        match (agent, &mut self.claude) {
+            (UsageAgent::Claude, Some(reader)) => reader.poll_gated(now_ms, network),
+            _ => Some(self.poll(agent, now_ms, zone)),
+        }
+    }
+
     fn poll(&mut self, agent: UsageAgent, now_ms: i64, zone: &dyn LocalZone) -> SourceReading {
         match agent {
             UsageAgent::Claude => match &mut self.claude {
@@ -196,8 +227,6 @@ struct Shared {
     control: Mutex<Control>,
     wake: Condvar,
     subscribers: AtomicUsize,
-    claude_working: AtomicBool,
-    agy_working: AtomicBool,
 }
 
 impl Shared {
@@ -265,8 +294,6 @@ impl AccountUsageWorker {
             control: Mutex::new(Control::default()),
             wake: Condvar::new(),
             subscribers: AtomicUsize::new(0),
-            claude_working: AtomicBool::new(false),
-            agy_working: AtomicBool::new(false),
         });
         let thread_shared = shared.clone();
         let thread_settings = settings.clone();
@@ -290,15 +317,6 @@ impl AccountUsageWorker {
 
     pub fn set_subscribers(&self, count: usize) {
         if self.shared.subscribers.swap(count, Ordering::Relaxed) != count {
-            self.shared.poke(|_| {});
-        }
-    }
-
-    /// §15.7: whether a Claude or agy agent is working on this server.
-    pub fn set_working(&self, claude: bool, agy: bool) {
-        let claude_changed = self.shared.claude_working.swap(claude, Ordering::Relaxed) != claude;
-        let agy_changed = self.shared.agy_working.swap(agy, Ordering::Relaxed) != agy;
-        if claude_changed || agy_changed {
             self.shared.poke(|_| {});
         }
     }
@@ -364,6 +382,9 @@ struct SourceState {
     fixed_due_ms: Option<i64>,
     /// Forced check (start, manual refresh, reload).
     forced: bool,
+    /// When this source was last polled, whether or not it read anything;
+    /// sets the next beat (Claude polls every minute without a new reading).
+    polled_at_ms: Option<i64>,
     /// Consecutive failures per backoff family (§8), reset by a success.
     failures: [u32; 2],
     jitter: f64,
@@ -382,6 +403,7 @@ impl SourceState {
             observed_at_ms: None,
             fixed_due_ms: None,
             forced: true,
+            polled_at_ms: None,
             failures: [0; 2],
             jitter: 1.0,
             windows: Vec::new(),
@@ -404,15 +426,12 @@ impl SourceState {
         if let Some(due) = self.fixed_due_ms {
             return due;
         }
-        let base = pace.ok_interval_ms(self.agent);
-        // The working interval is a floor (§15.7): jitter only lengthens it.
-        let jitter = if base == WORKING_INTERVAL_MS {
-            self.jitter.max(1.0)
-        } else {
-            self.jitter
-        };
-        let interval = base as f64 * jitter;
-        self.checked_at_ms.unwrap_or(i64::MIN / 2) + interval as i64
+        // The interval is a floor: jitter only lengthens it.
+        let interval = pace.ok_interval_ms(self.agent) as f64 * self.jitter.max(1.0);
+        self.polled_at_ms
+            .max(self.checked_at_ms)
+            .unwrap_or(i64::MIN / 2)
+            + interval as i64
     }
 
     fn window_index(&mut self, meta: &WindowReading) -> usize {
@@ -511,23 +530,17 @@ impl SourceState {
 struct Pace {
     poll_interval_ms: i64,
     watching: bool,
-    claude_working: bool,
-    agy_working: bool,
 }
 
 impl Pace {
+    /// Claude and agy are checked on the configured interval only; working
+    /// agents do not speed it up, so a busy account is not asked more often.
     fn ok_interval_ms(&self, agent: UsageAgent) -> i64 {
-        let working = match agent {
-            UsageAgent::Codex => return CODEX_INTERVAL_MS,
-            UsageAgent::Claude => self.claude_working,
-            UsageAgent::Agy => self.agy_working,
-        };
-        if !self.watching {
-            DETACHED_INTERVAL_MS
-        } else if working {
-            WORKING_INTERVAL_MS.min(self.poll_interval_ms)
-        } else {
-            self.poll_interval_ms
+        match agent {
+            UsageAgent::Codex => CODEX_INTERVAL_MS,
+            _ if !self.watching => DETACHED_INTERVAL_MS,
+            UsageAgent::Agy => AGY_INTERVAL_MS,
+            UsageAgent::Claude => LOCAL_INTERVAL_MS,
         }
     }
 }
@@ -562,6 +575,93 @@ fn failure_family(status: UsageStatus) -> Option<usize> {
         UsageStatus::RateLimited => Some(0),
         UsageStatus::Unavailable | UsageStatus::Offline | UsageStatus::Error => Some(1),
         _ => None,
+    }
+}
+
+/// A local Claude reading: it cost no request.
+fn is_local(reading: &SourceReading) -> bool {
+    matches!(reading.via, Some(UsageVia::Statusline | UsageVia::Saved))
+}
+
+impl SourceState {
+    /// Whether `reading` has an observation newer than every shown one.
+    fn is_newer(&self, reading: &SourceReading) -> bool {
+        let newest = reading.windows.iter().map(|w| w.reading.t_ms).max();
+        let shown = self
+            .windows
+            .iter()
+            .filter_map(|w| w.tracker.latest())
+            .map(|r| r.t_ms)
+            .max();
+        newest.is_some() && newest > shown
+    }
+}
+
+/// Claude's usage endpoint allows few calls per account, shared with every
+/// Claude Code session. Every call waits for this gate: the configured
+/// least interval since the last call (the "check now" cooldown when
+/// forced) and any failure wait (`Retry-After`, a backoff).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct NetworkGate {
+    #[serde(default)]
+    last_ms: Option<i64>,
+    #[serde(default)]
+    wait_until_ms: Option<i64>,
+    #[serde(default)]
+    failures: [u32; 2],
+    /// The endpoint path's last failure, shown while its wait runs.
+    #[serde(default)]
+    status: Option<UsageStatus>,
+}
+
+impl NetworkGate {
+    fn allows(&self, now: i64, min_ms: i64, forced: bool, cooldown_ms: i64) -> bool {
+        if self.wait_until_ms.is_some_and(|until| now < until) {
+            return false;
+        }
+        let Some(last) = self.last_ms else {
+            return true;
+        };
+        let since = (now - last).max(0);
+        since >= min_ms || (forced && since >= cooldown_ms)
+    }
+
+    /// The failure whose wait is still running.
+    fn waiting_status(&self, now: i64) -> Option<UsageStatus> {
+        self.status
+            .filter(|_| self.wait_until_ms.is_some_and(|until| now < until))
+    }
+
+    /// When the next unforced call may go out.
+    fn next_ms(&self, min_ms: i64) -> Option<i64> {
+        let after_last = self.last_ms.map(|last| last.saturating_add(min_ms));
+        after_last.max(self.wait_until_ms)
+    }
+
+    /// A reading from the endpoint path (a call, or a login problem found
+    /// before one): failures step their backoff; jitter only lengthens it.
+    fn record(&mut self, reading: &SourceReading, now: i64, jitter: f64) {
+        if reading.via == Some(UsageVia::Network) {
+            self.last_ms = Some(now);
+        }
+        match failure_family(reading.status) {
+            Some(family) => self.failures[family] = self.failures[family].saturating_add(1),
+            None if reading.status == UsageStatus::Ok => self.failures = [0; 2],
+            None => {}
+        }
+        let count = failure_family(reading.status).map_or(0, |family| self.failures[family]);
+        self.status = (reading.status != UsageStatus::Ok).then_some(reading.status);
+        self.wait_until_ms = backoff_ms(reading.status, count, reading.retry_after_secs)
+            .map(|delay| now.saturating_add((delay as f64 * jitter.max(1.0)) as i64));
+    }
+
+    /// From `latest.json`: times past now plus the longest wait are dropped.
+    fn restored(mut self, now: i64) -> Self {
+        let bound = |at: Option<i64>, max: i64| at.filter(|at| *at <= now + max);
+        self.last_ms = bound(self.last_ms, MINUTE_MS);
+        self.wait_until_ms = bound(self.wait_until_ms, 2 * HOUR_MS);
+        self.failures = self.failures.map(|count| count.min(16));
+        self
     }
 }
 
@@ -605,6 +705,15 @@ struct Worker {
     next_compact_ms: i64,
     published: Option<Vec<UsageSource>>,
     notify_pending: bool,
+    /// Every call to Claude's usage endpoint goes through this; local
+    /// readings never change it, and it outlives reloads and restarts.
+    claude_net: NetworkGate,
+    /// The owner pressed "check now": the next Claude beat may use the
+    /// cooldown instead of the least interval. Start, reload and takeover
+    /// force a beat too, but never this.
+    check_now: bool,
+    /// When "check now" last let an endpoint call through.
+    check_now_at_ms: Option<i64>,
 }
 
 impl Worker {
@@ -629,6 +738,9 @@ impl Worker {
             next_compact_ms: 0,
             published: None,
             notify_pending: false,
+            claude_net: NetworkGate::default(),
+            check_now: false,
+            check_now_at_ms: None,
         }
     }
 
@@ -700,11 +812,6 @@ impl Worker {
         Pace {
             poll_interval_ms: self.settings.poll_interval_ms,
             watching: lease::someone_watching(subscribers, demand),
-            // A follower does not poll: its staleness follows the holder's
-            // normal cadence, which its working agents do not speed up.
-            claude_working: self.role() == Role::Holder
-                && shared.claude_working.load(Ordering::Relaxed),
-            agy_working: self.role() == Role::Holder && shared.agy_working.load(Ordering::Relaxed),
         }
     }
 
@@ -743,13 +850,22 @@ impl Worker {
         self.settings = settings;
     }
 
-    /// §8: honoured when the last check is a minute old and the source is
-    /// not inside a rate-limit wait.
+    /// §8: "check now" is honoured when the last check is older than the
+    /// configured cooldown and the source is not inside a rate-limit wait;
+    /// inside the cooldown the last result stands.
     fn force_refresh(&mut self, now: i64) {
         for state in &mut self.states {
+            // Claude's endpoint calls go through its gate, which applies the
+            // cooldown and every wait; a forced beat only looks now.
+            if state.agent == UsageAgent::Claude {
+                state.forced = true;
+                self.check_now = true;
+                continue;
+            }
             let recent = state
                 .checked_at_ms
-                .is_some_and(|at| now - at < MANUAL_REFRESH_MIN_MS && at <= now);
+                // A check stamped after `now` (clock moved back) counts as recent.
+                .is_some_and(|at| at > now || now - at < self.settings.check_now_cooldown_ms);
             let waiting = state.status == UsageStatus::RateLimited
                 && state.fixed_due_ms.is_some_and(|due| now < due);
             if !recent && !waiting && state.status != UsageStatus::SpentTokens {
@@ -767,11 +883,19 @@ impl Worker {
     /// A clock moved backwards must not hold a source's next check far in
     /// the future.
     fn clamp_future_checks(&mut self, now: i64) {
-        for state in &mut self.states {
-            if state.checked_at_ms.is_some_and(|at| at > now + MINUTE_MS) {
-                state.checked_at_ms = Some(now);
+        let future = |at: &mut Option<i64>| {
+            if at.is_some_and(|t| t > now + MINUTE_MS) {
+                *at = Some(now);
             }
+        };
+        for state in &mut self.states {
+            future(&mut state.checked_at_ms);
+            future(&mut state.polled_at_ms);
         }
+        // A call stamped in the future counts as made now: the least
+        // interval starts again rather than being skipped.
+        future(&mut self.claude_net.last_ms);
+        future(&mut self.check_now_at_ms);
     }
 
     fn try_lease(&mut self, now: i64) {
@@ -812,6 +936,7 @@ impl Worker {
     fn poll_due(&mut self, shared: &Shared, pace: &Pace) {
         let mut lines = Vec::new();
         let mut polled = false;
+        let mut network_recorded = false;
         for index in 0..self.states.len() {
             {
                 let control = lock(&shared.control);
@@ -824,11 +949,59 @@ impl Worker {
                 continue;
             }
             let agent = self.states[index].agent;
-            let reading = self.sources.poll(agent, now_ms(), &self.zone);
+            let cooldown = self.settings.check_now_cooldown_ms;
+            // "Check now" is honoured once per cooldown, counted from the
+            // last press that was let through as well as the last call.
+            let check_now = agent == UsageAgent::Claude
+                && std::mem::take(&mut self.check_now)
+                && self
+                    .check_now_at_ms
+                    .is_none_or(|at| at > now || now - at >= cooldown);
+            let network = agent != UsageAgent::Claude
+                || self
+                    .claude_net
+                    .allows(now, self.settings.poll_interval_ms, check_now, cooldown);
+            if check_now && network {
+                self.check_now_at_ms = Some(now);
+            }
+            let reading = self
+                .sources
+                .poll_gated(agent, now_ms(), &self.zone, network);
             let jitter = self.jitter.next();
             let now = now_ms();
+            let state = &mut self.states[index];
+            state.polled_at_ms = Some(now);
+            state.forced = false;
+            // Nothing fresh and the endpoint not due: the next beat looks
+            // again. While a failure wait runs, that failure is the state, so
+            // an expired local reading does not read as current.
+            let Some(reading) = reading else {
+                if let Some(status) = self.claude_net.waiting_status(now) {
+                    if state.status != status {
+                        state.status = status;
+                        state.via = None;
+                        polled = true;
+                    }
+                }
+                continue;
+            };
+            if agent == UsageAgent::Claude {
+                if is_local(&reading) {
+                    // An older local reading never replaces a newer one.
+                    if !state.is_newer(&reading) {
+                        continue;
+                    }
+                } else {
+                    self.claude_net.record(&reading, now, jitter);
+                    // Saved at once: a takeover after a crash keeps the wait.
+                    network_recorded = true;
+                }
+            }
             lines.extend(self.states[index].apply(reading, now, jitter));
             polled = true;
+            if std::mem::take(&mut network_recorded) {
+                self.write_latest(pace);
+            }
         }
         let now = now_ms();
         if !lines.is_empty() {
@@ -900,10 +1073,18 @@ impl Worker {
     fn write_latest(&self, pace: &Pace) {
         let file = LatestFile {
             v: LATEST_VERSION,
+            claude_net: Some(self.claude_net.clone()),
             sources: self
                 .states
                 .iter()
-                .map(|state| LatestSource::from_state(state, pace))
+                .map(|state| {
+                    let mut stored = LatestSource::from_state(state, pace);
+                    // A follower advertises Claude's next endpoint call.
+                    if state.agent == UsageAgent::Claude && state.status != UsageStatus::Ok {
+                        stored.next_ms = self.claude_net.next_ms(self.settings.poll_interval_ms);
+                    }
+                    stored
+                })
                 .collect(),
         };
         let Ok(mut bytes) = serde_json::to_vec(&file) else {
@@ -947,6 +1128,25 @@ impl Worker {
             return;
         }
         self.latest_modified = modified;
+        if at_start {
+            match file.claude_net {
+                Some(gate) => self.claude_net = gate.restored(now),
+                // Written by an older build: its Claude wait becomes the gate's.
+                None => {
+                    if let Some(claude) = file.sources.iter().find(|s| s.a == "claude") {
+                        self.claude_net = NetworkGate {
+                            last_ms: claude.checked_ms,
+                            wait_until_ms: claude
+                                .next_ms
+                                .filter(|_| failure_family(claude.status).is_some()),
+                            failures: [0; 2],
+                            status: Some(claude.status).filter(|s| *s != UsageStatus::Ok),
+                        }
+                        .restored(now);
+                    }
+                }
+            }
+        }
         for source in file.sources {
             let Some(agent) = UsageAgent::parse(&source.a) else {
                 continue;
@@ -981,7 +1181,22 @@ impl Worker {
         let mut out = Vec::new();
         for state in &mut self.states {
             state.forget_old_windows(now);
-            out.extend(source_documents(state, pace, now, zone));
+            let mut sources = source_documents(state, pace, now, zone);
+            if state.agent == UsageAgent::Claude
+                && state.status != UsageStatus::Ok
+                && self.lease.is_some()
+            {
+                // The next check that matters is the next endpoint call; a
+                // follower shows the holder's, from latest.json.
+                let next = self
+                    .claude_net
+                    .next_ms(self.settings.poll_interval_ms)
+                    .map_or(now, |next| next.clamp(now, now + 30 * DAY_MS));
+                for source in &mut sources {
+                    source.next_check_at_ms = Some(wire(next));
+                }
+            }
+            out.extend(sources);
         }
         trim_to_limit(&mut out);
         out
@@ -1003,6 +1218,7 @@ impl SourceState {
                 status = status_name(reading.status),
                 source = match reading.via {
                     Some(UsageVia::Statusline) => "statusline",
+                    Some(UsageVia::Saved) => "saved",
                     _ => "network",
                 },
                 "account_usage.claude.read"
@@ -1019,8 +1235,10 @@ impl SourceState {
             None if reading.status == UsageStatus::Ok => self.failures = [0; 2],
             None => {}
         }
+        // Claude's waits live in its network gate; its beat never stops.
         self.fixed_due_ms = if (self.status == UsageStatus::Ok && self.polled())
             || self.agent == UsageAgent::Codex
+            || self.agent == UsageAgent::Claude
         {
             None
         } else {
@@ -1054,7 +1272,7 @@ impl SourceState {
         // leaves out (Fable marked inactive) is gone.
         if self.status == UsageStatus::Ok
             && self.agent == UsageAgent::Claude
-            && self.via != Some(UsageVia::Statusline)
+            && self.via == Some(UsageVia::Network)
         {
             self.windows
                 .retain(|w| reading.windows.iter().any(|r| r.id == w.meta.id));
@@ -1101,7 +1319,13 @@ fn source_documents(
     zone: &dyn LocalZone,
 ) -> Vec<UsageSource> {
     let polled = state.polled();
-    let stale_after_ms = polled.then(|| 2 * pace.ok_interval_ms(state.agent) + MINUTE_MS);
+    // Claude's beat is a minute, but a reading is expected only as often as
+    // the endpoint may be called.
+    let interval = match state.agent {
+        UsageAgent::Claude if pace.watching => pace.poll_interval_ms,
+        agent => pace.ok_interval_ms(agent),
+    };
+    let stale_after_ms = polled.then(|| 2 * interval + MINUTE_MS);
     // A failed check makes every reading stale at once (D7).
     let healthy = matches!(state.status, UsageStatus::Ok)
         || (!polled && state.status == UsageStatus::Checking);
@@ -1250,6 +1474,8 @@ struct LatestFile {
     v: u8,
     #[serde(default)]
     sources: Vec<LatestSource>,
+    #[serde(default)]
+    claude_net: Option<NetworkGate>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1366,7 +1592,9 @@ impl LatestSource {
                 _ if self.status == UsageStatus::SpentTokens => {}
                 Some(next) if next > now => {
                     state.forced = false;
-                    if self.status != UsageStatus::Ok || state.agent == UsageAgent::Codex {
+                    if (self.status != UsageStatus::Ok || state.agent == UsageAgent::Codex)
+                        && state.agent != UsageAgent::Claude
+                    {
                         state.fixed_due_ms = Some(next.min(now + HOUR_MS));
                     }
                 }

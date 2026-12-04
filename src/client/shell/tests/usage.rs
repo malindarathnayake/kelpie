@@ -382,7 +382,7 @@ fn usage_sidebar_blocks_match_the_owner_mockup() {
     assert_eq!(
         lines,
         [
-            "✻ Claude",
+            "✻ Claude           never",
             "  rate-limited",
             "  next check 18:24",
             "",
@@ -390,7 +390,7 @@ fn usage_sidebar_blocks_match_the_owner_mockup() {
             "  wk █─────────────   9%",
             &lines[6],
             "",
-            "↥ agy  Gemini Models",
+            "↥ agy  Gemini Models now",
             "  5h ████████──────  56%",
             "  86% at reset",
             "  wk █████████████─  99%",
@@ -431,16 +431,16 @@ fn usage_sidebar_states_and_messages() {
     assert_eq!(
         sidebar_lines(&doc, 24),
         [
-            "✻ Claude",
+            "✻ Claude         30m ago",
             "  5h ──────────────   --",
             "  awaiting reading",
             "  wk ██████──────── ~41%",
             "  stale 30m ago",
             "",
-            "⌬ Codex",
+            "⌬ Codex            never",
             "  no Codex sessions",
             "",
-            "↥ agy",
+            "↥ agy              never",
             "  spent tokens; off",
         ]
     );

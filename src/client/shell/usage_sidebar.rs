@@ -189,6 +189,22 @@ fn retry_time(at_ms: u64, now_ms: u64, offset_ms: i64) -> String {
     }
 }
 
+/// A failed check on a source that has readings to lose: its state is
+/// shown with when the last good reading was collected.
+pub(super) fn collects(status: UsageStatus) -> bool {
+    matches!(
+        status,
+        UsageStatus::RateLimited
+            | UsageStatus::Unavailable
+            | UsageStatus::Offline
+            | UsageStatus::Error
+            | UsageStatus::Unknown
+            | UsageStatus::FormatChanged
+            | UsageStatus::AuthRejected
+            | UsageStatus::KeychainDenied
+    )
+}
+
 fn agent_name(agent: UsageSourceAgent) -> &'static str {
     match agent {
         UsageSourceAgent::Claude => "Claude",
@@ -239,11 +255,25 @@ impl Lines<'_> {
         }
     }
 
-    /// `left` with `right` flush right when both fit.
-    fn header(&mut self, left: Vec<(String, Style)>, right: Option<String>) {
+    /// `left` with the first of `rights` that fits beside it flush right;
+    /// when none fits whole, the last is kept and the left text is cut.
+    fn header(&mut self, left: Vec<(String, Style)>, rights: Vec<String>) {
+        let left_cells: usize = left.iter().map(|(t, _)| display_width(t) as usize).sum();
+        let right = rights
+            .iter()
+            .find(|r| left_cells + 1 + display_width(r) as usize <= self.width)
+            .or(rights.last())
+            .cloned();
+        let reserve = right
+            .as_ref()
+            .map_or(0, |right| display_width(right) as usize + 1);
         let mut line = MeterTier::default();
-        for (text, style) in left {
-            let room = self.width.saturating_sub(line.width as usize);
+        for (index, (text, style)) in left.into_iter().enumerate() {
+            let mut room = self.width.saturating_sub(line.width as usize);
+            // The agent name itself is never cut for the age.
+            if index > 0 {
+                room = room.saturating_sub(reserve);
+            }
             line.push(super::usage_panel::ellipsize(&text, room), style);
         }
         if let Some(right) = right {
@@ -444,10 +474,31 @@ pub(super) fn build_sidebar(
                 left.push((format!("  {scope}"), styles.text));
             }
             agy_missing_shown |= agent == UsageSourceAgent::Agy && !installed;
-            let right = (agent == UsageSourceAgent::Codex && !windows.is_empty())
-                .then_some(source.observed_at_ms)
-                .flatten()
-                .map(|at| age(now_ms.saturating_sub(at)));
+            // When this agent's numbers were last collected: the newest good
+            // reading, kept through failed checks; `never` before the first.
+            // The shown windows' own times first: an agy group keeps its
+            // reading time when another group of the same agent is newer.
+            let collected = windows
+                .iter()
+                .map(|w| w.observed_at_ms)
+                .max()
+                .or(source.observed_at_ms)
+                .or(match source.status {
+                    UsageStatus::Ok => source.checked_at_ms,
+                    _ => None,
+                });
+            // Widest first: `5m ago`, then `5m` before the group name is cut.
+            let right = match collected {
+                Some(at) => {
+                    let full = age(now_ms.saturating_sub(at));
+                    let short = full.trim_end_matches(" ago").to_string();
+                    vec![full, short]
+                }
+                None if installed && source.status != UsageStatus::Checking => {
+                    vec!["never".to_string()]
+                }
+                None => Vec::new(),
+            };
             lines.header(left, right);
             if let Some(text) =
                 status.filter(|_| source.status != UsageStatus::Checking || windows.is_empty())
@@ -477,10 +528,18 @@ pub(super) fn build_sidebar(
     let newest = document
         .sources
         .iter()
-        .filter_map(|source| match source.status {
-            UsageStatus::Ok => source.checked_at_ms,
-            _ if source.agent != UsageSourceAgent::Codex => source.observed_at_ms,
-            _ => None,
+        // When the newest numbers were collected, as each heading shows it.
+        .filter_map(|source| {
+            source
+                .windows
+                .iter()
+                .map(|w| w.observed_at_ms)
+                .max()
+                .or(source.observed_at_ms)
+                .or(match source.status {
+                    UsageStatus::Ok => source.checked_at_ms,
+                    _ => None,
+                })
         })
         .max();
     Some(UsageSidebar {

@@ -299,9 +299,32 @@ fn status_text(source: &UsageSource, state: &UsagePanelState, now_ms: u64) -> St
     };
     let detail = source.detail.as_deref().unwrap_or("unknown");
     let since = |at: Option<u64>| at.map(|at| age_text(now_ms.saturating_sub(at)));
+    let text = status_only(source, state, &next, detail, &since);
+    if super::usage_sidebar::collects(source.status) {
+        let newest_window = source.windows.iter().map(|w| w.observed_at_ms).max();
+        let last = match since(newest_window.or(source.observed_at_ms)) {
+            Some(age) => format!("last reading {age}"),
+            None => "no reading yet".into(),
+        };
+        return format!("{text} · {last}");
+    }
+    text
+}
+
+fn status_only(
+    source: &UsageSource,
+    state: &UsagePanelState,
+    next: &dyn Fn() -> String,
+    detail: &str,
+    since: &dyn Fn(Option<u64>) -> Option<String>,
+) -> String {
     match source.status {
         UsageStatus::Ok if source.agent == UsageSourceAgent::Codex => format!(
             "from last session {}",
+            since(source.observed_at_ms).unwrap_or_else(|| "unknown".into())
+        ),
+        UsageStatus::Ok if source.via == Some(UsageVia::Saved) => format!(
+            "from Claude Code's last usage check, {}",
             since(source.observed_at_ms).unwrap_or_else(|| "unknown".into())
         ),
         UsageStatus::Ok if source.via == Some(UsageVia::Statusline) => format!(
@@ -731,7 +754,7 @@ pub(super) fn panel_lines(
     }
     body.push(MeterTier::default());
     text_line(
-        "Claude: plan usage endpoint, every 5 min. Codex: its session logs. agy: agy /usage (free, no quota). Collected by the server, shown only in your Kelpie windows.".into(),
+        "Claude: the statusline cache or Claude Code's last usage check when fresh, else the plan usage endpoint, rarely (usage.poll_interval_secs). Codex: its session logs. agy: agy /usage (free, no quota). Collected by the server, shown only in your Kelpie windows.".into(),
         styles.dim,
         &mut body,
     );
@@ -828,9 +851,9 @@ pub(super) fn render_usage_section(
         draw(buffer, content, y, line);
     }
     let hint_text = if !state.can_toggle() {
-        " r refresh  ↑↓ scroll  tab section"
+        " r check now  ↑↓ scroll  tab section"
     } else {
-        " r refresh  t on/off  ↑↓ scroll  tab section"
+        " r check now  t on/off  ↑↓ scroll  tab section"
     };
     put_text(
         buffer,

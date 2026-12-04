@@ -120,6 +120,8 @@ pub enum UsageSourceAgent {
 pub enum UsageVia {
     Network,
     Statusline,
+    /// The last reading Claude Code saved in `.claude.json`.
+    Saved,
     #[serde(other)]
     Unknown,
 }
