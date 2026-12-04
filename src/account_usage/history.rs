@@ -239,6 +239,14 @@ pub fn write_latest(dir: &Path, content: &[u8]) -> std::io::Result<()> {
     write_atomic(&dir.join(LATEST_FILE), content)
 }
 
+/// A saved account fingerprint: 16 lowercase hex digits, nothing else.
+pub fn is_fingerprint(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// One history sample: `{"v":1,"t":…,"a":"claude","w":"5h","u":62.4,"r":…}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryLine {
@@ -250,6 +258,10 @@ pub struct HistoryLine {
     pub u: f64,
     /// Reset time, Unix seconds.
     pub r: i64,
+    /// Claude: the account's fingerprint, so a restart replays only the
+    /// signed-in account's samples. Never the account id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<String>,
 }
 
 impl HistoryLine {
@@ -262,6 +274,7 @@ impl HistoryLine {
             // Rounded down: a replayed sample never reads higher than it was.
             u: (reading.used * 10.0).floor() / 10.0,
             r: reading.resets_at_ms.div_euclid(1000),
+            k: None,
         }
     }
 
@@ -285,6 +298,7 @@ impl HistoryLine {
             && (0.0..=100.0).contains(&self.u)
             && self.agent().is_some_and(|agent| agent.as_str() == self.a)
             && is_valid_window_id(&self.w)
+            && self.k.as_deref().is_none_or(is_fingerprint)
     }
 
     fn parse(line: &[u8]) -> Option<Self> {
@@ -308,7 +322,8 @@ struct LastAppend {
 #[derive(Debug)]
 pub struct History {
     path: PathBuf,
-    last: HashMap<(String, String), LastAppend>,
+    /// Keyed by agent, window and Claude account fingerprint.
+    last: HashMap<(String, String, Option<String>), LastAppend>,
 }
 
 impl History {
@@ -333,7 +348,7 @@ impl History {
     fn remember(&mut self, line: &HistoryLine) {
         let reading = line.reading();
         self.last.insert(
-            (line.a.clone(), line.w.clone()),
+            (line.a.clone(), line.w.clone(), line.k.clone()),
             LastAppend {
                 t_ms: reading.t_ms,
                 used: reading.used,
@@ -346,7 +361,10 @@ impl History {
     /// minutes passed since the last sample of that window (§5.4).
     pub fn should_append(&self, line: &HistoryLine) -> bool {
         let reading = line.reading();
-        match self.last.get(&(line.a.clone(), line.w.clone())) {
+        match self
+            .last
+            .get(&(line.a.clone(), line.w.clone(), line.k.clone()))
+        {
             None => true,
             Some(last) => {
                 (reading.used - last.used).abs() >= APPEND_MIN_DELTA - 1e-9
@@ -472,10 +490,18 @@ fn compact_lines(lines: Vec<HistoryLine>, now_ms: i64) -> Vec<u8> {
     let thin_before = (now_ms - THIN_AFTER_MS).div_euclid(1000);
     let bucket_secs = THIN_BUCKET_MS / 1000;
     let lines: Vec<HistoryLine> = lines.into_iter().filter(|l| l.t >= keep_after).collect();
-    let mut last_in_bucket: HashMap<(&str, &str, i64), usize> = HashMap::new();
+    let mut last_in_bucket: HashMap<(&str, &str, Option<&str>, i64), usize> = HashMap::new();
     for (index, line) in lines.iter().enumerate() {
         if line.t < thin_before {
-            last_in_bucket.insert((&line.a, &line.w, line.t.div_euclid(bucket_secs)), index);
+            last_in_bucket.insert(
+                (
+                    &line.a,
+                    &line.w,
+                    line.k.as_deref(),
+                    line.t.div_euclid(bucket_secs),
+                ),
+                index,
+            );
         }
     }
     let kept: Vec<Vec<u8>> = lines
@@ -486,6 +512,7 @@ fn compact_lines(lines: Vec<HistoryLine>, now_ms: i64) -> Vec<u8> {
                 || last_in_bucket.get(&(
                     line.a.as_str(),
                     line.w.as_str(),
+                    line.k.as_deref(),
                     line.t.div_euclid(bucket_secs),
                 )) == Some(index)
         })

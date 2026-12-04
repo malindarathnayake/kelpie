@@ -6,7 +6,7 @@
 //! hands it to the server, which sends it only to subscribed shell clients.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -20,6 +20,7 @@ use super::forecast::{
 };
 use super::history::{self, History, HistoryLine};
 use super::lease;
+use super::sources::claude::{read_account_salt, AccountNow, SALT_BYTES, SALT_FILE};
 use super::sources::{SourceReading, WindowReading};
 use crate::config::{UsageAgent, UsageConfig};
 use crate::protocol::account_usage::{
@@ -107,12 +108,20 @@ pub trait Sources: Send {
         now_ms: i64,
         zone: &dyn LocalZone,
         network: bool,
-        _local_after_ms: Option<i64>,
+        _taken: &BTreeMap<String, i64>,
     ) -> Option<SourceReading> {
         (network || agent != UsageAgent::Claude).then(|| self.poll(agent, now_ms, zone))
     }
     /// Applies reloaded settings; a reload also lifts the agy spend latch.
     fn configure(&mut self, settings: &UsageSettings);
+    /// The signed-in Claude account; `None` without a Claude reader.
+    fn claude_account_now(&mut self) -> Option<AccountNow> {
+        None
+    }
+    /// The per-install salt for Claude account fingerprints.
+    fn set_claude_salt(&mut self, _salt: Option<Vec<u8>>) {}
+    /// Statusline figures written before `at_ms` are another account's.
+    fn set_claude_switch_cutoff(&mut self, _at_ms: i64) {}
 }
 
 /// The real readers.
@@ -124,6 +133,52 @@ pub struct SystemSources {
 }
 
 const AGY_RESOLVE_EVERY_MS: i64 = 30 * MINUTE_MS;
+
+/// The per-install salt for Claude account fingerprints, kept in the usage
+/// folder. A new one is written whole to a private temporary file and
+/// linked into place, so two servers starting together agree on one and no
+/// reader sees half a file. `None` when it cannot be read or made: then
+/// nothing about the account is saved.
+fn account_salt(usage_dir: &Path) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let path = usage_dir.join(SALT_FILE);
+    let read = || read_account_salt(usage_dir);
+    if let Some(salt) = read() {
+        return Some(salt);
+    }
+    let seed = format!(
+        "{:?}{}{:p}{:?}",
+        std::time::SystemTime::now(),
+        std::process::id(),
+        &path,
+        std::thread::current().id()
+    );
+    let salt = Sha256::digest(seed.as_bytes()).to_vec();
+    // Named so start-up cleanup removes one a crash left behind.
+    let temp = usage_dir.join(format!(".usage-{SALT_FILE}.{}.tmp", std::process::id()));
+    // A salt of the wrong size was never whole (salts are linked in
+    // complete), so nobody uses it: it is replaced.
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() != SALT_BYTES as u64) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let made = history::open_private(&temp)
+        .and_then(|mut file| {
+            file.set_len(0)?;
+            file.write_all(&salt)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::hard_link(&temp, &path));
+    let _ = std::fs::remove_file(&temp);
+    match made {
+        Ok(()) => Some(salt),
+        // Another server linked its salt first: that one is used.
+        Err(_) => read().or_else(|| {
+            tracing::debug!("account_usage.salt.unavailable");
+            None
+        }),
+    }
+}
 
 impl SystemSources {
     pub fn new(usage_dir: &Path, settings: &UsageSettings) -> Self {
@@ -148,12 +203,10 @@ impl Sources for SystemSources {
         now_ms: i64,
         zone: &dyn LocalZone,
         network: bool,
-        local_after_ms: Option<i64>,
+        taken: &BTreeMap<String, i64>,
     ) -> Option<SourceReading> {
         match (agent, &mut self.claude) {
-            (UsageAgent::Claude, Some(reader)) => {
-                reader.poll_gated(now_ms, network, local_after_ms)
-            }
+            (UsageAgent::Claude, Some(reader)) => reader.poll_gated(now_ms, network, taken),
             _ => Some(self.poll(agent, now_ms, zone)),
         }
     }
@@ -180,6 +233,22 @@ impl Sources for SystemSources {
                 }
                 self.agy.poll(now_ms)
             }
+        }
+    }
+
+    fn claude_account_now(&mut self) -> Option<AccountNow> {
+        self.claude.as_mut().map(|reader| reader.account_now())
+    }
+
+    fn set_claude_salt(&mut self, salt: Option<Vec<u8>>) {
+        if let Some(reader) = &mut self.claude {
+            reader.set_account_salt(salt);
+        }
+    }
+
+    fn set_claude_switch_cutoff(&mut self, at_ms: i64) {
+        if let Some(reader) = &mut self.claude {
+            reader.set_switch_cutoff(at_ms);
         }
     }
 
@@ -281,6 +350,7 @@ impl AccountUsageWorker {
     /// directory or the thread cannot be set up.
     pub fn start_system(settings: UsageSettings, notify: Notify) -> Option<Self> {
         let dir = history::usage_dir();
+
         let sources = Box::new(SystemSources::new(&dir, &settings));
         match Self::start(settings, dir, sources, notify) {
             Ok(worker) => Some(worker),
@@ -635,12 +705,6 @@ fn is_local(reading: &SourceReading) -> bool {
 }
 
 impl SourceState {
-    /// Whether `reading` has an observation newer than every shown one.
-    fn is_newer(&self, reading: &SourceReading) -> bool {
-        let newest = reading.windows.iter().map(|w| w.reading.t_ms).max();
-        newest.is_some() && newest > self.shown_ms()
-    }
-
     /// Observation time of the newest reading shown.
     fn shown_ms(&self) -> Option<i64> {
         self.windows
@@ -666,9 +730,20 @@ struct NetworkGate {
     /// The endpoint path's last failure, shown while its wait runs.
     #[serde(default)]
     status: Option<UsageStatus>,
-    /// Observation time of the newest Claude reading taken, local or not:
-    /// an older one is never taken again, across reloads and restarts.
+    /// Per window, the observation time of the newest Claude reading taken,
+    /// local or not: an older one is never taken again, across reloads and
+    /// restarts.
     #[serde(default)]
+    seen: BTreeMap<String, i64>,
+    /// Salted fingerprint of the Claude account the figures belong to.
+    #[serde(default)]
+    account: Option<String>,
+    /// When that account was first seen after a switch.
+    #[serde(default)]
+    account_since_ms: Option<i64>,
+
+    /// Written by the previous build: its one floor becomes `seen["*"]`.
+    #[serde(default, skip_serializing)]
     seen_ms: Option<i64>,
 }
 
@@ -682,6 +757,15 @@ impl NetworkGate {
         };
         let since = (now - last).max(0);
         since >= min_ms || (forced && since >= cooldown_ms)
+    }
+
+    /// Another account signed in: what was taken and the failure wait were
+    /// the previous account's. The least interval between calls stays.
+    fn forget_account(&mut self) {
+        self.seen.clear();
+        self.wait_until_ms = None;
+        self.failures = [0; 2];
+        self.status = None;
     }
 
     /// The failure whose wait is still running.
@@ -717,7 +801,14 @@ impl NetworkGate {
     fn restored(mut self, now: i64) -> Self {
         let bound = |at: Option<i64>, max: i64| at.filter(|at| *at <= now + max);
         self.last_ms = bound(self.last_ms, MINUTE_MS);
-        self.seen_ms = bound(self.seen_ms, MINUTE_MS);
+        if let Some(at) = self.seen_ms.take() {
+            self.seen.entry("*".into()).or_insert(at);
+        }
+        self.seen.retain(|key, at| {
+            (key == "*"
+                || (key.len() <= 16 && crate::protocol::account_usage::is_valid_window_id(key)))
+                && *at <= now + MINUTE_MS
+        });
         self.wait_until_ms = bound(self.wait_until_ms, 2 * HOUR_MS);
         self.failures = self.failures.map(|count| count.min(16));
         self
@@ -775,6 +866,21 @@ struct Worker {
     check_now_at_ms: Option<i64>,
     /// A follower: the holder's published next Claude check, shown as is.
     published_claude_next_ms: Option<i64>,
+    /// Sources removed by a reload, restored if they are added back.
+    parked: Vec<SourceState>,
+    /// A follower: agents it told the holder it runs ([`agent_bit`]).
+    advertised: u8,
+    /// The Claude fingerprint salt has been handed to the reader.
+    salt_ready: bool,
+    /// Agents whose shared (previous-build) marker this process wrote.
+    shared_written: u8,
+    /// The Claude owner changed this beat: `latest.json` is written.
+    owner_dirty: bool,
+    /// A follower: the Claude account the holder last published.
+    holder_account: Option<String>,
+    /// A follower: the holder checks another Claude account than the one
+    /// signed in here, so its Claude figures are not shown.
+    claude_other_account: bool,
 }
 
 impl Worker {
@@ -803,6 +909,16 @@ impl Worker {
             check_now: false,
             check_now_at_ms: None,
             published_claude_next_ms: None,
+            parked: Vec::new(),
+            // As if every marker were ours: the first round removes any a
+            // process with the same id left behind.
+            advertised: u8::MAX,
+            salt_ready: false,
+            shared_written: 0,
+            owner_dirty: false,
+            holder_account: None,
+            // Hidden until this follower's login is seen to match.
+            claude_other_account: true,
         }
     }
 
@@ -815,12 +931,16 @@ impl Worker {
     }
 
     fn run(&mut self, shared: &Shared, notify: &Notify) {
+        self.prepare_salt();
         self.restore(now_ms());
         self.try_lease(now_ms());
         loop {
             let (refresh, refresh_active, settings) = {
                 let mut control = lock(&shared.control);
                 if control.stop {
+                    drop(control);
+                    // The holder stops counting this session's panes now.
+                    self.advertise(0);
                     return;
                 }
                 control.dirty = false;
@@ -836,6 +956,7 @@ impl Worker {
                 self.settings_at_ms = now;
             }
             self.clamp_future_checks(now);
+            self.prepare_salt();
             if self.opted_out() && self.lease.take().is_some() {
                 tracing::debug!("account_usage.lease.released_opt_out");
             }
@@ -861,6 +982,7 @@ impl Worker {
                 Role::Follower => self.follow(now, shared),
             }
             if lock(&shared.control).stop {
+                self.advertise(0);
                 return;
             }
             let now = now_ms();
@@ -928,7 +1050,15 @@ impl Worker {
         for agent in &settings.agents {
             let state = match self.states.iter().position(|s| s.agent == *agent) {
                 Some(index) => self.states.remove(index),
-                None => SourceState::new(*agent),
+                // Added back: what it showed before comes back with it.
+                None => match self.parked.iter().position(|s| s.agent == *agent) {
+                    Some(index) => {
+                        let mut state = self.parked.remove(index);
+                        state.forced = true;
+                        state
+                    }
+                    None => SourceState::new(*agent),
+                },
             };
             states.push(state);
         }
@@ -937,8 +1067,19 @@ impl Worker {
                 state.forced = true;
             }
         }
-        self.states = states;
+        // A follower reads latest.json again for agents it just added.
+        self.latest_modified = None;
+        let claude_added = settings.agents.contains(&UsageAgent::Claude)
+            && !self.settings.agents.contains(&UsageAgent::Claude);
+        // Removed agents are kept aside for this run, in case they return.
+        self.parked
+            .extend(std::mem::replace(&mut self.states, states));
         self.settings = settings;
+        if claude_added {
+            self.prepare_salt();
+            // A parked reading comes back only for the account it was for.
+            self.verify_claude_owner(now_ms(), false);
+        }
     }
 
     /// §8: "check now" is honoured when the last check is older than the
@@ -988,7 +1129,11 @@ impl Worker {
         // A call stamped in the future counts as made now: the least
         // interval starts again rather than being skipped.
         future(&mut self.claude_net.last_ms);
-        future(&mut self.claude_net.seen_ms);
+        for at in self.claude_net.seen.values_mut() {
+            if *at > now + MINUTE_MS {
+                *at = now;
+            }
+        }
         future(&mut self.check_now_at_ms);
     }
 
@@ -1004,6 +1149,8 @@ impl Worker {
             Ok(Some(held)) => {
                 tracing::debug!("account_usage.lease.acquired");
                 self.lease = Some(held);
+                // The holder needs no markers of its own.
+                self.advertise(0);
                 history::remove_stale_temp_files(&self.dir);
                 // A follower takes over the holder's waits, failure counts and
                 // spend latch before it polls anything (H1).
@@ -1035,6 +1182,12 @@ impl Worker {
         if self.active_mask(shared) & agent_bit(UsageAgent::Claude) == 0 {
             self.check_now = false;
         }
+        // Every beat, pane open or not: a switch clears the figures on
+        // screen and the old account's waits before the gate is asked.
+        self.verify_claude_owner(now_ms(), false);
+        if self.owner_dirty {
+            self.owner_dirty = !self.write_latest(pace);
+        }
         for index in 0..self.states.len() {
             {
                 let control = lock(&shared.control);
@@ -1050,6 +1203,7 @@ impl Worker {
                 continue;
             }
             let agent = self.states[index].agent;
+
             let cooldown = self.settings.check_now_cooldown_ms;
             // "Check now" is honoured once per cooldown, counted from the
             // last press that was let through as well as the last call.
@@ -1065,12 +1219,31 @@ impl Worker {
             if check_now && network {
                 self.check_now_at_ms = Some(now);
             }
-            let floor = (agent == UsageAgent::Claude)
-                .then(|| self.states[index].shown_ms().max(self.claude_net.seen_ms))
-                .flatten();
+            // Per window, the newest reading already taken.
+            // With nothing on screen any fresh local reading is welcome,
+            // already taken or not.
+            let mut taken = if self.states[index].windows.is_empty() {
+                // Only the last endpoint answer still binds: a window it
+                // dropped (Fable) must not come back from an older reading.
+                self.claude_net
+                    .seen
+                    .get("*")
+                    .map(|at| BTreeMap::from([("*".to_string(), *at)]))
+                    .unwrap_or_default()
+            } else {
+                self.claude_net.seen.clone()
+            };
+            if agent == UsageAgent::Claude {
+                for window in &self.states[index].windows {
+                    if let Some(at) = window.tracker.latest().map(|r| r.t_ms) {
+                        let entry = taken.entry(window.meta.id.clone()).or_insert(at);
+                        *entry = (*entry).max(at);
+                    }
+                }
+            }
             let reading = self
                 .sources
-                .poll_gated(agent, now_ms(), &self.zone, network, floor);
+                .poll_gated(agent, now_ms(), &self.zone, network, &taken);
             let jitter = self.jitter.next();
             let now = now_ms();
             let state = &mut self.states[index];
@@ -1093,23 +1266,51 @@ impl Worker {
                 }
                 continue;
             };
+            let mut reading = reading;
             if agent == UsageAgent::Claude {
                 if reading.account_changed {
-                    // The shown figures are the previous account's.
+                    // The shown figures, waits and failures are the
+                    // previous account's.
                     state.windows.clear();
                     state.observed_at_ms = None;
-                    self.claude_net.seen_ms = None;
+                    self.claude_net.forget_account();
+                    self.parked.retain(|s| s.agent != UsageAgent::Claude);
+                    taken.clear();
+                    self.claude_net.account_since_ms = Some(now);
+                    if let Some(account) = self.sources.claude_account_now() {
+                        self.claude_net.account = account.current.filter(|_| account.known);
+                        if account.switched {
+                            // Switched again since the reading: whose it
+                            // is cannot be told, so it is not used.
+                            reading.windows.clear();
+                            reading.status = UsageStatus::Checking;
+                        }
+                    }
+                    self.owner_dirty = true;
                     if reading.status == UsageStatus::Checking && reading.windows.is_empty() {
+                        if reading.via == Some(UsageVia::Network) {
+                            // A call was made: the interval counts from it.
+                            self.claude_net.record(&reading, now, jitter);
+                            network_recorded = true;
+                        }
+                        self.owner_dirty = true;
                         state.status = UsageStatus::Checking;
                         state.via = None;
                         polled = true;
                         continue;
                     }
                 }
-                let newest = reading.windows.iter().map(|w| w.reading.t_ms).max();
                 if is_local(&reading) {
-                    // An older local reading never replaces a newer one.
-                    if !state.is_newer(&reading) || newest <= self.claude_net.seen_ms {
+                    // An older local reading never replaces a newer one,
+                    // window by window.
+                    let star = taken.get("*").copied();
+                    reading.windows.retain(|w| {
+                        [taken.get(&w.id).copied(), star]
+                            .into_iter()
+                            .flatten()
+                            .all(|at| w.reading.t_ms > at)
+                    });
+                    if reading.windows.is_empty() {
                         continue;
                     }
                 } else {
@@ -1117,11 +1318,30 @@ impl Worker {
                     // Saved at once: a takeover after a crash keeps the wait.
                     network_recorded = true;
                 }
-                if newest > self.claude_net.seen_ms {
-                    self.claude_net.seen_ms = newest;
+                for window in &reading.windows {
+                    let seen = self
+                        .claude_net
+                        .seen
+                        .entry(window.id.clone())
+                        .or_insert(i64::MIN);
+                    *seen = (*seen).max(window.reading.t_ms);
+                }
+                // A full endpoint answer: any local reading older than it,
+                // for any window, is stale (one it left out is gone).
+                if !is_local(&reading) && reading.status == UsageStatus::Ok {
+                    if let Some(newest) = reading.windows.iter().map(|w| w.reading.t_ms).max() {
+                        let star = self.claude_net.seen.entry("*".into()).or_insert(i64::MIN);
+                        *star = (*star).max(newest);
+                    }
                 }
             }
-            lines.extend(self.states[index].apply(reading, now, jitter));
+            let mut applied = self.states[index].apply(reading, now, jitter);
+            if agent == UsageAgent::Claude {
+                for line in &mut applied {
+                    line.k = self.claude_net.account.clone();
+                }
+            }
+            lines.extend(applied);
             polled = true;
             if std::mem::take(&mut network_recorded) {
                 self.write_latest(pace);
@@ -1142,7 +1362,18 @@ impl Worker {
     }
 
     fn follow(&mut self, now: i64, shared: &Shared) {
+        // A pane opening or closing is told at once, not at the next beat.
+        let wanted = self.wanted_mask(shared);
+        if wanted != self.advertised {
+            self.advertise(wanted);
+        }
         if now < self.next_follow_ms {
+            // The login here is read every beat: a switch shows at once.
+            self.check_follower_account(now);
+            let wanted = self.wanted_mask(shared);
+            if wanted != self.advertised {
+                self.advertise(wanted);
+            }
             return;
         }
         if shared.subscribers.load(Ordering::Relaxed) > 0 {
@@ -1150,18 +1381,52 @@ impl Worker {
                 tracing::debug!(err = %error, "account_usage.demand.failed");
             }
         }
-        // The holder checks agents open only in this session too; with the
-        // option off here, every agent this session lists.
-        let wanted = self.active_mask(shared);
+        self.load_latest(now, false);
+        if self.lease.is_none() {
+            self.check_follower_account(now);
+        }
+        self.advertise(self.wanted_mask(shared));
+        self.try_lease(now);
+    }
+
+    /// Agents this follower wants checked: those open here, or with the
+    /// option off, every agent it lists.
+    fn wanted_mask(&self, shared: &Shared) -> u8 {
+        let mask = if self.settings.active_agents_only {
+            shared.active.load(Ordering::Relaxed)
+        } else {
+            u8::MAX
+        };
+        // Claude under another account than the holder's is not shown here,
+        // so it asks for no checks.
+        let hidden = if self.claude_other_account {
+            agent_bit(UsageAgent::Claude)
+        } else {
+            0
+        };
+        self.settings
+            .agents
+            .iter()
+            .filter(|agent| mask & agent_bit(**agent) & !hidden != 0)
+            .fold(0, |out, agent| out | agent_bit(*agent))
+    }
+
+    /// Tells the holder which agents this follower runs: markers for those,
+    /// none for the rest.
+    fn advertise(&mut self, wanted: u8) {
         for agent in [UsageAgent::Claude, UsageAgent::Codex, UsageAgent::Agy] {
-            if wanted & agent_bit(agent) != 0 && self.settings.agents.contains(&agent) {
-                if let Err(error) = lease::touch_active(&self.dir, agent.as_str()) {
-                    tracing::debug!(err = %error, "account_usage.active.failed");
+            if wanted & agent_bit(agent) != 0 {
+                match lease::touch_active(&self.dir, agent.as_str()) {
+                    Ok(()) => self.shared_written |= agent_bit(agent),
+                    Err(error) => tracing::debug!(err = %error, "account_usage.active.failed"),
                 }
+            } else if self.advertised & agent_bit(agent) != 0 {
+                let shared = self.shared_written & agent_bit(agent) != 0;
+                lease::remove_active(&self.dir, agent.as_str(), shared);
+                self.shared_written &= !agent_bit(agent);
             }
         }
-        self.load_latest(now, false);
-        self.try_lease(now);
+        self.advertised = wanted;
     }
 
     /// Start: the last state from `latest.json`, then the history for the
@@ -1183,6 +1448,13 @@ impl Worker {
         };
         for line in lines {
             let Some(agent) = line.agent() else { continue };
+            // Only the signed-in account's samples; untagged ones are from
+            // before accounts were told apart, so their owner is unknown.
+            if agent == UsageAgent::Claude
+                && (line.k.is_none() || line.k != self.claude_net.account)
+            {
+                continue;
+            }
             let Some(state) = self.states.iter_mut().find(|s| s.agent == agent) else {
                 continue;
             };
@@ -1204,7 +1476,8 @@ impl Worker {
         }
     }
 
-    fn write_latest(&self, pace: &Pace) {
+    /// Writes `latest.json`; false when it could not be written.
+    fn write_latest(&self, pace: &Pace) -> bool {
         let file = LatestFile {
             v: LATEST_VERSION,
             claude_net: Some(self.claude_net.clone()),
@@ -1222,7 +1495,7 @@ impl Worker {
                 .collect(),
         };
         let Ok(mut bytes) = serde_json::to_vec(&file) else {
-            return;
+            return false;
         };
         if bytes.len() as u64 > history::LATEST_MAX_BYTES {
             let mut slim = file;
@@ -1230,13 +1503,15 @@ impl Worker {
                 source.windows.truncate(4);
             }
             let Ok(slim_bytes) = serde_json::to_vec(&slim) else {
-                return;
+                return false;
             };
             bytes = slim_bytes;
         }
-        if let Err(error) = history::write_latest(&self.dir, &bytes) {
+        let written = history::write_latest(&self.dir, &bytes);
+        if let Err(error) = &written {
             tracing::debug!(err = %error, "account_usage.latest.write_failed");
         }
+        written.is_ok()
     }
 
     /// Reads `latest.json` when it changed. At start the backoff state is
@@ -1266,7 +1541,16 @@ impl Worker {
         // and next-try times match.
         if at_start || self.lease.is_none() {
             match file.claude_net {
-                Some(gate) => self.claude_net = gate.restored(now),
+                Some(gate) => {
+                    self.holder_account = gate.account.clone();
+                    // The holder moved to another account: this follower's
+                    // Claude figures are the previous one's.
+                    if self.claude_net.account.is_some() && gate.account != self.claude_net.account
+                    {
+                        self.drop_claude_figures();
+                    }
+                    self.claude_net = gate.restored(now);
+                }
                 // Written by an older build: its Claude wait becomes the gate's.
                 None => {
                     if let Some(claude) = file.sources.iter().find(|s| s.a == "claude") {
@@ -1277,6 +1561,9 @@ impl Worker {
                                 .filter(|_| failure_family(claude.status).is_some()),
                             failures: [0; 2],
                             status: Some(claude.status).filter(|s| *s != UsageStatus::Ok),
+                            seen: BTreeMap::new(),
+                            account: None,
+                            account_since_ms: None,
                             seen_ms: None,
                         }
                         .restored(now);
@@ -1284,6 +1571,7 @@ impl Worker {
                 }
             }
         }
+
         self.published_claude_next_ms = file
             .sources
             .iter()
@@ -1297,6 +1585,138 @@ impl Worker {
                 continue;
             };
             source.apply_to(state, now, at_start);
+        }
+        if at_start {
+            // Restored figures are shown only for the account they belong to
+            // (start and takeover alike).
+            self.verify_claude_owner(now, true);
+        } else if self.lease.is_none() {
+            self.check_follower_account(now);
+        }
+    }
+
+    /// Hands the Claude reader its fingerprint salt once Claude is listed
+    /// (and only then: a Codex-only setup never reads Claude's account).
+    fn prepare_salt(&mut self) {
+        if self.salt_ready || !self.settings.agents.contains(&UsageAgent::Claude) {
+            return;
+        }
+        let salt = account_salt(&self.dir);
+        // Tried again next beat when it could not be read or made.
+        self.salt_ready = salt.is_some();
+        if self.salt_ready {
+            self.sources.set_claude_salt(salt);
+        }
+    }
+
+    fn drop_claude_figures(&mut self) {
+        if let Some(state) = self
+            .states
+            .iter_mut()
+            .find(|s| s.agent == UsageAgent::Claude)
+        {
+            state.windows.clear();
+            state.observed_at_ms = None;
+            state.status = UsageStatus::Checking;
+            state.detail = None;
+        }
+        self.parked.retain(|s| s.agent != UsageAgent::Claude);
+    }
+
+    /// Whether the Claude figures belong to the signed-in account. At start
+    /// (or takeover) restored figures are dropped when the saved account is
+    /// another, none is recorded (an older snapshot), or none is signed in
+    /// now; while running, only a switch the reader saw drops them (a file
+    /// being rewritten must not clear the meter).
+    fn verify_claude_owner(&mut self, now: i64, at_start: bool) {
+        if !self.settings.agents.contains(&UsageAgent::Claude) {
+            return;
+        }
+        // No Claude reader: nothing restored can be checked, so none shown.
+        let Some(account) = self.sources.claude_account_now() else {
+            if at_start {
+                self.drop_claude_figures();
+                self.claude_net.account = None;
+            }
+            return;
+        };
+        if account.state_ms.is_none() && !account.switched {
+            // `.claude.json` unreadable (often mid-rewrite): nothing is
+            // known; restored figures are not shown, waits are kept.
+            if at_start {
+                self.drop_claude_figures();
+            }
+            return;
+        }
+        let recorded = self.claude_net.account.clone();
+        let shown = self
+            .states
+            .iter()
+            .any(|s| s.agent == UsageAgent::Claude && !s.windows.is_empty());
+        // Without a salt there is no owner: figures are kept only while no
+        // switch is seen, and never saved as any account's.
+        let current = account.current.filter(|_| account.known);
+        let changed = account.switched || recorded != current;
+        // The first owner of figures taken before one was known is not
+        // assumed: those figures go.
+        let first_owner = recorded.is_none() && !shown && !at_start && !account.switched;
+        // At start, figures are shown only for a positively matched owner.
+        let unowned_at_start = at_start && current.is_none() && shown;
+        if (changed && !first_owner) || unowned_at_start {
+            self.drop_claude_figures();
+            if recorded.is_none() {
+                // Read times of unknown ownership are no floor for this one.
+                self.claude_net.seen.clear();
+            }
+            // Waits and failures go only with a known previous account: an
+            // unrecorded one (an older snapshot) keeps the service's wait.
+            if recorded.is_some() || account.switched {
+                self.claude_net.forget_account();
+            }
+            let since = account.state_ms.unwrap_or(now).min(now);
+            self.claude_net.account_since_ms = Some(since);
+            self.sources.set_claude_switch_cutoff(since);
+        } else if let Some(since) = self.claude_net.account_since_ms {
+            self.sources.set_claude_switch_cutoff(since);
+        }
+        if changed {
+            // Published at once, so a follower of the same account can
+            // ask for checks.
+            self.owner_dirty = true;
+        }
+        self.claude_net.account = current;
+    }
+
+    /// A follower whose own Claude account differs from the holder's does
+    /// not show the holder's Claude figures (two Claude profiles sharing one
+    /// usage folder).
+    fn check_follower_account(&mut self, now: i64) {
+        if !self.settings.agents.contains(&UsageAgent::Claude) {
+            self.claude_other_account = false;
+            return;
+        }
+        // Shown only when both sides name the same account; without a
+        // Claude reader or a salt nothing matches.
+        let other = self.sources.claude_account_now().is_none_or(|account| {
+            !account.known || account.current.is_none() || account.current != self.holder_account
+        });
+        let was_other = std::mem::replace(&mut self.claude_other_account, other);
+        if was_other && !other {
+            // Matching again: the holder's figures are read back.
+            self.latest_modified = None;
+            self.load_latest(now, false);
+            return;
+        }
+        if other {
+            self.drop_claude_figures();
+            if let Some(state) = self
+                .states
+                .iter_mut()
+                .find(|s| s.agent == UsageAgent::Claude)
+            {
+                state.status = UsageStatus::Unknown;
+                state.detail = Some("another Claude account".into());
+            }
         }
     }
 

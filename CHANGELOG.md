@@ -5,9 +5,14 @@
 ## [0.3.1] - 2026-12-03
 
 ### Added
-- Opt-in usage meter. Set `[usage] enabled = true` to see how much of your Claude, Codex and agy plan limits is used, with a forecast of when each limit runs out. A compact meter sits at the right of the tab bar; the sidebar gains an `agents | usage` switch; `prefix+u` (or a click on the meter) opens settings › usage with every window, its forecast and an on/off switch.
-- The server reads Claude Code's login read-only and never refreshes it, tails Codex session logs and runs `agy /usage`. Readings go only to your attached Kelpie windows: never to the socket API, pane environment, host facts or saved sessions. Checks continue every 30 minutes when no window is attached.
-- A remote server reports its own usage when it runs Kelpie 0.3.1 or later; the meter follows the active machine.
+- Usage meter, off by default. It shows how much of your Claude, Codex and agy plan limits you have used, and when each runs out.
+- Press `prefix+u` to open settings › usage, then `t` to turn it on (or set `[usage] enabled = true`). Press `r` there to check now.
+- The meter sits at the right of the tab bar, and the sidebar has a `usage` tab.
+- Kelpie only reads: Claude Code's login (never refreshed), Codex session logs and `agy /usage`. Readings stay in your Kelpie windows.
+- Claude's usage service is asked at most every 15 minutes, and only for agents open in Kelpie. Add `kelpie statusline` as Claude Code's `statusLine` to read fresh figures locally instead.
+- Figures belong to the signed-in Claude account. After you switch accounts, the old account's figures are not shown. Kelpie stores a salted fingerprint of the account, never its id.
+- "check paused" means Claude's usage service asked Kelpie to wait. Your plan limits are not affected.
+- A remote server running Kelpie 0.3.1 or later reports its own usage.
 
 ## [0.3.0] - 2026-12-01
 

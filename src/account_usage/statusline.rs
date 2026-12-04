@@ -19,12 +19,17 @@ const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PARSE_BYTES: usize = 1024 * 1024;
 const CACHE_FILE: &str = ".usage-cache.json";
 
+use crate::account_usage::history::is_fingerprint;
+
 pub fn run(args: &[String]) -> io::Result<()> {
     let input = read_input(io::BufReader::new(io::stdin()).take(MAX_INPUT_BYTES))?;
     if input.strip_suffix(b"\n").unwrap_or(&input).len() <= MAX_PARSE_BYTES {
         if let Ok(dir) = crate::integration::claude_dir() {
             // A failed write must not break the status line.
-            let _ = update_cache(&dir.join("statusline"), &input);
+            let usage_dir = crate::account_usage::history::usage_dir();
+            let _ = update_cache_as(&dir.join("statusline"), &input, || {
+                crate::account_usage::sources::claude::signed_in_fingerprint(&dir, &usage_dir)
+            });
         }
     }
     let chained = args
@@ -120,7 +125,29 @@ pub(crate) fn cache_body(input: &[u8]) -> Option<Vec<u8>> {
 /// the reading's time). Usage only grows until a window resets: figures
 /// below the cached ones for the same reset come from an older session and
 /// are not written.
+#[cfg(test)]
 fn update_cache(dir: &Path, input: &[u8]) -> io::Result<()> {
+    update_cache_as(dir, input, || None)
+}
+
+/// The fields the cache keeps; anything else found in it is dropped.
+const CACHE_KEYS: [&str; 7] = [
+    "fiveHour",
+    "fiveHourResets",
+    "fiveHourAt",
+    "sevenDay",
+    "sevenDayResets",
+    "sevenDayAt",
+    "account",
+];
+
+/// Merges this input's windows into the cache, stamped with the signed-in
+/// account (`account` is asked only when something is to be written).
+fn update_cache_as(
+    dir: &Path,
+    input: &[u8],
+    account: impl FnOnce() -> Option<String>,
+) -> io::Result<()> {
     let Some(body) = cache_body(input) else {
         return Ok(());
     };
@@ -129,13 +156,64 @@ fn update_cache(dir: &Path, input: &[u8]) -> io::Result<()> {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let new: Value = serde_json::from_slice(&body).map_err(io::Error::other)?;
-    // Window by window: one this input leaves out keeps its cached figures,
-    // so sessions that report different windows do not take turns.
-    let mut merged = current
+    // The account first: another account's windows are not compared with,
+    // nor kept beside, this one's.
+    let account = account().filter(|a| is_fingerprint(a));
+    let stamped = current
+        .as_ref()
+        .and_then(|c| c.get("account"))
+        .is_some_and(Value::is_string);
+    if account.is_none() && stamped {
+        // The owner could not be read now (mid-rewrite, no salt): the
+        // stamped figures are kept rather than replaced by unowned ones.
+        return Ok(());
+    }
+    let kept: serde_json::Map<String, Value> = current
         .as_ref()
         .and_then(Value::as_object)
-        .cloned()
+        .filter(|object| object.get("account").and_then(Value::as_str) == account.as_deref())
+        .map(|object| {
+            object
+                .iter()
+                // Known fields of the right type only.
+                .filter(|(key, value)| match key.as_str() {
+                    "account" => value.as_str().is_some_and(is_fingerprint),
+                    key if key.ends_with("At") => value.as_i64().is_some_and(|at| at > 0),
+                    key => CACHE_KEYS.contains(&key) && value.is_number(),
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
         .unwrap_or_default();
+    let mut merged = merge_windows(kept, &new);
+    match account {
+        Some(account) => merged.insert("account".into(), json!(account)),
+        None => merged.remove("account"),
+    };
+    let merged = Value::Object(merged);
+    if current.as_ref() == Some(&merged) {
+        return Ok(());
+    }
+    write_cache(dir, &serde_json::to_vec(&merged).map_err(io::Error::other)?)
+}
+
+/// Window by window: one this input leaves out keeps its cached figures, so
+/// sessions that report different windows do not take turns.
+fn merge_windows(
+    mut merged: serde_json::Map<String, Value>,
+    new: &Value,
+) -> serde_json::Map<String, Value> {
+    // A window an older writer left without its time is dropped: its
+    // figures may be another account's, and nothing says how old they are.
+    for (used, reset, at) in [
+        ("fiveHour", "fiveHourResets", "fiveHourAt"),
+        ("sevenDay", "sevenDayResets", "sevenDayAt"),
+    ] {
+        if !merged.contains_key(at) {
+            merged.remove(used);
+            merged.remove(reset);
+        }
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
@@ -157,11 +235,7 @@ fn update_cache(dir: &Path, input: &[u8]) -> io::Result<()> {
             merged.insert(at.into(), json!(now));
         }
     }
-    let merged = Value::Object(merged);
-    if current.as_ref() == Some(&merged) {
-        return Ok(());
-    }
-    write_cache(dir, &serde_json::to_vec(&merged).map_err(io::Error::other)?)
+    merged
 }
 
 /// Writes through a temporary file and a rename, so a reader or another
@@ -219,6 +293,31 @@ mod tests {
         assert_eq!(read_input(OneShot(value.to_vec(), 0)).unwrap(), line);
         // Not JSON: everything to the end.
         assert_eq!(read_input(&b"plain text"[..]).unwrap(), b"plain text");
+    }
+
+    #[test]
+    fn statusline_cache_keeps_one_account_and_known_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("kelpie-statusline-acct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join(CACHE_FILE);
+        std::fs::write(
+            &cache,
+            br#"{"fiveHour":80,"fiveHourResets":9000000000000,"fiveHourAt":1,"sevenDay":50,"sevenDayResets":9000000000,"sevenDayAt":1,"account":"aaaaaaaaaaaaaaaa","token":"x"}"#,
+        )
+        .unwrap();
+        // B reports a lower five-hour figure for the same reset: kept, and
+        // A's weekly figure and the stray field are gone.
+        let input =
+            br#"{"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":9000000000}}}"#;
+        update_cache_as(&dir, input, || Some("bbbbbbbbbbbbbbbb".into())).unwrap();
+        let body: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+        assert_eq!(body["fiveHour"], json!(10.0));
+        assert_eq!(body["account"], json!("bbbbbbbbbbbbbbbb"));
+        assert!(body.get("sevenDay").is_none());
+        assert!(body.get("token").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

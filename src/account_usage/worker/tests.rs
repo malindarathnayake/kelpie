@@ -8,6 +8,8 @@ pub(crate) struct FakeSources {
     pub readings: Arc<Mutex<HashMap<UsageAgent, SourceReading>>>,
     pub polls: Arc<Mutex<HashMap<UsageAgent, usize>>>,
     pub configured: Arc<AtomicUsize>,
+    /// The signed-in Claude account's fingerprint; `None`: no account check.
+    pub account: Arc<Mutex<Option<String>>>,
 }
 
 impl FakeSources {
@@ -31,6 +33,20 @@ impl Sources for FakeSources {
 
     fn configure(&mut self, _settings: &UsageSettings) {
         self.configured.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn claude_account_now(&mut self) -> Option<AccountNow> {
+        // One fixed account unless a test names another.
+        let current = lock(&self.account)
+            .clone()
+            .unwrap_or_else(|| "0123456789abcdef".into());
+        Some(AccountNow {
+            known: true,
+            current: Some(current),
+            switched: false,
+            // `.claude.json` was read.
+            state_ms: Some(0),
+        })
     }
 }
 
@@ -660,15 +676,10 @@ fn account_usage_claude_network_gate() {
     gate.record(&down, now, 0.9);
     assert!(!gate.allows(now + 6 * MINUTE_MS, min, false, cooldown));
 
-    // An older local reading is not newer than what is shown.
+    // The newest reading shown is the floor for local ones.
     let mut state = SourceState::new(UsageAgent::Claude);
     state.apply(claude_reading(30.0), now, 1.0);
-    let mut older = claude_reading(20.0);
-    older.windows[0].reading.t_ms = now - MINUTE_MS;
-    assert!(!state.is_newer(&older));
-    let mut newer = claude_reading(31.0);
-    newer.windows[0].reading.t_ms = now + 1000;
-    assert!(state.is_newer(&newer));
+    assert!(state.shown_ms().is_some_and(|at| at >= now));
     // agy runs on its own five-minute beat; Claude looks every minute.
     let pace = Pace {
         poll_interval_ms: 900_000,
@@ -740,6 +751,85 @@ fn account_usage_only_agents_with_a_pane_are_checked() {
     wait_for(&worker, "inactive again", |d| {
         d.sources[0].inactive && used(d, UsageSourceAgent::Claude) == Some(10.0)
     });
+    drop(worker);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn account_usage_readding_an_agent_brings_back_its_reading() {
+    let dir = temp_usage_dir("readd");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut worker = Worker::new(
+        settings(&[UsageAgent::Claude, UsageAgent::Codex]),
+        dir.clone(),
+        Box::new(FakeSources::default()),
+    );
+    let now = now_ms();
+    // The figures are the signed-in account's.
+    worker.verify_claude_owner(now, false);
+    worker.states[0].apply(claude_reading(30.0), now, 1.0);
+    worker.apply_settings(settings(&[UsageAgent::Codex]));
+    worker.apply_settings(settings(&[UsageAgent::Claude, UsageAgent::Codex]));
+    let claude = worker
+        .states
+        .iter()
+        .find(|s| s.agent == UsageAgent::Claude)
+        .unwrap();
+    assert_eq!(claude.status, UsageStatus::Ok);
+    assert!(claude.shown_ms().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn account_usage_restored_claude_figures_are_shown_only_for_their_account() {
+    let dir = temp_usage_dir("owner");
+    let resets = now_ms() + 2 * HOUR_MS;
+    let reading = |used: f64| {
+        let mut r = claude_reading(used);
+        r.windows[0].reading.resets_at_ms = resets;
+        r
+    };
+    let start = |account: &str, used: Option<f64>| {
+        let fake = FakeSources::default();
+        if let Some(used) = used {
+            fake.set(UsageAgent::Claude, reading(used));
+        }
+        *lock(&fake.account) = Some(account.to_string());
+        AccountUsageWorker::start(
+            // The endpoint is due at once in this test.
+            UsageSettings {
+                poll_interval_ms: 0,
+                ..settings(&[UsageAgent::Claude])
+            },
+            dir.clone(),
+            Box::new(fake),
+            Box::new(|| true),
+        )
+        .unwrap()
+    };
+    let worker = start("aaaaaaaaaaaaaaaa", Some(80.0));
+    wait_for(&worker, "A at 80", |d| {
+        used(d, UsageSourceAgent::Claude) == Some(80.0)
+    });
+    drop(worker);
+    // B signed in while Kelpie was stopped: A's 80 % is not shown, and B's
+    // far lower answer for the same window is not held as a dip.
+    let worker = start("bbbbbbbbbbbbbbbb", Some(10.0));
+    worker.request_refresh();
+    wait_for(&worker, "B at 10", |d| {
+        used(d, UsageSourceAgent::Claude) == Some(10.0)
+    });
+    drop(worker);
+    // B again, no new reading: B's own figures are restored.
+    let worker = start("bbbbbbbbbbbbbbbb", None);
+    wait_for(&worker, "B restored", |d| {
+        used(d, UsageSourceAgent::Claude) == Some(10.0)
+    });
+    drop(worker);
+    // A again: B's figures are not shown.
+    let worker = start("aaaaaaaaaaaaaaaa", None);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(used(&worker.document(), UsageSourceAgent::Claude), None);
     drop(worker);
     let _ = std::fs::remove_dir_all(&dir);
 }

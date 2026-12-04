@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -17,6 +18,27 @@ fn temp_claude_dir(label: &str) -> PathBuf {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Gives the reader a salt and stamps the statusline cache with the
+/// signed-in account (writing one when the test has none), as the writer
+/// and the worker do.
+fn own_statusline(reader: &mut ClaudeReader, dir: &Path) {
+    let state = dir.parent().unwrap().join(".claude.json");
+    if !state.exists() {
+        std::fs::write(&state, r#"{"oauthAccount":{"accountUuid":"t"}}"#).unwrap();
+    }
+    let body: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let id = body["oauthAccount"]["accountUuid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let salt = vec![3u8; SALT_BYTES];
+    reader.set_account_salt(Some(salt.clone()));
+    let cache = dir.join(STATUSLINE_CACHE);
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    value["account"] = Value::String(salted_fingerprint(&salt, &id));
+    std::fs::write(&cache, serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
 fn write_login(dir: &Path, token: &str, expires_at: &str) {
@@ -288,7 +310,8 @@ fn usage_claude_login_parse_ignores_the_refresh_token() {
 
 #[test]
 fn usage_claude_fresh_statusline_cache_replaces_the_call() {
-    let dir = temp_claude_dir("cache");
+    let dir = temp_claude_dir("cache").join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
     write_login(&dir, TOKEN, "4102444800000");
     let fake = FakeFetch::new();
     *fake.outcome.lock().unwrap() = http(200, BODY);
@@ -301,6 +324,7 @@ fn usage_claude_fresh_statusline_cache_replaces_the_call() {
     .unwrap();
     let now = system_time_ms(SystemTime::now());
     let mut claude = reader(&dir, &fake, true);
+    own_statusline(&mut claude, &dir);
     let reading = claude.poll(now);
     assert_eq!(reading.via, Some(UsageVia::Statusline));
     assert_eq!(reading.windows.len(), 2);
@@ -499,6 +523,7 @@ fn local_readings_come_first_and_the_newest_wins() {
         }
     }
     let mut reader = ClaudeReader::with_fetcher(&dir, true, Box::new(Count(calls.clone())));
+    own_statusline(&mut reader, &dir);
     // The statusline cache was just written, so it is newer than the saved one.
     let reading = reader.poll(now);
     assert_eq!(reading.via, Some(UsageVia::Statusline));
@@ -511,6 +536,13 @@ fn local_readings_come_first_and_the_newest_wins() {
     // Turned off: neither is read.
     reader.set_statusline_cache(false);
     assert!(reader.read_local(now, None).is_none());
+}
+
+fn taken(at: i64) -> BTreeMap<String, i64> {
+    ["5h", "wk", "fable"]
+        .into_iter()
+        .map(|id| (id.to_string(), at))
+        .collect()
 }
 
 #[test]
@@ -526,12 +558,12 @@ fn an_account_switch_drops_the_old_figures() {
     };
     std::fs::write(&state, saved("a", now - 5 * MINUTE_MS)).unwrap();
     let mut reader = ClaudeReader::with_fetcher(&dir, true, Box::new(FakeFetch::new()));
-    let first = reader.poll_gated(now, false, None).unwrap();
+    let first = reader.poll_gated(now, false, &BTreeMap::new()).unwrap();
     assert!(!first.account_changed);
     // Already taken: the same reading is not offered again, and while it is
     // fresh the endpoint is not called either.
     assert!(reader
-        .poll_gated(now, true, Some(now - 5 * MINUTE_MS))
+        .poll_gated(now, true, &taken(now - 5 * MINUTE_MS))
         .is_none());
     // Account A's statusline figures, written before the switch.
     std::fs::write(
@@ -542,12 +574,95 @@ fn an_account_switch_drops_the_old_figures() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     // B signs in; its own saved reading is not there yet.
     std::fs::write(&state, r#"{"oauthAccount":{"accountUuid":"b"}}"#).unwrap();
-    let switched = reader.poll_gated(now + 1, false, Some(now)).unwrap();
+    let switched = reader.poll_gated(now + 1, false, &taken(now)).unwrap();
     assert!(switched.account_changed);
     assert_eq!(switched.status, UsageStatus::Checking);
     assert!(
         switched.windows.is_empty(),
         "A's statusline figures are not B's"
     );
-    assert!(reader.poll_gated(now + 2, false, None).is_none());
+    assert!(reader
+        .poll_gated(now + 2, false, &BTreeMap::new())
+        .is_none());
+}
+
+#[test]
+fn local_windows_are_judged_one_by_one() {
+    let dir = temp_claude_dir("per-window").join(".claude");
+    std::fs::create_dir_all(dir.join("statusline")).unwrap();
+    let now = crate::account_usage::worker::now_ms();
+    std::fs::write(
+        dir.join("statusline").join(".usage-cache.json"),
+        format!(
+            r#"{{"fiveHour":40,"fiveHourResets":{r},"fiveHourAt":{a},"sevenDay":9,"sevenDayResets":{r},"sevenDayAt":{b}}}"#,
+            r = now + HOUR_MS,
+            a = now - MINUTE_MS,
+            b = now - 2 * MINUTE_MS
+        ),
+    )
+    .unwrap();
+    let mut reader = ClaudeReader::with_fetcher(&dir, true, Box::new(FakeFetch::new()));
+    own_statusline(&mut reader, &dir);
+    // The 5-hour figure was taken; the weekly one never was.
+    let mut seen = BTreeMap::new();
+    seen.insert("5h".to_string(), now - MINUTE_MS);
+    let reading = reader.poll_gated(now, false, &seen).unwrap();
+    let ids: Vec<&str> = reading.windows.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["wk"]);
+}
+
+#[test]
+fn statusline_figures_count_only_for_the_account_they_are_stamped_with() {
+    let dir = temp_claude_dir("stamped").join(".claude");
+    std::fs::create_dir_all(dir.join("statusline")).unwrap();
+    let now = crate::account_usage::worker::now_ms();
+    let state = dir.parent().unwrap().join(".claude.json");
+    std::fs::write(&state, r#"{"oauthAccount":{"accountUuid":"b"}}"#).unwrap();
+    let salt = vec![7u8; SALT_BYTES];
+    let cache = |account: Option<&str>| {
+        let stamp = account.map_or(String::new(), |a| format!(r#","account":"{a}""#));
+        std::fs::write(
+            dir.join("statusline").join(".usage-cache.json"),
+            format!(
+                r#"{{"fiveHour":40,"fiveHourResets":{r},"fiveHourAt":{a}{stamp}}}"#,
+                r = now + HOUR_MS,
+                a = now - MINUTE_MS
+            ),
+        )
+        .unwrap();
+    };
+    let mut reader = ClaudeReader::with_fetcher(&dir, true, Box::new(FakeFetch::new()));
+    reader.set_account_salt(Some(salt.clone()));
+    let empty = BTreeMap::new();
+    // Stamped for A, or not stamped: not B's.
+    cache(Some(&salted_fingerprint(&salt, "a")));
+    assert!(reader.poll_gated(now, false, &empty).is_none());
+    cache(None);
+    assert!(reader.poll_gated(now, false, &empty).is_none());
+    // Stamped for B: used.
+    cache(Some(&salted_fingerprint(&salt, "b")));
+    let reading = reader.poll_gated(now, false, &empty).unwrap();
+    assert_eq!(reading.windows[0].reading.used, 40.0);
+}
+
+#[test]
+fn signing_out_counts_as_a_switch() {
+    let dir = temp_claude_dir("signout").join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = crate::account_usage::worker::now_ms();
+    let state = dir.parent().unwrap().join(".claude.json");
+    std::fs::write(&state, r#"{"oauthAccount":{"accountUuid":"a"}}"#).unwrap();
+    let mut reader = ClaudeReader::with_fetcher(&dir, true, Box::new(FakeFetch::new()));
+    reader.set_account_salt(Some(vec![1u8; SALT_BYTES]));
+    assert!(!reader.account_now().switched);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    // Caught mid-write: not a sign-out.
+    std::fs::write(&state, r#"{"oauthAccount":"#).unwrap();
+    assert!(!reader.account_now().switched);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(&state, r#"{"numStartups":3}"#).unwrap();
+    let account = reader.account_now();
+    assert!(account.switched);
+    assert!(account.current.is_none());
+    let _ = now;
 }

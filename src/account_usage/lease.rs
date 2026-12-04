@@ -45,14 +45,64 @@ pub fn demand_is_fresh(dir: &Path, now: SystemTime) -> bool {
     is_fresh(dir, DEMAND_FILE, now)
 }
 
-/// Marks that a follower has a pane running `agent` (`usage.active_agents_only`).
+/// Marks that this follower has a pane running `agent`
+/// (`usage.active_agents_only`); one marker per process, so one follower
+/// closing its pane does not hide another's.
 pub fn touch_active(dir: &Path, agent: &str) -> std::io::Result<()> {
+    touch(dir, &active_marker(agent))?;
+    // The previous build's holder reads only the one shared marker.
     touch(dir, &format!("active-{agent}"))
 }
 
-/// True when a follower reported a pane running `agent` recently.
+/// This process no longer runs `agent`: its marker goes at once.
+pub fn remove_active(dir: &Path, agent: &str, shared: bool) {
+    // The shared marker only when this process wrote it: an older follower
+    // may keep it, and writes it again on its next beat.
+    let mut names = vec![active_marker(agent)];
+    if shared {
+        names.push(format!("active-{agent}"));
+    }
+    for name in names {
+        let path = dir.join(name);
+        if matches!(check_regular_file(&path), Ok(true)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn active_marker(agent: &str) -> String {
+    format!("active-{agent}-{}", std::process::id())
+}
+
+/// True when any follower reported a pane running `agent` recently; a
+/// marker left by a crashed follower expires.
 pub fn active_is_fresh(dir: &Path, agent: &str, now: SystemTime) -> bool {
-    is_fresh(dir, &format!("active-{agent}"), now)
+    let prefix = format!("active-{agent}-");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut fresh = false;
+    let mut per_process = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(&prefix) {
+            continue;
+        }
+        per_process = true;
+        if is_fresh(dir, name, now) {
+            fresh = true;
+        } else {
+            // Left by a follower that crashed: removed, so they never pile up.
+            let path = dir.join(name);
+            if matches!(check_regular_file(&path), Ok(true)) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    // The shared marker counts only from previous-build followers: this
+    // build writes per-process markers beside it, which decide instead.
+    fresh || (!per_process && is_fresh(dir, &format!("active-{agent}"), now))
 }
 
 fn touch(dir: &Path, name: &str) -> std::io::Result<()> {
@@ -115,6 +165,22 @@ mod tests {
         }
         assert!(taken.is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_active_markers_are_per_process_and_go_at_once() {
+        let dir = temp_dir("active");
+        let now = SystemTime::now();
+        assert!(!active_is_fresh(&dir, "claude", now));
+        // Another follower's marker.
+        std::fs::write(dir.join("active-claude-1"), b"").unwrap();
+        touch_active(&dir, "claude").unwrap();
+        assert!(active_is_fresh(&dir, "claude", now));
+        remove_active(&dir, "claude", true);
+        // Ours is gone; the other follower's still counts.
+        assert!(!dir.join(active_marker("claude")).exists());
+        assert!(active_is_fresh(&dir, "claude", now));
+        assert!(!active_is_fresh(&dir, "codex", now));
     }
 
     #[test]
