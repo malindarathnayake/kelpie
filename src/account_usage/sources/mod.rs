@@ -41,6 +41,9 @@ pub struct SourceReading {
     pub retry_after_secs: Option<u64>,
     /// agy groups that were never used (listed as `not used` in the panel).
     pub unused_groups: Vec<String>,
+    /// Claude: another account signed in since the last reading; the shown
+    /// figures belong to the old account and are dropped first.
+    pub account_changed: bool,
 }
 
 impl SourceReading {
@@ -52,6 +55,7 @@ impl SourceReading {
             via: None,
             retry_after_secs: None,
             unused_groups: Vec::new(),
+            account_changed: false,
         }
     }
 

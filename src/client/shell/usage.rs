@@ -320,11 +320,10 @@ fn healthy(source: &UsageSource) -> bool {
 
 /// D10: Fable shows when reached or binding (a projected run-out, its own or
 /// the weekly cap's); the sidebar also shows it from 70 %.
-pub(super) fn fable_shown(window: &UsageWindow, sidebar: bool) -> bool {
+pub(super) fn fable_shown(window: &UsageWindow) -> bool {
     window.id != "fable"
         || is_reached(window)
         || matches!(window.forecast, UsageForecast::Hit { .. })
-        || (sidebar && window.used_percent >= 70.0)
 }
 
 /// The next instant a shown value expires or turns stale.
@@ -533,7 +532,7 @@ fn agent_forms(
         .iter()
         .flat_map(|source| source.windows.iter().map(move |window| (source, window)))
         .filter(|(_, window)| !window.panel_only)
-        .filter(|(_, window)| fable_shown(window, false))
+        .filter(|(_, window)| fable_shown(window))
         .map(|(source, window)| Shown {
             window,
             freshness: freshness(source, window, now_ms),
@@ -657,7 +656,7 @@ pub(super) fn build_meter(
         let sources: Vec<&UsageSource> = document
             .sources
             .iter()
-            .filter(|source| source.agent == agent)
+            .filter(|source| source.agent == agent && !source.inactive)
             .collect();
         if let Some(forms) = agent_forms(agent, &sources, now_ms, offset_ms, glyphs, &styles) {
             agents.push(forms);

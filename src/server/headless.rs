@@ -703,6 +703,10 @@ impl HeadlessServer {
                     }
                 }
             }
+            // Fork: agents start and leave panes through many paths (exits,
+            // API calls, worktree removal); the usage meter's running agents
+            // are read after every event. A worker is told only on a change.
+            self.sync_account_usage_active();
         }
 
         // Save session on exit.

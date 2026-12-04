@@ -50,6 +50,8 @@ pub(crate) fn settings(agents: &[UsageAgent]) -> UsageSettings {
         poll_interval_ms: 300_000,
         check_now_cooldown_ms: 60_000,
         statusline_cache: true,
+        // Mechanics tests check every agent; the option has its own test.
+        active_agents_only: false,
     }
 }
 
@@ -231,6 +233,7 @@ fn account_usage_backoff_sequences() {
     let pace = Pace {
         poll_interval_ms: 600_000,
         watching: true,
+        active: u8::MAX,
     };
     // Claude looks at its local readings every minute; agy has its own beat.
     assert_eq!(pace.ok_interval_ms(UsageAgent::Claude), 60_000);
@@ -266,6 +269,7 @@ fn account_usage_agy_groups_become_scoped_sources() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
+        active: u8::MAX,
     };
     let sources = source_documents(&mut state, &pace, now, &forecast_zone());
     let scopes: Vec<(Option<&str>, usize)> = sources
@@ -310,6 +314,7 @@ fn account_usage_document_stays_under_the_wire_limit() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
+        active: u8::MAX,
     };
     let mut sources = Vec::new();
     for _ in 0..6 {
@@ -352,6 +357,7 @@ fn account_usage_review_failure_families_and_jitter_floors() {
     let pace = Pace {
         poll_interval_ms: 600_000,
         watching: true,
+        active: u8::MAX,
     };
     let mut state = SourceState::new(UsageAgent::Agy);
     for _ in 0..3 {
@@ -462,6 +468,7 @@ fn account_usage_review_restart_keeps_waits_and_the_spend_latch() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
+        active: u8::MAX,
     };
     let mut spent = SourceState::new(UsageAgent::Agy);
     spent.apply(SourceReading::status(UsageStatus::SpentTokens), now, 1.0);
@@ -490,6 +497,7 @@ fn account_usage_review_u9_backoff_follower_and_replay() {
     let pace = Pace {
         poll_interval_ms: 300_000,
         watching: true,
+        active: u8::MAX,
     };
     // 429 → 503 → 429 continues the 429 sequence.
     let mut state = SourceState::new(UsageAgent::Agy);
@@ -665,6 +673,7 @@ fn account_usage_claude_network_gate() {
     let pace = Pace {
         poll_interval_ms: 900_000,
         watching: true,
+        active: u8::MAX,
     };
     assert_eq!(pace.ok_interval_ms(UsageAgent::Agy), 300_000);
     assert_eq!(pace.ok_interval_ms(UsageAgent::Claude), 60_000);
@@ -698,5 +707,39 @@ fn account_usage_older_latest_keeps_the_claude_wait() {
         worker.claude_net.waiting_status(now),
         Some(UsageStatus::RateLimited)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn account_usage_only_agents_with_a_pane_are_checked() {
+    let dir = temp_usage_dir("active");
+    let fake = FakeSources::default();
+    fake.set(UsageAgent::Claude, claude_reading(10.0));
+    let worker = AccountUsageWorker::start(
+        UsageSettings {
+            active_agents_only: true,
+            ..settings(&[UsageAgent::Claude])
+        },
+        dir.clone(),
+        Box::new(fake.clone()),
+        Box::new(|| true),
+    )
+    .unwrap();
+    // No pane reported yet: nothing is checked and Claude is marked so.
+    wait_for(&worker, "inactive", |d| {
+        d.sources.first().is_some_and(|s| s.inactive)
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fake.polls(UsageAgent::Claude), 0);
+    worker.set_active(true, false, false);
+    wait_for(&worker, "checked", |d| {
+        used(d, UsageSourceAgent::Claude) == Some(10.0) && !d.sources[0].inactive
+    });
+    // The pane closes: the reading stays, marked not checked.
+    worker.set_active(false, false, false);
+    wait_for(&worker, "inactive again", |d| {
+        d.sources[0].inactive && used(d, UsageSourceAgent::Claude) == Some(10.0)
+    });
+    drop(worker);
     let _ = std::fs::remove_dir_all(&dir);
 }

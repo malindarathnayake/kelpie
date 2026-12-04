@@ -37,13 +37,32 @@ pub fn try_acquire(dir: &Path) -> std::io::Result<Option<Lease>> {
 /// Marks that this follower has subscribers, stamped when the file is
 /// touched so a delayed follower never writes an older time over a newer one.
 pub fn touch_demand(dir: &Path) -> std::io::Result<()> {
-    open_private(&dir.join(DEMAND_FILE))?.set_modified(SystemTime::now())
+    touch(dir, DEMAND_FILE)
 }
 
-/// True when a follower touched the demand marker recently. A marker dated
-/// in the future (clock change) counts only within the same window.
+/// True when a follower touched the demand marker recently.
 pub fn demand_is_fresh(dir: &Path, now: SystemTime) -> bool {
-    let path = dir.join(DEMAND_FILE);
+    is_fresh(dir, DEMAND_FILE, now)
+}
+
+/// Marks that a follower has a pane running `agent` (`usage.active_agents_only`).
+pub fn touch_active(dir: &Path, agent: &str) -> std::io::Result<()> {
+    touch(dir, &format!("active-{agent}"))
+}
+
+/// True when a follower reported a pane running `agent` recently.
+pub fn active_is_fresh(dir: &Path, agent: &str, now: SystemTime) -> bool {
+    is_fresh(dir, &format!("active-{agent}"), now)
+}
+
+fn touch(dir: &Path, name: &str) -> std::io::Result<()> {
+    open_private(&dir.join(name))?.set_modified(SystemTime::now())
+}
+
+/// A marker dated in the future (clock change) counts only within the same
+/// window.
+fn is_fresh(dir: &Path, name: &str, now: SystemTime) -> bool {
+    let path = dir.join(name);
     if !matches!(check_regular_file(&path), Ok(true)) {
         return false;
     }

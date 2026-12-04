@@ -1162,6 +1162,9 @@ pub struct UsageConfig {
     /// After "check now" (`r` in settings › usage), the result is reused for this
     /// many seconds before another forced check; clamped to 60..=600. Default: 60.
     pub check_now_cooldown_secs: u64,
+    /// Check and show only agents with a Kelpie pane open; settings › usage
+    /// still lists the others with their last reading. Default: true.
+    pub active_agents_only: bool,
     /// Agent marks in the meter. Default: "unicode".
     pub glyphs: UsageGlyphs,
     /// Show the compact meter at the right of the tab bar. Default: true.
@@ -1226,6 +1229,7 @@ impl Default for UsageConfig {
                 .collect(),
             poll_interval_secs: USAGE_POLL_INTERVAL_DEFAULT_SECS,
             check_now_cooldown_secs: USAGE_CHECK_NOW_COOLDOWN_DEFAULT_SECS,
+            active_agents_only: true,
             glyphs: UsageGlyphs::Unicode,
             tab_bar: true,
             claude_statusline_cache: true,

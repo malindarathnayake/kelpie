@@ -299,6 +299,13 @@ fn status_text(source: &UsageSource, state: &UsagePanelState, now_ms: u64) -> St
     };
     let detail = source.detail.as_deref().unwrap_or("unknown");
     let since = |at: Option<u64>| at.map(|at| age_text(now_ms.saturating_sub(at)));
+    if source.inactive {
+        let last = match since(source.observed_at_ms) {
+            Some(age) => format!("last reading {age}"),
+            None => "no reading yet".into(),
+        };
+        return format!("not running in Kelpie · not checked · {last}");
+    }
     let text = status_only(source, state, &next, detail, &since);
     if super::usage_sidebar::collects(source.status) {
         let newest_window = source.windows.iter().map(|w| w.observed_at_ms).max();
@@ -336,9 +343,12 @@ fn status_only(
             since(source.checked_at_ms).unwrap_or_else(|| "unknown".into())
         ),
         UsageStatus::Checking => "checking...".into(),
-        UsageStatus::NotSignedIn => {
-            "not signed in · sign in with Claude Code on this machine".into()
-        }
+        UsageStatus::NotSignedIn => match since(source.observed_at_ms) {
+            Some(age) => format!(
+                "not signed in · last reading {age} · sign in with Claude Code on this machine"
+            ),
+            None => "not signed in · sign in with Claude Code on this machine".into(),
+        },
         UsageStatus::LoginExpired => match since(source.observed_at_ms) {
             Some(age) => {
                 format!("login expired · open Claude Code to refresh it (last reading {age})")
@@ -349,7 +359,10 @@ fn status_only(
         UsageStatus::KeychainDenied => {
             "macOS Keychain denied or locked · unlock it or allow Kelpie".into()
         }
-        UsageStatus::RateLimited => format!("usage check rate-limited · next try {}", next()),
+        UsageStatus::RateLimited => format!(
+            "check paused · next try {} · Claude's usage service asked Kelpie to wait; your plan is not affected",
+            next()
+        ),
         UsageStatus::Unavailable => {
             format!("usage service unavailable ({detail}) · next try {}", next())
         }
@@ -709,10 +722,12 @@ pub(super) fn panel_lines(
             .filter(|source| source.agent == agent)
             .collect();
         for source in &sources {
+            // A source that is not checked always gets its heading.
             let unused = agent == UsageSourceAgent::Agy
                 && source.windows.is_empty()
                 && source.scope.is_some()
-                && source.status == UsageStatus::Ok;
+                && source.status == UsageStatus::Ok
+                && !source.inactive;
             if unused {
                 continue;
             }
@@ -741,7 +756,10 @@ pub(super) fn panel_lines(
         }
         if agent == UsageSourceAgent::Agy {
             for source in sources.iter().filter(|s| {
-                s.windows.is_empty() && s.scope.is_some() && s.status == UsageStatus::Ok
+                s.windows.is_empty()
+                    && s.scope.is_some()
+                    && s.status == UsageStatus::Ok
+                    && !s.inactive
             }) {
                 let mut line = MeterTier::default();
                 line.push(

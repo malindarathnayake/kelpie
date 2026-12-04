@@ -463,10 +463,11 @@ fn parse_statusline_cache(body: &[u8], observed_ms: i64) -> Vec<WindowReading> {
         return Vec::new();
     };
     let mut windows = Vec::new();
-    for (used_key, reset_key, id, kind, window_ms) in [
+    for (used_key, reset_key, at_key, id, kind, window_ms) in [
         (
             "fiveHour",
             "fiveHourResets",
+            "fiveHourAt",
             "5h",
             UsageWindowKind::Session,
             SESSION_MS,
@@ -474,6 +475,7 @@ fn parse_statusline_cache(body: &[u8], observed_ms: i64) -> Vec<WindowReading> {
         (
             "sevenDay",
             "sevenDayResets",
+            "sevenDayAt",
             "wk",
             UsageWindowKind::Weekly,
             WEEK_MS,
@@ -481,6 +483,13 @@ fn parse_statusline_cache(body: &[u8], observed_ms: i64) -> Vec<WindowReading> {
     ] {
         let used = percent(value.get(used_key));
         let reset = value.get(reset_key).and_then(parse_cache_reset);
+        // `kelpie statusline` stamps each window; another writer does not.
+        // Not clamped here: the reader drops a time in the future first.
+        let observed_ms = value
+            .get(at_key)
+            .and_then(Value::as_i64)
+            .filter(|at| *at > 0)
+            .unwrap_or(observed_ms);
         if let (Some(used), Some(resets_at_ms)) = (used, reset) {
             windows.push(WindowReading {
                 id: id.to_string(),
@@ -545,6 +554,13 @@ pub struct ClaudeReader {
     /// `.claude.json`'s modified time and reading, so an unchanged file is
     /// not parsed again.
     saved: Option<(SystemTime, Option<SourceReading>)>,
+    /// `oauthAccount.accountUuid` last seen in `.claude.json`; in memory only.
+    account: Option<String>,
+    /// When `.claude.json` showed another account: statusline figures
+    /// written before then are the old account's.
+    switched_at_ms: Option<i64>,
+    /// A switch the worker has not been told about yet.
+    account_switched: bool,
 }
 
 impl std::fmt::Debug for ClaudeReader {
@@ -583,6 +599,9 @@ impl ClaudeReader {
             rejected: None,
             last_network_ms: None,
             saved: None,
+            account: None,
+            switched_at_ms: None,
+            account_switched: false,
         }
     }
 
@@ -592,17 +611,19 @@ impl ClaudeReader {
 
     /// The newest fresh local reading: the statusline cache or the reading
     /// Claude Code saved, whichever is newer; `None` costs no request either.
-    pub fn read_local(&mut self, now_ms: i64) -> Option<SourceReading> {
+    /// Only readings observed after `after_ms` count: the worker passes the
+    /// newest reading it already took, so an older one never wins a beat.
+    pub fn read_local(&mut self, now_ms: i64, after_ms: Option<i64>) -> Option<SourceReading> {
         if !self.statusline_cache {
             return None;
         }
-        let statusline = self
-            .read_statusline_cache(now_ms)
-            .map(|windows| SourceReading {
-                via: Some(UsageVia::Statusline),
-                ..SourceReading::ok(windows)
-            });
-        let saved = self.read_saved(now_ms);
+        let statusline =
+            self.read_statusline_cache(now_ms, after_ms)
+                .map(|windows| SourceReading {
+                    via: Some(UsageVia::Statusline),
+                    ..SourceReading::ok(windows)
+                });
+        let saved = self.read_saved(now_ms, after_ms);
         let newest = |reading: &SourceReading| {
             reading
                 .windows
@@ -619,16 +640,42 @@ impl ClaudeReader {
 
     /// A fresh local reading when there is one, else the endpoint when
     /// `network` allows; `None` when neither.
-    pub fn poll_gated(&mut self, now_ms: i64, network: bool) -> Option<SourceReading> {
-        if let Some(reading) = self.read_local(now_ms) {
-            return Some(reading);
+    pub fn poll_gated(
+        &mut self,
+        now_ms: i64,
+        network: bool,
+        after_ms: Option<i64>,
+    ) -> Option<SourceReading> {
+        if self.statusline_cache {
+            // Notices an account switch even when nothing in it is fresh.
+            self.refresh_saved();
         }
-        network.then(|| self.poll_network(now_ms))
+        let switched = std::mem::take(&mut self.account_switched);
+        // After a switch the worker forgets what it took, so no floor applies.
+        let after_ms = if switched { None } else { after_ms };
+        let reading = match self.read_local(now_ms, None) {
+            // A fresh reading already taken still stands for the account's
+            // usage: no endpoint call until it expires.
+            Some(mut reading) => {
+                reading
+                    .windows
+                    .retain(|w| after_ms.is_none_or(|floor| w.reading.t_ms > floor));
+                (!reading.windows.is_empty()).then_some(reading)
+            }
+            None => network.then(|| self.poll_network(now_ms)),
+        };
+        if !switched {
+            return reading;
+        }
+        Some(SourceReading {
+            account_changed: true,
+            ..reading.unwrap_or_else(|| SourceReading::status(UsageStatus::Checking))
+        })
     }
 
     /// One check: a fresh local reading when there is one, else the endpoint.
     pub fn poll(&mut self, now_ms: i64) -> SourceReading {
-        self.poll_gated(now_ms, true)
+        self.poll_gated(now_ms, true, None)
             .unwrap_or_else(|| SourceReading::status(UsageStatus::Unknown))
     }
 
@@ -684,7 +731,11 @@ impl ClaudeReader {
         }
     }
 
-    fn read_statusline_cache(&self, now_ms: i64) -> Option<Vec<WindowReading>> {
+    fn read_statusline_cache(
+        &self,
+        now_ms: i64,
+        after_ms: Option<i64>,
+    ) -> Option<Vec<WindowReading>> {
         let path = self.claude_dir.join(STATUSLINE_CACHE);
         // A link is refused; type, size and time come from the opened handle,
         // so a file swapped in between is judged by what is read ([CWE-59]).
@@ -697,16 +748,29 @@ impl ClaudeReader {
             return None;
         }
         let modified_ms = system_time_ms(metadata.modified().ok()?);
-        let fresh = now_ms - modified_ms < LOCAL_FRESH_MS && modified_ms <= now_ms + MINUTE_MS;
-        let newer = self.last_network_ms.is_none_or(|last| modified_ms > last);
-        if !fresh || !newer {
+        // Nothing in it is fresh when the file itself is older.
+        if now_ms - modified_ms >= LOCAL_FRESH_MS {
             return None;
         }
         let mut bytes = Vec::new();
         file.take(STATUSLINE_MAX_BYTES)
             .read_to_end(&mut bytes)
             .ok()?;
-        let windows = parse_statusline_cache(&bytes, modified_ms.min(now_ms));
+        // Each window carries when its figures last changed, so a redraw
+        // with the same figures, or one kept from another account, is old.
+        let mut windows = parse_statusline_cache(&bytes, modified_ms);
+        windows.retain(|w| {
+            let at = w.reading.t_ms;
+            now_ms - at < LOCAL_FRESH_MS
+                && at <= now_ms + MINUTE_MS
+                && [self.last_network_ms, self.switched_at_ms, after_ms]
+                    .into_iter()
+                    .flatten()
+                    .all(|floor| at > floor)
+        });
+        for window in &mut windows {
+            window.reading.t_ms = window.reading.t_ms.min(now_ms);
+        }
         (!windows.is_empty()).then_some(windows)
     }
 }
@@ -727,10 +791,9 @@ impl ClaudeReader {
             .then_some(path)
     }
 
-    /// The reading Claude Code saved after its own usage check, when it is
-    /// fresh, newer than this reader's last network answer and for the
-    /// signed-in account.
-    fn read_saved(&mut self, now_ms: i64) -> Option<SourceReading> {
+    /// Parses `.claude.json` when it changed: the saved reading and the
+    /// signed-in account, noting a switch to another account.
+    fn refresh_saved(&mut self) -> Option<SourceReading> {
         let path = self.saved_path()?;
         let file = std::fs::File::open(&path).ok()?;
         let metadata = file.metadata().ok()?;
@@ -738,23 +801,38 @@ impl ClaudeReader {
             return None;
         }
         let modified = metadata.modified().ok()?;
-        // Nothing in it can be fresh when the file itself is older.
-        if now_ms - system_time_ms(modified) >= LOCAL_FRESH_MS {
-            return None;
-        }
-        let reading = match &self.saved {
-            Some((at, reading)) if *at == modified => reading.clone(),
-            _ => {
-                // Streamed: the rest of the file is skipped, never kept.
-                let reading =
-                    parse_saved_usage(std::io::BufReader::new(file.take(CLAUDE_STATE_MAX_BYTES)));
-                self.saved = Some((modified, reading.clone()));
-                reading
+        if let Some((at, reading)) = &self.saved {
+            if *at == modified {
+                return reading.clone();
             }
-        }?;
+        }
+        // Streamed: the rest of the file is skipped, never kept.
+        let (account, reading) =
+            parse_saved_state(std::io::BufReader::new(file.take(CLAUDE_STATE_MAX_BYTES)));
+        if let Some(account) = account {
+            if self.account.as_ref().is_some_and(|known| *known != account) {
+                self.switched_at_ms = Some(system_time_ms(modified));
+                self.account_switched = true;
+                self.last_network_ms = None;
+                self.rejected = None;
+            }
+            self.account = Some(account);
+        }
+        self.saved = Some((modified, reading.clone()));
+        reading
+    }
+
+    /// The reading Claude Code saved after its own usage check, when it is
+    /// fresh, newer than this reader's last network answer and `after_ms`,
+    /// and for the signed-in account.
+    fn read_saved(&mut self, now_ms: i64, after_ms: Option<i64>) -> Option<SourceReading> {
+        let reading = self.refresh_saved()?;
         let fetched = reading.windows.iter().map(|w| w.reading.t_ms).max()?;
         let fresh = now_ms - fetched < LOCAL_FRESH_MS && fetched <= now_ms + MINUTE_MS;
-        let newer = self.last_network_ms.is_none_or(|last| fetched > last);
+        let newer = [self.last_network_ms, after_ms]
+            .into_iter()
+            .flatten()
+            .all(|floor| fetched > floor);
         (fresh && newer).then_some(reading)
     }
 }
@@ -762,7 +840,13 @@ impl ClaudeReader {
 /// `cachedUsageUtilization` from Claude Code's `.claude.json`: the usage
 /// endpoint's answer with `fetchedAtMs`, kept only when its `accountUuid`
 /// matches `oauthAccount.accountUuid`. No other key is read or kept.
+#[cfg(test)]
 fn parse_saved_usage(reader: impl Read) -> Option<SourceReading> {
+    parse_saved_state(reader).1
+}
+
+/// The signed-in account and its saved reading from `.claude.json`.
+fn parse_saved_state(reader: impl Read) -> (Option<String>, Option<SourceReading>) {
     #[derive(Deserialize)]
     struct State {
         #[serde(rename = "cachedUsageUtilization")]
@@ -783,19 +867,25 @@ fn parse_saved_usage(reader: impl Read) -> Option<SourceReading> {
         #[serde(rename = "accountUuid")]
         account_uuid: Option<String>,
     }
-    let state: State = serde_json::from_reader(reader).ok()?;
-    let cached = state.cached?;
-    let signed_in = state.account?.account_uuid?;
-    if cached.account_uuid.as_deref() != Some(signed_in.as_str()) {
-        return None;
-    }
-    let fetched = cached.fetched_at_ms.filter(|ms| *ms > 0)?;
-    let body = serde_json::to_vec(&cached.utilization?).ok()?;
-    let windows = parse_usage_body(&body, fetched);
-    (!windows.is_empty()).then(|| SourceReading {
-        via: Some(UsageVia::Saved),
-        ..SourceReading::ok(windows)
-    })
+    let Ok(state) = serde_json::from_reader::<_, State>(reader) else {
+        return (None, None);
+    };
+    let signed_in = state.account.and_then(|account| account.account_uuid);
+    let reading = (|| {
+        let cached = state.cached?;
+        let signed_in = signed_in.as_deref()?;
+        if cached.account_uuid.as_deref() != Some(signed_in) {
+            return None;
+        }
+        let fetched = cached.fetched_at_ms.filter(|ms| *ms > 0)?;
+        let body = serde_json::to_vec(&cached.utilization?).ok()?;
+        let windows = parse_usage_body(&body, fetched);
+        (!windows.is_empty()).then(|| SourceReading {
+            via: Some(UsageVia::Saved),
+            ..SourceReading::ok(windows)
+        })
+    })();
+    (signed_in, reading)
 }
 
 fn read_login(path: &Path, keychain: KeychainRead) -> (Login, Option<SystemTime>) {

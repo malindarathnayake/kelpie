@@ -510,5 +510,44 @@ fn local_readings_come_first_and_the_newest_wins() {
     assert_eq!(*calls.lock().unwrap(), 0);
     // Turned off: neither is read.
     reader.set_statusline_cache(false);
-    assert!(reader.read_local(now).is_none());
+    assert!(reader.read_local(now, None).is_none());
+}
+
+#[test]
+fn an_account_switch_drops_the_old_figures() {
+    let dir = temp_claude_dir("switch").join(".claude");
+    std::fs::create_dir_all(dir.join("statusline")).unwrap();
+    let now = crate::account_usage::worker::now_ms();
+    let state = dir.parent().unwrap().join(".claude.json");
+    let saved = |account: &str, fetched: i64| {
+        format!(
+            r#"{{"oauthAccount":{{"accountUuid":"{account}"}},"cachedUsageUtilization":{{"fetchedAtMs":{fetched},"accountUuid":"{account}","utilization":{{"five_hour":{{"utilization":30,"resets_at":"2099-01-01T00:00:00Z"}}}}}}}}"#
+        )
+    };
+    std::fs::write(&state, saved("a", now - 5 * MINUTE_MS)).unwrap();
+    let mut reader = ClaudeReader::with_fetcher(&dir, true, Box::new(FakeFetch::new()));
+    let first = reader.poll_gated(now, false, None).unwrap();
+    assert!(!first.account_changed);
+    // Already taken: the same reading is not offered again, and while it is
+    // fresh the endpoint is not called either.
+    assert!(reader
+        .poll_gated(now, true, Some(now - 5 * MINUTE_MS))
+        .is_none());
+    // Account A's statusline figures, written before the switch.
+    std::fs::write(
+        dir.join("statusline").join(".usage-cache.json"),
+        format!(r#"{{"fiveHour":80,"fiveHourResets":{}}}"#, now + HOUR_MS),
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    // B signs in; its own saved reading is not there yet.
+    std::fs::write(&state, r#"{"oauthAccount":{"accountUuid":"b"}}"#).unwrap();
+    let switched = reader.poll_gated(now + 1, false, Some(now)).unwrap();
+    assert!(switched.account_changed);
+    assert_eq!(switched.status, UsageStatus::Checking);
+    assert!(
+        switched.windows.is_empty(),
+        "A's statusline figures are not B's"
+    );
+    assert!(reader.poll_gated(now + 2, false, None).is_none());
 }

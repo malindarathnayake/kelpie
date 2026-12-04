@@ -1509,6 +1509,12 @@
           "description": "After \"check now\" (`r` in settings › usage), the result is reused for this many seconds before another forced check; clamped to 60..=600."
         },
         {
+          "key": "usage.active_agents_only",
+          "type": "boolean",
+          "default": "true",
+          "description": "Check and show only agents with a Kelpie pane open. The others stay listed in settings › usage with their last reading; set false to check every agent in usage.agents."
+        },
+        {
           "key": "usage.glyphs",
           "type": "enum",
           "default": "\"unicode\"",

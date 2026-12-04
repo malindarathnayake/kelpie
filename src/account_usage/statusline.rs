@@ -20,9 +20,8 @@ const MAX_PARSE_BYTES: usize = 1024 * 1024;
 const CACHE_FILE: &str = ".usage-cache.json";
 
 pub fn run(args: &[String]) -> io::Result<()> {
-    let mut input = Vec::new();
-    io::stdin().take(MAX_INPUT_BYTES).read_to_end(&mut input)?;
-    if input.len() <= MAX_PARSE_BYTES {
+    let input = read_input(io::BufReader::new(io::stdin()).take(MAX_INPUT_BYTES))?;
+    if input.strip_suffix(b"\n").unwrap_or(&input).len() <= MAX_PARSE_BYTES {
         if let Ok(dir) = crate::integration::claude_dir() {
             // A failed write must not break the status line.
             let _ = update_cache(&dir.join("statusline"), &input);
@@ -49,6 +48,40 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// One JSON value, without waiting for the end of the input: Claude Code
+/// may keep its end of the pipe open. Input that is not JSON is read to the
+/// end, so a chained command still gets all of it.
+fn read_input(reader: impl Read) -> io::Result<Vec<u8>> {
+    struct Record<R> {
+        inner: R,
+        seen: Vec<u8>,
+    }
+    impl<R: Read> Read for Record<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let read = self.inner.read(buf)?;
+            self.seen.extend_from_slice(&buf[..read]);
+            Ok(read)
+        }
+    }
+    let mut record = Record {
+        inner: reader,
+        seen: Vec::new(),
+    };
+    // serde_json reads its source a byte at a time, so it stops at the
+    // value's last byte.
+    let parsed = serde_json::Deserializer::from_reader(&mut record)
+        .into_iter::<serde::de::IgnoredAny>()
+        .next();
+    if !matches!(parsed, Some(Ok(_))) {
+        record.inner.read_to_end(&mut record.seen)?;
+    } else if !record.seen.ends_with(b"\n") && (record.seen.len() as u64) < MAX_INPUT_BYTES {
+        // The line end after the value is not waited for; a line-reading
+        // chained command still gets a whole line.
+        record.seen.push(b'\n');
+    }
+    Ok(record.seen)
 }
 
 /// The cache body for `input`, or `None` when it carries no usage: the
@@ -103,18 +136,25 @@ fn update_cache(dir: &Path, input: &[u8]) -> io::Result<()> {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    for (used, reset) in [
-        ("fiveHour", "fiveHourResets"),
-        ("sevenDay", "sevenDayResets"),
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    for (used, reset, at) in [
+        ("fiveHour", "fiveHourResets", "fiveHourAt"),
+        ("sevenDay", "sevenDayResets", "sevenDayAt"),
     ] {
         let (Some(new_used), Some(new_reset)) = (new.get(used), new.get(reset)) else {
             continue;
         };
-        let lower = merged.get(reset) == Some(new_reset)
-            && new_used.as_f64() < merged.get(used).and_then(Value::as_f64);
-        if !lower {
+        let same = merged.get(reset) == Some(new_reset);
+        let lower = same && new_used.as_f64() < merged.get(used).and_then(Value::as_f64);
+        // Unchanged figures keep the time they were first seen (none, from
+        // an older writer: the file's time stands).
+        let unchanged = same && merged.get(used) == Some(new_used);
+        if !lower && !unchanged {
             merged.insert(used.into(), new_used.clone());
             merged.insert(reset.into(), new_reset.clone());
+            merged.insert(at.into(), json!(now));
         }
     }
     let merged = Value::Object(merged);
@@ -158,6 +198,27 @@ mod tests {
         assert!(body.get("fiveHour").is_none());
         assert!(cache_body(br#"{"model":{}}"#).is_none());
         assert!(cache_body(b"not json").is_none());
+    }
+
+    #[test]
+    fn statusline_input_stops_after_one_value() {
+        // A reader that would block after the value: a read past it panics.
+        struct OneShot(Vec<u8>, usize);
+        impl Read for OneShot {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(self.1 < self.0.len(), "read past the value");
+                let n = buf.len().min(self.0.len() - self.1);
+                buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        let value = br#"{"rate_limits":{"five_hour":{"used_percentage":1}}}"#;
+        let mut line = value.to_vec();
+        line.push(b'\n');
+        assert_eq!(read_input(OneShot(value.to_vec(), 0)).unwrap(), line);
+        // Not JSON: everything to the end.
+        assert_eq!(read_input(&b"plain text"[..]).unwrap(), b"plain text");
     }
 
     #[test]

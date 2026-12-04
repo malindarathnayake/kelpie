@@ -56,6 +56,7 @@ fn source(agent: UsageSourceAgent, status: UsageStatus, windows: Vec<UsageWindow
         checked_at_ms: None,
         next_check_at_ms: None,
         stale_after_ms: Some(10 * MIN),
+        inactive: false,
         windows,
     }
 }
@@ -383,7 +384,7 @@ fn usage_sidebar_blocks_match_the_owner_mockup() {
         lines,
         [
             "✻ Claude           never",
-            "  rate-limited",
+            "  check paused",
             "  next check 18:24",
             "",
             "⌬ Codex           1h ago",
@@ -408,7 +409,7 @@ fn usage_sidebar_blocks_match_the_owner_mockup() {
     // Wide: the status fits on one line.
     let wide = sidebar_lines(&doc, 28);
     assert!(
-        wide.contains(&"  rate-limited · next 18:24".to_string()),
+        wide.contains(&"  check paused · next 18:24".to_string()),
         "{wide:?}"
     );
 }
@@ -970,5 +971,34 @@ fn usage_sidebar_review_fixes() {
         .iter()
         .flat_map(|item| item.iter().map(|line| line.text()))
         .collect();
-    assert_eq!(text[1], "  rate-limited - next 00:05", "{text:?}");
+    assert_eq!(text[1], "  check paused - next 00:05", "{text:?}");
+}
+
+#[test]
+fn usage_sidebar_hides_agents_not_running_and_shows_fable() {
+    let fable = UsageWindow {
+        label: "Fable".into(),
+        ..window("fable", 12.0, UsageForecast::Unknown, NOON)
+    };
+    let mut fable = fable;
+    fable.id = "fable".into();
+    let claude = source(
+        UsageSourceAgent::Claude,
+        UsageStatus::Ok,
+        vec![window("wk", 30.0, UsageForecast::Unknown, NOON), fable],
+    );
+    let codex = UsageSource {
+        inactive: true,
+        ..source(
+            UsageSourceAgent::Codex,
+            UsageStatus::Ok,
+            vec![window("wk", 9.0, UsageForecast::Unknown, NOON)],
+        )
+    };
+    let lines = sidebar_lines(&document(vec![claude, codex]), 24);
+    // The Fable weekly limit shows beside the weekly one, even at 12%.
+    assert!(lines.iter().any(|l| l.contains("12%")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("30%")), "{lines:?}");
+    // Codex has no pane open: not in the sidebar.
+    assert!(!lines.iter().any(|l| l.contains("Codex")), "{lines:?}");
 }

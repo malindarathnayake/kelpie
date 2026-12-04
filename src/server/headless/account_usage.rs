@@ -11,6 +11,9 @@ impl HeadlessServer {
     /// reload, which also lifts the agy spend latch of a new worker.
     pub(super) fn reconcile_account_usage(&mut self, reloaded: bool) {
         let wanted = crate::account_usage::UsageSettings::from_config(&self.app.usage_config);
+        // The pane mask first, so a reload that turns `active_agents_only`
+        // on never starts from a stale one.
+        self.sync_account_usage_active();
         match (wanted, self.account_usage.as_mut()) {
             (None, None) => {}
             (None, Some(_)) => {
@@ -49,8 +52,33 @@ impl HeadlessServer {
                     }
                 }
                 self.sync_account_usage_subscribers();
+                self.sync_account_usage_active();
             }
         }
+    }
+
+    /// Which agents have a pane open, for `usage.active_agents_only`; one
+    /// flag per agent kind, no pane ids or names reach the worker.
+    pub(super) fn sync_account_usage_active(&self) {
+        use crate::detect::Agent;
+        let Some(worker) = &self.account_usage else {
+            return;
+        };
+        if !self.app.usage_config.active_agents_only {
+            // Not scanned while off; turning it on starts from nothing open.
+            worker.set_active(false, false, false);
+            return;
+        }
+        let (mut claude, mut codex, mut agy) = (false, false, false);
+        for terminal in self.app.state.terminals.values() {
+            match terminal.effective_known_agent() {
+                Some(Agent::Claude) => claude = true,
+                Some(Agent::Codex) => codex = true,
+                Some(Agent::Antigravity) => agy = true,
+                _ => {}
+            }
+        }
+        worker.set_active(claude, codex, agy);
     }
 
     fn account_usage_message(&self) -> Option<ServerMessage> {

@@ -101,6 +101,10 @@ pub struct UsageSource {
     /// Age after which a reading is stale; a duration, not a timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_after_ms: Option<u64>,
+    /// No Kelpie pane runs this agent (`usage.active_agents_only`): it is
+    /// not checked, and only settings › usage lists it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inactive: bool,
     #[serde(default, deserialize_with = "skip_undecodable")]
     pub windows: Vec<UsageWindow>,
 }

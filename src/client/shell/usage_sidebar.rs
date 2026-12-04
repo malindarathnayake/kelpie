@@ -224,7 +224,8 @@ fn status_text(agent: UsageSourceAgent, status: UsageStatus) -> Option<&'static 
         UsageStatus::LoginExpired => "login expired",
         UsageStatus::AuthRejected => "login rejected",
         UsageStatus::KeychainDenied => "Keychain locked",
-        UsageStatus::RateLimited => "rate-limited",
+        // Kelpie's own checks are paused, not the account's tokens.
+        UsageStatus::RateLimited => "check paused",
         UsageStatus::Unavailable => "service unavailable",
         UsageStatus::Offline => "offline",
         UsageStatus::FormatChanged => "format changed",
@@ -430,7 +431,12 @@ pub(super) fn build_sidebar(
         UsageSourceAgent::Codex,
         UsageSourceAgent::Agy,
     ] {
-        for source in document.sources.iter().filter(|s| s.agent == agent) {
+        // Agents with no Kelpie pane open are listed only in settings.
+        for source in document
+            .sources
+            .iter()
+            .filter(|s| s.agent == agent && !s.inactive)
+        {
             // agy groups reported unused show only in settings › usage.
             let unused = agent == UsageSourceAgent::Agy
                 && source.windows.is_empty()
@@ -451,8 +457,9 @@ pub(super) fn build_sidebar(
                 .iter()
                 .filter(|_| installed)
                 // §15.1: model-specific limits only once reached.
+                // The Fable weekly limit always shows here, beside the weekly
+                // one; the tab bar keeps it for when it matters.
                 .filter(|w| !w.panel_only || is_reached(w))
-                .filter(|w| super::usage::fable_shown(w, true))
                 .collect();
             if windows.is_empty() && status.is_none() {
                 continue;
@@ -528,7 +535,9 @@ pub(super) fn build_sidebar(
     let newest = document
         .sources
         .iter()
-        // When the newest numbers were collected, as each heading shows it.
+        // When the newest numbers were collected, as each heading shows it;
+        // hidden agents do not count.
+        .filter(|source| !source.inactive)
         .filter_map(|source| {
             source
                 .windows

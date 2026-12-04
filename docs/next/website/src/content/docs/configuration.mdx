@@ -490,7 +490,7 @@ enabled = true
 
 When it is on, the server reads Claude Code's login read-only (on macOS from the Keychain) and reads Claude usage from local readings first, which cost no request: the statusline cache and the last reading Claude Code saved itself. It calls the plan usage endpoint only when neither is under 15 minutes old, and at most every `usage.poll_interval_secs` (default 900). Pressing `r` in settings › usage checks now; within `usage.check_now_cooldown_secs` (default 60) of the last check, the last result is shown instead.
 
-Claude's usage endpoint allows only a few calls per account, shared with every Claude Code session, so with many sessions open it answers "rate-limited". To keep the numbers live without calling it, set Kelpie as Claude Code's status line in `~/.claude/settings.json`:
+Claude's usage endpoint allows only a few calls per account, shared with every Claude Code session, so with many sessions open it asks Kelpie to wait, and the meter shows "check paused". This pauses only Kelpie's checks; your plan and tokens are not affected. To keep the numbers live without calling it, set Kelpie as Claude Code's status line in `~/.claude/settings.json`:
 
 ```json
 "statusLine": { "type": "command", "command": "kelpie statusline" }
