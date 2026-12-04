@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## [0.3.1] - 2026-12-03
+## [0.3.1] - 2026-12-04
 
 ### Added
 - Usage meter, off by default. It shows how much of your Claude, Codex and agy plan limits you have used, and when each runs out.
