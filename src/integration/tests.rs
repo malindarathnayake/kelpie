@@ -5336,7 +5336,7 @@ fn install_antigravity_cli_writes_hook_and_updates_hooks_json() {
 }
 
 #[test]
-fn antigravity_cli_v4_install_is_outdated_until_reinstalled() {
+fn antigravity_cli_v5_install_is_outdated_until_reinstalled() {
     let _lock = integration_env_lock();
     let base = unique_base();
     let agy_dir = base.join(".gemini").join("config");
@@ -5345,8 +5345,8 @@ fn antigravity_cli_v4_install_is_outdated_until_reinstalled() {
     fs::write(
         hook_dir.join(ANTIGRAVITY_CLI_HOOK_INSTALL_NAME),
         ANTIGRAVITY_CLI_HOOK_ASSET.replace(
+            "KELPIE_INTEGRATION_VERSION=6",
             "KELPIE_INTEGRATION_VERSION=5",
-            "KELPIE_INTEGRATION_VERSION=4",
         ),
     )
     .unwrap();
@@ -5360,8 +5360,8 @@ fn antigravity_cli_v4_install_is_outdated_until_reinstalled() {
     };
     let outdated = status();
     assert_eq!(outdated.state, IntegrationStatusKind::Outdated);
-    assert_eq!(outdated.installed_version, Some(4));
-    assert_eq!(outdated.expected_version, 5);
+    assert_eq!(outdated.installed_version, Some(5));
+    assert_eq!(outdated.expected_version, 6);
 
     install_antigravity_cli().unwrap();
     assert_eq!(status().state, IntegrationStatusKind::Current);

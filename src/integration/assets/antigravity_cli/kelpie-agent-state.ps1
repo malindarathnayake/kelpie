@@ -2,7 +2,7 @@
 # managed by kelpie; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # KELPIE_INTEGRATION_ID=antigravity_cli
-# KELPIE_INTEGRATION_VERSION=5
+# KELPIE_INTEGRATION_VERSION=6
 
 # Reports the Antigravity conversation so Kelpie can resume the pane, and a hash
 # of the prompt so Kelpie can confirm supervisor prompts. Lifecycle state comes
