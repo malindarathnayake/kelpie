@@ -505,11 +505,11 @@ request_path = "sounds/request.mp3"
 
 `path` はすべてのサウンド通知に 1 つの音を設定します。`done_path` と `request_path` は、完了音と入力要求音だけを上書きします。
 
-エージェント別のサウンド上書きには `default`、`on`、`off` を指定できます。キーには `claude`、`codex`、`devin`、`droid` のような検出されたエージェントラベルを使います。Droid はデフォルトでミュートされています。
+エージェント別のサウンド上書きには `default`、`on`、`off` を指定できます。キーには `claude`、`codex`、`qwen` のような検出されたエージェントラベルを使います。
 
 ```toml
 [ui.sound.agents]
-droid = "off"
+codex = "off"
 claude = "on"
 ```
 

@@ -505,11 +505,11 @@ request_path = "sounds/request.mp3"
 
 `path` 为所有声音通知设置同一种声音。`done_path` 和 `request_path` 只覆盖完成和需要输入时的声音。
 
-按智能体覆盖声音设置时，可使用 `default`、`on` 或 `off`。键应使用检测到的智能体标签，例如 `claude`、`codex`、`devin` 或 `droid`。Droid 默认静音。
+按智能体覆盖声音设置时，可使用 `default`、`on` 或 `off`。键应使用检测到的智能体标签，例如 `claude`、`codex` 或 `qwen`。
 
 ```toml
 [ui.sound.agents]
-droid = "off"
+codex = "off"
 claude = "on"
 ```
 

@@ -1,6 +1,6 @@
 ---
 title: 集成
-description: 为 Pi、OMP、Claude Code、Codex、GitHub Copilot CLI、Devin CLI、Droid、Kimi Code CLI、OpenCode、Kilo Code CLI、Hermes Agent、Qoder CLI、Qwen Code、Letta Code、Cursor Agent CLI、MastraCode、Antigravity CLI 和 Grok CLI 安装 Kelpie 集成。
+description: 为 Pi、Claude Code、Codex、GitHub Copilot CLI、OpenCode、Hermes Agent、Qwen Code、Cursor Agent CLI、Antigravity CLI 和 Grok CLI 安装 Kelpie 集成。
 ---
 
 Kelpie 会自动检测它支持的智能体。安装智能体的集成后,Kelpie 可以在服务器重启后恢复同一个会话。部分集成还会直接上报智能体的状态。哪些智能体由 Kelpie 支持、哪些智能体自己支持 Kelpie,见[智能体](/zh-cn/docs/agents/)。
@@ -13,20 +13,12 @@ Kelpie 会自动检测它支持的智能体。安装智能体的集成后,Kelpie
 
 ```bash
 kelpie integration install pi
-kelpie integration install omp
 kelpie integration install claude
 kelpie integration install codex
 kelpie integration install copilot
-kelpie integration install devin
-kelpie integration install droid
-kelpie integration install kimi
 kelpie integration install opencode
-kelpie integration install kilo
 kelpie integration install hermes
-kelpie integration install mastracode
-kelpie integration install qodercli
 kelpie integration install qwen
-kelpie integration install letta
 kelpie integration install cursor
 kelpie integration install antigravity-cli
 kelpie integration install grok
@@ -36,20 +28,12 @@ kelpie integration install grok
 
 ```bash
 kelpie integration uninstall pi
-kelpie integration uninstall omp
 kelpie integration uninstall claude
 kelpie integration uninstall codex
 kelpie integration uninstall copilot
-kelpie integration uninstall devin
-kelpie integration uninstall droid
-kelpie integration uninstall kimi
 kelpie integration uninstall opencode
-kelpie integration uninstall kilo
 kelpie integration uninstall hermes
-kelpie integration uninstall mastracode
-kelpie integration uninstall qodercli
 kelpie integration uninstall qwen
-kelpie integration uninstall letta
 kelpie integration uninstall cursor
 kelpie integration uninstall antigravity-cli
 kelpie integration uninstall grok
@@ -61,9 +45,19 @@ Kelpie 对 Linux/macOS 上的集成配置和所有平台的新文件使用原子
 
 每个集成都会告诉 Kelpie 智能体当前所在的会话,这样 Kelpie 就能在服务器重启后恢复它。用 `[session] resume_agents_on_restore = false` 可以关闭。
 
-Pi、OMP、Kimi Code CLI、OpenCode、Kilo Code CLI 和 MastraCode 的集成还会上报智能体的状态。在它们上报期间,Kelpie 使用这些上报,而不是读取屏幕。其他集成则把状态交给屏幕检测。
+Pi 和 OpenCode 的集成还会上报智能体的状态。在它们上报期间,Kelpie 使用这些上报,而不是读取屏幕。其他集成则把状态交给屏幕检测。
 
-原生会话恢复需要最新的 Kelpie 集成: Pi 集成版本 `2`、OMP 版本 `3`、Claude Code 版本 `6`、Codex 版本 `5`、GitHub Copilot CLI 版本 `2`、Devin CLI 版本 `2`、Droid 版本 `2`、Kimi Code CLI 版本 `3`、Qoder CLI 版本 `2`、Qwen Code 版本 `1`、Letta Code 版本 `1`、Cursor Agent CLI 版本 `1`、Grok CLI 版本 `2`、OpenCode 版本 `5`、Kilo Code CLI 版本 `1`、Hermes Agent 版本 `5`、MastraCode 版本 `1`、Antigravity CLI 版本 `1`。用 `kelpie integration status` 查看已安装版本。
+原生会话恢复需要最新的 Kelpie 集成: Pi 集成版本 `2`、Claude Code 版本 `6`、Codex 版本 `5`、GitHub Copilot CLI 版本 `2`、Qwen Code 版本 `1`、Cursor Agent CLI 版本 `1`、Grok CLI 版本 `2`、OpenCode 版本 `5`、Hermes Agent 版本 `5`、Antigravity CLI 版本 `1`。用 `kelpie integration status` 查看已安装版本。
+
+## 0.3.5 中停用
+
+Kelpie 0.3.5 不再支持 Letta Code、Mastra Code、Maki、OMP、Kilo Code CLI、Kimi Code CLI、Devin CLI、Droid 和 Qoder CLI。这些集成不能再安装，仍然安装着的钩子发来的上报会以 `integration_retired` 被拒绝。`kelpie integration status` 会列出仍然安装着的集成。请用 0.3.5 卸载它们，之后的版本无法替你卸载:
+
+```bash
+kelpie integration uninstall <name>
+```
+
+`<name>` 是 letta、mastracode、omp、kilo、kimi、devin、droid、qodercli 之一。卸载只删除 Kelpie 的钩子文件和智能体配置中 Kelpie 的条目；如果钩子路径是符号链接，卸载会拒绝而不会跟随它。
 
 ## 集成你自己的智能体
 
@@ -84,24 +78,6 @@ Kelpie 把内置扩展写入:
 ```
 
 如果设置了 `PI_CODING_AGENT_DIR`,Kelpie 会改为写入 `$PI_CODING_AGENT_DIR/extensions/kelpie-agent-state.ts`。如果 Pi agent 目录已经存在,Kelpie 会创建 extensions 目录。卸载只删除那个扩展文件。
-
-## OMP
-
-安装 OMP 集成:
-
-```bash
-kelpie integration install omp
-```
-
-Kelpie 把内置扩展写入:
-
-```text
-~/.omp/agent/extensions/kelpie-omp-agent-state.ts
-```
-
-如果设置了 `PI_CODING_AGENT_DIR`,Kelpie 会改为写入 `$PI_CODING_AGENT_DIR/extensions/kelpie-omp-agent-state.ts`。如果 OMP agent 目录已经存在,Kelpie 会创建 extensions 目录。卸载只删除那个扩展文件。
-
-OMP 集成通过 Kelpie 的 socket API 上报智能体标签 `omp`、生命周期状态和原生会话身份。它不需要对 `omp` 可执行文件做原生进程检测,并且 Kelpie 可以在服务器重启后用 `omp --resume=<session>` 恢复 OMP 窗格。
 
 ## Claude Code
 
@@ -143,48 +119,6 @@ Kelpie 默认使用 `~/.copilot`,设置了 `COPILOT_HOME` 时使用后者。Copi
 
 在 Copilot 发出携带会话信息的事件后,Kelpie 可以用上报的会话 id 通过 `copilot --resume=<id>` 恢复该窗格。
 
-## Devin CLI
-
-安装 Devin CLI 钩子:
-
-```bash
-kelpie integration install devin
-```
-
-该钩子从 Devin 的会话、提示、工具使用、权限和停止事件中上报原生会话身份。Devin 的状态仍来自 Kelpie 的屏幕清单和 OSC 检测,因为 Devin 钩子不会在每次权限取消或用户中断后都发出可靠的状态转换。
-
-设置了 `XDG_CONFIG_HOME` 时,Kelpie 使用 `$XDG_CONFIG_HOME/devin`。否则,在 Linux 和 macOS 上使用 `~/.config/devin`,在 Windows 上使用 `%APPDATA%\devin`。Devin 配置目录必须已经存在。安装在 Unix 上写入 `kelpie-agent-state.sh`,在 Windows 上写入 `kelpie-agent-state.ps1`,并向 `config.json` 添加 Kelpie 钩子条目。钩子在 Devin 运行期间刷新会话引用。卸载会从 `config.json` 中移除 Kelpie 条目并删除钩子脚本。
-
-Kelpie 用 `devin --resume <id>` 恢复保存的 Devin 会话。无论钩子是否安装,屏幕清单检测始终是状态权威。
-
-## Kimi Code CLI
-
-安装 Kimi Code CLI 钩子:
-
-```bash
-kelpie integration install kimi
-```
-
-该钩子向 Kelpie 上报 Kimi 的会话身份和生命周期状态,用于原生恢复和权威的 `idle`、`working`、`blocked` 状态。需要 Kimi Code CLI `0.14.0` 或更新版本。
-
-Kelpie 默认使用 `~/.kimi-code`,设置了 `KIMI_CODE_HOME` 时使用后者。Kimi Code 配置目录必须已经存在。安装会写入 `hooks/kelpie-agent-state.sh`,并在 `config.toml` 中追加 Kelpie 管理的 `[[hooks]]` 条目。卸载会移除 Kelpie 管理的配置块并删除钩子脚本。
-
-Kelpie 用 `kimi --session <id>` 恢复保存的 Kimi 会话。
-
-## Droid
-
-安装 Droid 钩子:
-
-```bash
-kelpie integration install droid
-```
-
-Droid 钩子通过与其他集成相同的本地 socket API 上报会话身份。生命周期状态仍来自 Kelpie 的屏幕清单检测,因为 Droid 钩子没有覆盖所有生命周期转换。
-
-Kelpie 的 Droid 钩子使用 `~/.factory`。Factory 配置目录必须已经存在。安装会写入 `hooks/kelpie-agent-state.sh`,向 `settings.json` 添加 Kelpie 的 `SessionStart` 钩子条目,并在 `hooks.json` 中存在旧的 Kelpie Droid 钩子条目时将其移除。卸载会从两个配置文件中移除 Kelpie 条目并删除钩子脚本。
-
-在 Droid 发出会话启动事件后,Kelpie 可以用上报的会话 id 通过 `droid --resume <id>` 恢复该窗格。
-
 ## OpenCode
 
 安装 OpenCode 插件:
@@ -205,18 +139,6 @@ V1 TUI 跟踪窗格选中的会话及其后代。只要其中任何会话仍在�
 
 该插件在 OpenCode 运行于 Kelpie 窗格内时上报生命周期状态和会话身份。在 OpenCode 发出携带会话信息的事件后,Kelpie 可以用上报的会话 id 通过 `opencode --session <id>` 恢复该窗格。插件未安装时,屏幕清单检测仍然可用。
 
-## Kilo Code CLI
-
-安装 Kilo Code CLI 插件:
-
-```bash
-kelpie integration install kilo
-```
-
-设置了 `XDG_CONFIG_HOME` 时,Kelpie 使用 `$XDG_CONFIG_HOME/kilo`,否则使用 `~/.config/kilo`。该配置目录必须已经存在。Kelpie 把插件写入其中的 `plugin/kelpie-agent-state.js`。卸载只删除那个插件文件。
-
-该插件在 Kilo 运行于 Kelpie 窗格内时上报生命周期状态和会话身份。在 Kilo 发出携带会话信息的事件后,Kelpie 可以用上报的会话 id 通过 `kilo --session <id>` 恢复该窗格。插件未安装时,屏幕清单检测仍然可用。
-
 ## Hermes Agent
 
 安装 Hermes Agent 插件:
@@ -228,22 +150,6 @@ kelpie integration install hermes
 Kelpie 写入 Hermes 主目录下的 `plugins/kelpie-agent-state/`,并在 Hermes 主目录的 `config.yaml` 中启用 `kelpie-agent-state`。`HERMES_HOME` 在 Unix 上默认为 `~/.hermes`,在 Windows 上默认为 `%LOCALAPPDATA%\hermes`。Hermes 配置目录必须已经存在。安装后请重启 Hermes 以加载插件。卸载会删除插件目录,并从 `plugins.enabled` 中移除 `kelpie-agent-state`。
 
 该插件在 Hermes 运行于 Kelpie 窗格内时上报可恢复的会话 id。Kelpie 使用屏幕清单检测 `working`、`idle` 和 `blocked`,并可用上报的会话 id 通过 `hermes --resume <id>` 恢复该窗格。
-
-## Qoder CLI
-
-安装 Qoder CLI 钩子:
-
-```bash
-kelpie integration install qodercli
-```
-
-该钩子向 Kelpie 上报 Qoder CLI 的会话身份,用于原生恢复。生命周期状态仍来自 Kelpie 的屏幕清单检测,因为 Qoder 钩子没有覆盖所有生命周期转换。
-
-Kelpie 默认使用 `~/.qoder`,设置了 `QODER_CONFIG_DIR` 时使用后者。Qoder 配置目录必须已经存在。安装会写入 `hooks/kelpie-agent-state.sh`,并向 `settings.json` 添加 Kelpie 钩子条目。卸载会移除匹配的钩子条目并删除钩子脚本。
-
-Kelpie 用 `qodercli --resume <id>` 恢复保存的 Qoder CLI 会话。
-
-钩子未安装时,屏幕清单检测仍然可用。
 
 ## Qwen Code
 
@@ -259,22 +165,6 @@ Kelpie 默认使用 `~/.qwen`,设置了 `QWEN_HOME` 时使用后者。Qwen 配�
 
 Kelpie 用 `qwen --resume <id>` 恢复保存的 Qwen Code 会话。
 
-## Letta Code
-
-Letta Code 集成安装是实验性的 CLI 专用功能，不在 Settings 的集成列表或 JSON 集成 API 中提供。`kelpie integration status` 将其显示为 `letta (experimental)`。智能体检测和 `kelpie agent start --kind letta` 不受此安装方式限制，均已支持。
-
-安装 Letta Code 钩子:
-
-```bash
-kelpie integration install letta
-```
-
-静默的 `SessionStart` 钩子会上报会话 ID,用于原生恢复。Letta Code 状态仍来自 Kelpie 的屏幕清单检测。
-
-Kelpie 使用 `~/.letta`。配置目录必须已经存在。安装会写入 `hooks/kelpie-agent-session.sh`（Windows 上为 `hooks/kelpie-agent-session.ps1`）,并向 `settings.json` 添加 Kelpie 条目。卸载只移除匹配条目和托管脚本。
-
-Kelpie 用 `letta --conversation <id>` 恢复命名会话。它把默认会话记录为 `default:<agent-id>`,并用 `letta --conversation default --agent <agent-id>` 恢复该会话。
-
 ## Cursor Agent CLI
 
 安装 Cursor Agent CLI 钩子:
@@ -288,20 +178,6 @@ kelpie integration install cursor
 Kelpie 默认使用 `~/.cursor`,设置了 `CURSOR_CONFIG_DIR` 时使用后者。Cursor 配置目录必须已经存在。安装会写入 `kelpie-agent-state.sh`（Windows 上为 `kelpie-agent-state.ps1`）,并向 `hooks.json` 添加 Kelpie 的 `sessionStart` 条目。卸载会移除匹配的钩子条目并删除钩子脚本。
 
 在 Cursor 发出会话启动事件后,Kelpie 可以用上报的会话 id 通过 `cursor-agent --resume <id>` 恢复该窗格。Kelpie 恢复窗格时,`cursor-agent` 命令必须在 `PATH` 上;Kelpie 不会启动通用的 `agent` 命令。
-
-## MastraCode
-
-安装 MastraCode 钩子:
-
-```bash
-kelpie integration install mastracode
-```
-
-该钩子向 Kelpie 上报 MastraCode 生命周期状态和线程身份,用于权威的 `idle`、`working`、`blocked` 状态和原生恢复。MastraCode 没有屏幕清单兜底;当 MastraCode 在 Kelpie 窗格内运行时,状态来自该钩子。
-
-Kelpie 使用 `~/.mastracode`。安装会写入 `hooks/kelpie-agent-state.sh`（Windows 上为 `hooks/kelpie-agent-state.ps1`）,并把 Kelpie 命令条目添加到 `hooks.json`;目录不存在时会创建。卸载会删除匹配的钩子条目和钩子脚本。
-
-Kelpie 用 `mastracode --thread <id>` 恢复保存的 MastraCode 线程。
 
 ## Antigravity CLI
 

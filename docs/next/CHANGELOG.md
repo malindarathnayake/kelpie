@@ -12,6 +12,11 @@
 
 ### Upgrade notes
 - The agy integration is now version 6. Run `kelpie integration install agy` again to get prompt confirmation.
+- If you installed a Letta Code, Mastra Code, oh-my-pi, Kilo Code, Kimi Code, Devin CLI, Factory Droid or Qoder CLI integration, run `kelpie integration uninstall <name>` (letta, mastracode, omp, kilo, kimi, devin, droid, qodercli) with this release; later releases cannot remove them for you. `kelpie integration status` lists any that are still installed. Until you do, their reports are refused and change nothing.
+- Saved sessions for these agents restore as a plain shell. Their `[ui.sound.agents]` and `[ui.sidebar.agents.rows_by_agent]` entries are ignored and can be deleted.
+
+### Removed
+- Kelpie no longer supports Letta Code, Mastra Code, Maki, oh-my-pi, Kilo Code, Kimi Code, Devin CLI, Factory Droid and Qoder CLI. They are no longer detected, and their integrations can no longer be installed.
 
 ## [0.3.1] - 2026-12-04
 

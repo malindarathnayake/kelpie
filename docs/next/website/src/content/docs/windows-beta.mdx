@@ -64,7 +64,7 @@ Either option allows ordinary local processes belonging to that account to contr
 
 Windows agent process detection scans descendants of the pane shell and recognizes direct agents plus common command wrappers, including npm/Node and Git Bash process chains. It follows Git Bash-launched agents across emulated `exec` boundaries, but it is not the same as Unix foreground process-group detection.
 
-Windows integration installation currently supports Pi, OMP, Claude Code, Codex, GitHub Copilot CLI, Devin CLI, OpenCode, Kilo Code CLI, Droid, Kimi Code CLI, Qoder CLI, and Antigravity CLI. Availability is narrower than on Unix; Kelpie hides or rejects integrations whose install format is not supported on Windows.
+Windows integration installation currently supports Pi, Claude Code, Codex, GitHub Copilot CLI, OpenCode, and Antigravity CLI. Availability is narrower than on Unix; Kelpie hides or rejects integrations whose install format is not supported on Windows.
 
 Plugins support `windows` as a manifest platform in preview. GitHub install, local link, build commands, actions, events, and plugin panes are best-effort on Windows. Commands are argv commands and must be Windows-compatible; Node package shims such as `npm`, `bun`, and `node` are expected to work when they are on `PATH`, while Unix-only examples using `sh` or Bash need Windows-specific alternatives. Platform filters skip unsupported build commands and return `platform_unsupported` for unsupported actions or panes.
 
@@ -118,7 +118,7 @@ Native mode restores the IME anchor, but it can reintroduce occasional cursor fl
 
 Windows terminals do not all report modified keys in the same shape. Kelpie preserves mouse reporting and `ctrl+j` in Windows Terminal and Alacritty on Windows. The native Windows input path also preserves physical key presses, repeats, releases, standalone Escape, and `shift+enter` through default ConPTY panes. Modified keys still depend on the outer terminal reporting a distinct key event; if it reports `shift+enter` as plain Enter, Kelpie can only forward plain Enter.
 
-Windows packages include Microsoft's current app-local ConPTY runtime because the system ConPTY on older Windows 10 builds drops Kitty keyboard protocol sequences used by agents such as Kimi and Pi. Set `KELPIE_WINDOWS_CONPTY=system` before starting Kelpie only when diagnosing a compatibility problem with the bundled runtime.
+Windows packages include Microsoft's current app-local ConPTY runtime because the system ConPTY on older Windows 10 builds drops Kitty keyboard protocol sequences used by agents such as Pi. Set `KELPIE_WINDOWS_CONPTY=system` before starting Kelpie only when diagnosing a compatibility problem with the bundled runtime.
 
 ## Copy and paste
 

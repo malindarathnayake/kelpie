@@ -1256,17 +1256,6 @@
           ]
         },
         {
-          "key": "ui.sound.agents.devin",
-          "type": "enum",
-          "default": "\"default\"",
-          "description": "Sound override for detected Devin agents.",
-          "values": [
-            "default",
-            "on",
-            "off"
-          ]
-        },
-        {
           "key": "ui.sound.agents.agy",
           "type": "enum",
           "default": "\"default\"",
@@ -1311,32 +1300,10 @@
           ]
         },
         {
-          "key": "ui.sound.agents.kimi",
-          "type": "enum",
-          "default": "\"default\"",
-          "description": "Sound override for detected Kimi Code CLI agents.",
-          "values": [
-            "default",
-            "on",
-            "off"
-          ]
-        },
-        {
           "key": "ui.sound.agents.kiro",
           "type": "enum",
           "default": "\"default\"",
           "description": "Sound override for detected Kiro agents.",
-          "values": [
-            "default",
-            "on",
-            "off"
-          ]
-        },
-        {
-          "key": "ui.sound.agents.droid",
-          "type": "enum",
-          "default": "\"off\"",
-          "description": "Sound override for detected Droid agents.",
           "values": [
             "default",
             "on",
@@ -1377,54 +1344,10 @@
           ]
         },
         {
-          "key": "ui.sound.agents.kilo",
-          "type": "enum",
-          "default": "\"default\"",
-          "description": "Sound override for detected Kilo Code CLI agents.",
-          "values": [
-            "default",
-            "on",
-            "off"
-          ]
-        },
-        {
-          "key": "ui.sound.agents.qodercli",
-          "type": "enum",
-          "default": "\"default\"",
-          "description": "Sound override for detected Qoder CLI agents.",
-          "values": [
-            "default",
-            "on",
-            "off"
-          ]
-        },
-        {
           "key": "ui.sound.agents.qwen",
           "type": "enum",
           "default": "\"default\"",
           "description": "Sound override for detected Qwen Code agents.",
-          "values": [
-            "default",
-            "on",
-            "off"
-          ]
-        },
-        {
-          "key": "ui.sound.agents.letta",
-          "type": "enum",
-          "default": "\"default\"",
-          "description": "Sound override for detected Letta Code agents.",
-          "values": [
-            "default",
-            "on",
-            "off"
-          ]
-        },
-        {
-          "key": "ui.sound.agents.maki",
-          "type": "enum",
-          "default": "\"default\"",
-          "description": "Sound override for detected Maki agents.",
           "values": [
             "default",
             "on",
@@ -1618,7 +1541,7 @@
           "key": "experimental.cjk_ime_agents",
           "type": "list of strings",
           "default": "[]",
-          "description": "Restrict `reveal_hidden_cursor_for_cjk_ime` to focused panes whose detected agent matches one of these names (case-insensitive). Empty list means apply to any focused pane. Unknown agent names are ignored; if the list contains no valid names, the reveal does not apply. Accepted names: pi, claude, codex, gemini, cursor, devin, cline, opencode, copilot, kimi, kiro, droid, amp, grok, hermes, kilo, qodercli, qoder, qwen, qwen-code, letta, letta-code, maki."
+          "description": "Restrict `reveal_hidden_cursor_for_cjk_ime` to focused panes whose detected agent matches one of these names (case-insensitive). Empty list means apply to any focused pane. Unknown agent names are ignored; if the list contains no valid names, the reveal does not apply. Accepted names: pi, claude, codex, gemini, cursor, agy, cline, opencode, copilot, kiro, amp, grok, hermes, qwen, qwen-code, muse."
         },
         {
           "key": "experimental.cjk_ime_cursor_shape",

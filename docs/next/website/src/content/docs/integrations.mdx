@@ -1,6 +1,6 @@
 ---
 title: Integrations
-description: Install Kelpie integrations for Pi, OMP, Claude Code, Codex, GitHub Copilot CLI, Devin CLI, Droid, Kimi Code CLI, OpenCode, Kilo Code CLI, Hermes Agent, Qoder CLI, Qwen Code, Letta Code, Cursor Agent CLI, MastraCode, Antigravity CLI, and Grok CLI.
+description: Install Kelpie integrations for Pi, Claude Code, Codex, GitHub Copilot CLI, OpenCode, Hermes Agent, Qwen Code, Cursor Agent CLI, Antigravity CLI, and Grok CLI.
 ---
 
 Kelpie detects the agents it supports automatically. Install an agent's integration so Kelpie can resume the same session after a server restart. Some integrations also report the agent's state directly. See [Agents](/docs/agents/) for which agents Kelpie supports and which support Kelpie themselves.
@@ -11,21 +11,13 @@ Open settings inside Kelpie and use the integrations tab to install recommended 
 
 ```bash
 kelpie integration install pi
-kelpie integration install omp
 kelpie integration install claude
 kelpie integration install codex
 kelpie integration install copilot
-kelpie integration install devin
-kelpie integration install droid
-kelpie integration install kimi
 kelpie integration install opencode
-kelpie integration install kilo
 kelpie integration install hermes
-kelpie integration install qodercli
 kelpie integration install qwen
-kelpie integration install letta
 kelpie integration install cursor
-kelpie integration install mastracode
 kelpie integration install antigravity-cli
 kelpie integration install grok
 ```
@@ -34,21 +26,13 @@ kelpie integration install grok
 
 ```bash
 kelpie integration uninstall pi
-kelpie integration uninstall omp
 kelpie integration uninstall claude
 kelpie integration uninstall codex
 kelpie integration uninstall copilot
-kelpie integration uninstall devin
-kelpie integration uninstall droid
-kelpie integration uninstall kimi
 kelpie integration uninstall opencode
-kelpie integration uninstall kilo
 kelpie integration uninstall hermes
-kelpie integration uninstall qodercli
 kelpie integration uninstall qwen
-kelpie integration uninstall letta
 kelpie integration uninstall cursor
-kelpie integration uninstall mastracode
 kelpie integration uninstall antigravity-cli
 kelpie integration uninstall grok
 ```
@@ -59,9 +43,19 @@ Kelpie saves integration configs atomically on Linux/macOS and for new files; ex
 
 Every integration tells Kelpie which session the agent is in, so Kelpie can resume it after a server restart. Turn this off with `[session] resume_agents_on_restore = false`.
 
-The Pi, OMP, Kimi Code CLI, OpenCode, Kilo Code CLI, and MastraCode integrations also report the agent's state. While they report, Kelpie uses them instead of reading the screen. The others leave state to screen detection.
+The Pi and OpenCode integrations also report the agent's state. While they report, Kelpie uses them instead of reading the screen. The others leave state to screen detection.
 
-Native session restore requires current Kelpie integrations: Pi integration version `2`, OMP version `3`, Claude Code version `6`, Codex version `5`, GitHub Copilot CLI version `2`, Devin CLI version `2`, Droid version `2`, Kimi Code CLI version `3`, Qoder CLI version `2`, Qwen Code version `1`, Letta Code version `1`, Cursor Agent CLI version `1`, Grok CLI version `2`, OpenCode version `5`, Kilo Code CLI version `1`, Hermes Agent version `5`, MastraCode version `1`, or Antigravity CLI version `1`. Check installed versions with `kelpie integration status`.
+Native session restore requires current Kelpie integrations: Pi integration version `2`, Claude Code version `6`, Codex version `5`, GitHub Copilot CLI version `2`, Qwen Code version `1`, Cursor Agent CLI version `1`, Grok CLI version `2`, OpenCode version `5`, Hermes Agent version `5`, or Antigravity CLI version `1`. Check installed versions with `kelpie integration status`.
+
+## Retired in 0.3.5
+
+Kelpie 0.3.5 removed support for Letta Code, Mastra Code, Maki, OMP, Kilo Code CLI, Kimi Code CLI, Devin CLI, Droid and Qoder CLI. Their integrations can no longer be installed, and reports from hooks that are still installed are refused with `integration_retired`. `kelpie integration status` lists any that are still installed. Remove one with 0.3.5; later releases cannot remove it for you:
+
+```bash
+kelpie integration uninstall <name>
+```
+
+`<name>` is one of letta, mastracode, omp, kilo, kimi, devin, droid, qodercli. Uninstall removes only Kelpie's hook file and Kelpie's entries in the agent's config, and refuses to follow a symbolic link at the hook path.
 
 ## Integrate your own agent
 
@@ -82,24 +76,6 @@ Kelpie writes the bundled extension to:
 ```
 
 If `PI_CODING_AGENT_DIR` is set, Kelpie writes to `$PI_CODING_AGENT_DIR/extensions/kelpie-agent-state.ts` instead. Kelpie creates the extensions directory when the Pi agent directory already exists. Uninstall removes only that extension file.
-
-## OMP
-
-Install the OMP integration:
-
-```bash
-kelpie integration install omp
-```
-
-Kelpie writes the bundled extension to:
-
-```text
-~/.omp/agent/extensions/kelpie-omp-agent-state.ts
-```
-
-Kelpie uses `PI_CODING_AGENT_DIR` as the complete agent directory when set. Otherwise, it uses `$HOME/$PI_CONFIG_DIR/agent` when `PI_CONFIG_DIR` is set, falling back to `~/.omp/agent`. If Pi and OMP resolve to the same extension directory, Kelpie refuses the OMP install so the OMP extension cannot be loaded by Pi. Configure separate agent directories before installing both integrations. Kelpie creates the extensions directory when the resolved OMP agent directory already exists. Uninstall removes only that extension file.
-
-The OMP integration reports `omp` as the agent label, lifecycle state, and native session identity through Kelpie's socket API. It does not require native process detection for the `omp` executable, and Kelpie can resume an OMP pane with `omp --resume=<session>` after a server restart.
 
 ## Claude Code
 
@@ -141,48 +117,6 @@ Kelpie uses `~/.copilot` by default, or `COPILOT_HOME` when set. The Copilot con
 
 After Copilot emits a session-bearing event, Kelpie can use the reported session id to resume the pane with `copilot --resume=<id>`.
 
-## Devin CLI
-
-Install the Devin CLI hook:
-
-```bash
-kelpie integration install devin
-```
-
-The hook reports native session identity from Devin session, prompt, tool-use, permission, and stop events. Devin state still comes from Kelpie's screen manifest and OSC detection because Devin hooks do not emit a reliable state transition after every permission cancellation or user interrupt.
-
-Kelpie uses `$XDG_CONFIG_HOME/devin` when `XDG_CONFIG_HOME` is set. Otherwise, it uses `~/.config/devin` on Linux and macOS or `%APPDATA%\devin` on Windows. The Devin config directory must already exist. Install writes `kelpie-agent-state.sh` on Unix or `kelpie-agent-state.ps1` on Windows and updates `config.json` with Kelpie hook entries. The hook refreshes the session reference while Devin runs. Uninstall removes Kelpie entries from `config.json` and deletes the hook script.
-
-Kelpie resumes stored Devin sessions with `devin --resume <id>`. Native screen manifest detection remains the state authority whether or not the hook is installed.
-
-## Kimi Code CLI
-
-Install the Kimi Code CLI hook:
-
-```bash
-kelpie integration install kimi
-```
-
-The hook reports Kimi session identity and lifecycle state to Kelpie for native restore and authoritative `idle`, `working`, and `blocked` status. It requires Kimi Code CLI `0.14.0` or newer.
-
-Kelpie uses `~/.kimi-code` by default, or `KIMI_CODE_HOME` when set. The Kimi Code config directory must already exist. Install writes `hooks/kelpie-agent-state.sh` and appends Kelpie-managed `[[hooks]]` entries to `config.toml`. Uninstall removes the Kelpie-managed config block and deletes the hook script.
-
-Kelpie resumes stored Kimi sessions with `kimi --session <id>`.
-
-## Droid
-
-Install the Droid hook:
-
-```bash
-kelpie integration install droid
-```
-
-The Droid hook reports session identity through the same local socket API used by other integrations. Lifecycle state still comes from Kelpie's screen manifest detection because Droid hooks do not cover every lifecycle transition.
-
-Kelpie uses `~/.factory` for Droid hooks. The Factory config directory must already exist. Install writes `hooks/kelpie-agent-state.sh`, updates `settings.json` with a Kelpie `SessionStart` hook entry, and removes older Kelpie Droid hook entries from `hooks.json` if present. Uninstall removes Kelpie entries from both config files and deletes the hook script.
-
-After Droid emits a session start event, Kelpie can use the reported session id to resume the pane with `droid --resume <id>`.
-
 ## OpenCode
 
 Install the OpenCode plugin:
@@ -203,18 +137,6 @@ Local V1 `opencode run` and `opencode --mini` retain their legacy server hooks; 
 
 The plugin reports lifecycle state and session identity while OpenCode runs inside a Kelpie pane. After OpenCode emits a session-bearing event, Kelpie can use the reported session id to resume the pane with `opencode --session <id>`. Native screen manifest detection remains available when the plugin is not installed.
 
-## Kilo Code CLI
-
-Install the Kilo Code CLI plugin:
-
-```bash
-kelpie integration install kilo
-```
-
-Kelpie uses `$XDG_CONFIG_HOME/kilo` when `XDG_CONFIG_HOME` is set, and otherwise `~/.config/kilo`. That config directory must already exist. Kelpie writes the plugin to `plugin/kelpie-agent-state.js` inside it. Uninstall removes only that plugin file.
-
-The plugin reports lifecycle state and session identity while Kilo runs inside a Kelpie pane. After Kilo emits a session-bearing event, Kelpie can use the reported session id to resume the pane with `kilo --session <id>`. Native screen manifest detection remains available when the plugin is not installed.
-
 ## Hermes Agent
 
 Install the Hermes Agent plugin:
@@ -226,22 +148,6 @@ kelpie integration install hermes
 Kelpie writes `plugins/kelpie-agent-state/` under the Hermes home directory and enables `kelpie-agent-state` in its `config.yaml`. `HERMES_HOME` defaults to `~/.hermes` on Unix and `%LOCALAPPDATA%\hermes` on Windows. The Hermes config directory must already exist. Restart Hermes after installing so the plugin loads. Uninstall removes the plugin directory and removes `kelpie-agent-state` from `plugins.enabled`.
 
 The plugin reports the resumable session id while Hermes runs inside a Kelpie pane. Kelpie uses screen manifest detection for `working`, `idle`, and `blocked`, and can use the reported session id to resume the pane with `hermes --resume <id>`.
-
-## Qoder CLI
-
-Install the Qoder CLI hook:
-
-```bash
-kelpie integration install qodercli
-```
-
-The hook reports Qoder CLI session identity to Kelpie for native restore. Lifecycle state still comes from Kelpie's screen manifest detection because Qoder hooks do not cover every lifecycle transition.
-
-Kelpie uses `~/.qoder` by default, or `QODER_CONFIG_DIR` when set. The Qoder config directory must already exist. Install writes `hooks/kelpie-agent-state.sh` and updates `settings.json` with Kelpie hook entries. Uninstall removes the matching hook entries and deletes the hook script.
-
-Kelpie resumes stored Qoder CLI sessions with `qodercli --resume <id>`.
-
-Native screen manifest detection remains available when the hook is not installed.
 
 ## Qwen Code
 
@@ -257,22 +163,6 @@ Kelpie uses `~/.qwen` by default, or `QWEN_HOME` when set. The Qwen config direc
 
 Kelpie resumes stored Qwen Code sessions with `qwen --resume <id>`.
 
-## Letta Code
-
-Letta Code integration installation is experimental and CLI-only. It is not listed in the Settings integration screen or the JSON integration API. `kelpie integration status` reports it as `letta (experimental)`. Agent detection and `kelpie agent start --kind letta` are supported independently of this installation restriction.
-
-Install the Letta Code hook:
-
-```bash
-kelpie integration install letta
-```
-
-The quiet `SessionStart` hook reports the conversation ID for native restore. Letta Code state still comes from Kelpie's screen manifest detection.
-
-Kelpie uses `~/.letta`. The config directory must already exist. Install writes `hooks/kelpie-agent-session.sh` (`hooks/kelpie-agent-session.ps1` on Windows) and adds a Kelpie entry to `settings.json`. Uninstall removes only the matching entry and managed script.
-
-Kelpie resumes named conversations with `letta --conversation <id>`. It records the default conversation as `default:<agent-id>` and resumes it with `letta --conversation default --agent <agent-id>`.
-
 ## Cursor Agent CLI
 
 Install the Cursor Agent CLI hook:
@@ -286,20 +176,6 @@ The hook reports session identity through Cursor's `sessionStart` hook while Cur
 Kelpie uses `~/.cursor` by default, or `CURSOR_CONFIG_DIR` when set. The Cursor config directory must already exist. Install writes `kelpie-agent-state.sh` (`kelpie-agent-state.ps1` on Windows) and adds a Kelpie `sessionStart` entry to `hooks.json`. Uninstall removes the matching hook entry and deletes the hook script.
 
 After Cursor emits a session start event, Kelpie can use the reported session id to resume the pane with `cursor-agent --resume <id>`. The `cursor-agent` command must be on `PATH` when Kelpie restores the pane; Kelpie does not launch the generic `agent` command.
-
-## MastraCode
-
-Install the MastraCode hook:
-
-```bash
-kelpie integration install mastracode
-```
-
-The hook reports MastraCode lifecycle state and thread identity to Kelpie for authoritative `idle`, `working`, and `blocked` status and native restore. MastraCode has no screen manifest fallback; state comes from the hook while MastraCode runs inside a Kelpie pane.
-
-Kelpie uses `~/.mastracode`. Install writes `hooks/kelpie-agent-state.sh` (`hooks/kelpie-agent-state.ps1` on Windows) and adds Kelpie command entries to `hooks.json`, creating the directory when missing. Uninstall removes the matching hook entries and deletes the hook script.
-
-Kelpie resumes stored MastraCode threads with `mastracode --thread <id>`.
 
 ## Antigravity CLI
 

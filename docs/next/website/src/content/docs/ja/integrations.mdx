@@ -1,6 +1,6 @@
 ---
 title: インテグレーション
-description: Pi、OMP、Claude Code、Codex、GitHub Copilot CLI、Devin CLI、Droid、Kimi Code CLI、OpenCode、Kilo Code CLI、Hermes Agent、Qoder CLI、Qwen Code、Letta Code、Cursor Agent CLI、MastraCode、Antigravity CLI、Grok CLI 向けの Kelpie インテグレーションをインストールします。
+description: Pi、Claude Code、Codex、GitHub Copilot CLI、OpenCode、Hermes Agent、Qwen Code、Cursor Agent CLI、Antigravity CLI、Grok CLI 向けの Kelpie インテグレーションをインストールします。
 ---
 
 Kelpie は対応するエージェントを自動的に検出します。エージェントのインテグレーションをインストールすると、サーバーの再起動後に Kelpie が同じセッションを resume できます。一部のインテグレーションはエージェントの状態も直接報告します。Kelpie が対応するエージェントと、自ら Kelpie に対応するエージェントについては[エージェント](/ja/docs/agents/)を参照してください。
@@ -13,20 +13,12 @@ Kelpie 内で設定を開き、インテグレーションタブから `PATH` �
 
 ```bash
 kelpie integration install pi
-kelpie integration install omp
 kelpie integration install claude
 kelpie integration install codex
 kelpie integration install copilot
-kelpie integration install devin
-kelpie integration install droid
-kelpie integration install kimi
 kelpie integration install opencode
-kelpie integration install kilo
 kelpie integration install hermes
-kelpie integration install mastracode
-kelpie integration install qodercli
 kelpie integration install qwen
-kelpie integration install letta
 kelpie integration install cursor
 kelpie integration install antigravity-cli
 kelpie integration install grok
@@ -36,20 +28,12 @@ kelpie integration install grok
 
 ```bash
 kelpie integration uninstall pi
-kelpie integration uninstall omp
 kelpie integration uninstall claude
 kelpie integration uninstall codex
 kelpie integration uninstall copilot
-kelpie integration uninstall devin
-kelpie integration uninstall droid
-kelpie integration uninstall kimi
 kelpie integration uninstall opencode
-kelpie integration uninstall kilo
 kelpie integration uninstall hermes
-kelpie integration uninstall mastracode
-kelpie integration uninstall qodercli
 kelpie integration uninstall qwen
-kelpie integration uninstall letta
 kelpie integration uninstall cursor
 kelpie integration uninstall antigravity-cli
 kelpie integration uninstall grok
@@ -61,9 +45,19 @@ Kelpie は Linux/macOS の統合設定と全プラットフォームの新規フ
 
 どのインテグレーションも、エージェントが今どのセッションにいるかを Kelpie に伝えるので、サーバーの再起動後に Kelpie がそのセッションを resume できます。`[session] resume_agents_on_restore = false` で無効にできます。
 
-Pi、OMP、Kimi Code CLI、OpenCode、Kilo Code CLI、MastraCode のインテグレーションは、エージェントの状態も報告します。報告している間、Kelpie は画面を読む代わりにその報告を使います。その他のインテグレーションでは、状態は画面検出に任せます。
+Pi と OpenCode のインテグレーションは、エージェントの状態も報告します。報告している間、Kelpie は画面を読む代わりにその報告を使います。その他のインテグレーションでは、状態は画面検出に任せます。
 
-エージェントネイティブのセッション復元には最新の Kelpie インテグレーションが必要です: Pi インテグレーションはバージョン `2`、OMP は `3`、Claude Code は `6`、Codex は `5`、GitHub Copilot CLI は `2`、Devin CLI は `2`、Droid は `2`、Kimi Code CLI は `3`、Qoder CLI は `2`、Qwen Code は `1`、Letta Code は `1`、Cursor Agent CLI は `1`、Grok CLI は `2`、OpenCode は `5`、Kilo Code CLI は `1`、Hermes Agent は `5`、MastraCode は `1`、Antigravity CLI は `1` です。インストール済みバージョンは `kelpie integration status` で確認してください。
+エージェントネイティブのセッション復元には最新の Kelpie インテグレーションが必要です: Pi インテグレーションはバージョン `2`、Claude Code は `6`、Codex は `5`、GitHub Copilot CLI は `2`、Qwen Code は `1`、Cursor Agent CLI は `1`、Grok CLI は `2`、OpenCode は `5`、Hermes Agent は `5`、Antigravity CLI は `1` です。インストール済みバージョンは `kelpie integration status` で確認してください。
+
+## 0.3.5 で廃止
+
+Kelpie 0.3.5 で Letta Code、Mastra Code、Maki、OMP、Kilo Code CLI、Kimi Code CLI、Devin CLI、Droid、Qoder CLI のサポートを終了しました。これらのインテグレーションはインストールできなくなり、インストールされたままのフックからの報告は `integration_retired` で拒否されます。まだインストールされているものは `kelpie integration status` に表示されます。0.3.5 のうちに削除してください。以降のリリースでは削除できません:
+
+```bash
+kelpie integration uninstall <name>
+```
+
+`<name>` は letta、mastracode、omp、kilo、kimi、devin、droid、qodercli のいずれかです。アンインストールは Kelpie のフックファイルとエージェント設定内の Kelpie のエントリだけを削除し、フックのパスがシンボリックリンクの場合はたどらずに拒否します。
 
 ## 独自エージェントを統合する
 
@@ -84,24 +78,6 @@ Kelpie はバンドルされた拡張を次の場所に書き込みます:
 ```
 
 `PI_CODING_AGENT_DIR` が設定されている場合は、代わりに `$PI_CODING_AGENT_DIR/extensions/kelpie-agent-state.ts` に書き込みます。Pi の agent ディレクトリが存在する場合、Kelpie は extensions ディレクトリを作成します。アンインストールはその拡張ファイルだけを削除します。
-
-## OMP
-
-OMP インテグレーションをインストールします:
-
-```bash
-kelpie integration install omp
-```
-
-Kelpie はバンドルされた拡張を次の場所に書き込みます:
-
-```text
-~/.omp/agent/extensions/kelpie-omp-agent-state.ts
-```
-
-`PI_CODING_AGENT_DIR` が設定されている場合は、代わりに `$PI_CODING_AGENT_DIR/extensions/kelpie-omp-agent-state.ts` に書き込みます。OMP の agent ディレクトリが存在する場合、Kelpie は extensions ディレクトリを作成します。アンインストールはその拡張ファイルだけを削除します。
-
-OMP インテグレーションは、Kelpie のソケット API を通じてエージェントラベル `omp`、ライフサイクル状態、ネイティブセッション識別を報告します。`omp` 実行ファイルのネイティブプロセス検出は不要で、Kelpie はサーバー再起動後に `omp --resume=<session>` で OMP ペインを resume できます。
 
 ## Claude Code
 
@@ -143,48 +119,6 @@ Kelpie はデフォルトで `~/.copilot` を使い、`COPILOT_HOME` が設定�
 
 Copilot がセッション情報を含むイベントを発行した後、Kelpie は報告されたセッション id を使って `copilot --resume=<id>` でペインを resume できます。
 
-## Devin CLI
-
-Devin CLI フックをインストールします:
-
-```bash
-kelpie integration install devin
-```
-
-このフックは、Devin のセッション、プロンプト、ツール使用、許可、停止の各イベントからネイティブセッション識別を報告します。Devin のフックはすべての許可キャンセルやユーザー割り込みの後に信頼できる状態遷移を発行しないため、Devin の状態は引き続き Kelpie のスクリーンマニフェストと OSC 検出から得られます。
-
-`XDG_CONFIG_HOME` が設定されていれば、Kelpie は `$XDG_CONFIG_HOME/devin` を使います。それ以外では、Linux と macOS では `~/.config/devin`、Windows では `%APPDATA%\devin` を使います。Devin の設定ディレクトリはあらかじめ存在している必要があります。インストールは Unix では `kelpie-agent-state.sh`、Windows では `kelpie-agent-state.ps1` を書き込み、`config.json` に Kelpie のフックエントリを追加します。フックは Devin の実行中にセッション参照を更新します。アンインストールは `config.json` から Kelpie のエントリを削除し、フックスクリプトを削除します。
-
-Kelpie は保存された Devin セッションを `devin --resume <id>` で resume します。フックのインストール有無にかかわらず、スクリーンマニフェスト検出が状態の権威のままです。
-
-## Kimi Code CLI
-
-Kimi Code CLI フックをインストールします:
-
-```bash
-kelpie integration install kimi
-```
-
-このフックは、ネイティブ復元と権威ある `idle`、`working`、`blocked` 状態のために、Kimi のセッション識別とライフサイクル状態を Kelpie に報告します。Kimi Code CLI `0.14.0` 以上が必要です。
-
-Kelpie はデフォルトで `~/.kimi-code` を使い、`KIMI_CODE_HOME` が設定されていればそちらを使います。Kimi Code の設定ディレクトリはあらかじめ存在している必要があります。インストールは `hooks/kelpie-agent-state.sh` を書き込み、`config.toml` に Kelpie 管理の `[[hooks]]` エントリを追記します。アンインストールは Kelpie 管理の設定ブロックを削除し、フックスクリプトを削除します。
-
-Kelpie は保存された Kimi セッションを `kimi --session <id>` で resume します。
-
-## Droid
-
-Droid フックをインストールします:
-
-```bash
-kelpie integration install droid
-```
-
-Droid フックは、他のインテグレーションと同じローカルソケット API を通じてセッション識別を報告します。Droid のフックはすべてのライフサイクル遷移をカバーしていないため、ライフサイクル状態は引き続き Kelpie のスクリーンマニフェスト検出から得られます。
-
-Kelpie は Droid フックに `~/.factory` を使います。Factory の設定ディレクトリはあらかじめ存在している必要があります。インストールは `hooks/kelpie-agent-state.sh` を書き込み、`settings.json` に Kelpie の `SessionStart` フックエントリを追加し、`hooks.json` に古い Kelpie Droid フックエントリがあれば削除します。アンインストールは両方の設定ファイルから Kelpie のエントリを削除し、フックスクリプトを削除します。
-
-Droid がセッション開始イベントを発行した後、Kelpie は報告されたセッション id を使って `droid --resume <id>` でペインを resume できます。
-
 ## OpenCode
 
 OpenCode プラグインをインストールします:
@@ -205,18 +139,6 @@ V1 TUI はペインで選択したセッションとその子孫を追跡しま�
 
 このプラグインは、OpenCode が Kelpie のペイン内で動いている間、ライフサイクル状態とセッション識別を報告します。OpenCode がセッション情報を含むイベントを発行した後、Kelpie は報告されたセッション id を使って `opencode --session <id>` でペインを resume できます。プラグインがインストールされていないときは、スクリーンマニフェスト検出が引き続き利用できます。
 
-## Kilo Code CLI
-
-Kilo Code CLI プラグインをインストールします:
-
-```bash
-kelpie integration install kilo
-```
-
-`XDG_CONFIG_HOME` が設定されていれば Kelpie は `$XDG_CONFIG_HOME/kilo` を使い、それ以外では `~/.config/kilo` を使います。この設定ディレクトリはあらかじめ存在している必要があります。Kelpie はプラグインをその中の `plugin/kelpie-agent-state.js` に書き込みます。アンインストールはそのプラグインファイルだけを削除します。
-
-このプラグインは、Kilo が Kelpie のペイン内で動いている間、ライフサイクル状態とセッション識別を報告します。Kilo がセッション情報を含むイベントを発行した後、Kelpie は報告されたセッション id を使って `kilo --session <id>` でペインを resume できます。プラグインがインストールされていないときは、スクリーンマニフェスト検出が引き続き利用できます。
-
 ## Hermes Agent
 
 Hermes Agent プラグインをインストールします:
@@ -228,22 +150,6 @@ kelpie integration install hermes
 Kelpie は Hermes ホームディレクトリ内の `plugins/kelpie-agent-state/` に書き込み、その `config.yaml` で `kelpie-agent-state` を有効にします。`HERMES_HOME` のデフォルトは Unix では `~/.hermes`、Windows では `%LOCALAPPDATA%\hermes` です。Hermes の設定ディレクトリはあらかじめ存在している必要があります。プラグインを読み込ませるため、インストール後に Hermes を再起動してください。アンインストールはプラグインディレクトリを削除し、`plugins.enabled` から `kelpie-agent-state` を削除します。
 
 このプラグインは、Hermes が Kelpie のペイン内で動いている間、resume 可能なセッション id を報告します。Kelpie は `working`、`idle`、`blocked` にスクリーンマニフェスト検出を使い、報告されたセッション id で `hermes --resume <id>` としてペインを resume できます。
-
-## Qoder CLI
-
-Qoder CLI フックをインストールします:
-
-```bash
-kelpie integration install qodercli
-```
-
-このフックは、ネイティブ復元のために Qoder CLI のセッション識別を Kelpie に報告します。Qoder のフックはすべてのライフサイクル遷移をカバーしていないため、ライフサイクル状態は引き続き Kelpie のスクリーンマニフェスト検出から得られます。
-
-Kelpie はデフォルトで `~/.qoder` を使い、`QODER_CONFIG_DIR` が設定されていればそちらを使います。Qoder の設定ディレクトリはあらかじめ存在している必要があります。インストールは `hooks/kelpie-agent-state.sh` を書き込み、`settings.json` に Kelpie のフックエントリを追加します。アンインストールは一致するフックエントリを削除し、フックスクリプトを削除します。
-
-Kelpie は保存された Qoder CLI セッションを `qodercli --resume <id>` で resume します。
-
-フックがインストールされていないときは、スクリーンマニフェスト検出が引き続き利用できます。
 
 ## Qwen Code
 
@@ -259,22 +165,6 @@ Kelpie はデフォルトで `~/.qwen` を使い、`QWEN_HOME` が設定され�
 
 Kelpie は保存された Qwen Code セッションを `qwen --resume <id>` で resume します。
 
-## Letta Code
-
-Letta Code インテグレーションのインストールは実験的な CLI 専用機能です。Settings のインテグレーション一覧や JSON インテグレーション API には含まれません。`kelpie integration status` では `letta (experimental)` と表示されます。エージェント検出と `kelpie agent start --kind letta` は、このインストール方法の制限とは別にサポートされています。
-
-Letta Code フックをインストールします:
-
-```bash
-kelpie integration install letta
-```
-
-静かな `SessionStart` フックは、ネイティブ復元用の会話 ID を報告します。Letta Code の状態は引き続き Kelpie のスクリーンマニフェスト検出から得られます。
-
-Kelpie は `~/.letta` を使います。設定ディレクトリはあらかじめ存在している必要があります。インストールは `hooks/kelpie-agent-session.sh`（Windows では `hooks/kelpie-agent-session.ps1`）を書き込み、`settings.json` に Kelpie エントリを追加します。アンインストールは一致するエントリと管理対象スクリプトだけを削除します。
-
-Kelpie は名前付き会話を `letta --conversation <id>` で resume します。デフォルト会話は `default:<agent-id>` として記録し、`letta --conversation default --agent <agent-id>` で resume します。
-
 ## Cursor Agent CLI
 
 Cursor Agent CLI フックをインストールします:
@@ -288,20 +178,6 @@ kelpie integration install cursor
 Kelpie はデフォルトで `~/.cursor` を使い、`CURSOR_CONFIG_DIR` が設定されていればそちらを使います。Cursor の設定ディレクトリはあらかじめ存在している必要があります。インストールは `kelpie-agent-state.sh`（Windows では `kelpie-agent-state.ps1`）を書き込み、`hooks.json` に Kelpie の `sessionStart` エントリを追加します。アンインストールは一致するフックエントリを削除し、フックスクリプトを削除します。
 
 Cursor がセッション開始イベントを発行した後、Kelpie は報告されたセッション id を使って `cursor-agent --resume <id>` でペインを resume できます。Kelpie がペインを復元するとき、`cursor-agent` コマンドが `PATH` にある必要があります。Kelpie は汎用の `agent` コマンドを起動しません。
-
-## MastraCode
-
-MastraCode フックをインストールします:
-
-```bash
-kelpie integration install mastracode
-```
-
-このフックは、MastraCode のライフサイクル状態とスレッド識別を Kelpie に報告し、権威ある `idle`、`working`、`blocked` 状態とネイティブ復元を提供します。MastraCode にはスクリーンマニフェストのフォールバックはありません。MastraCode が Kelpie ペイン内で動いている間、状態はフックから得られます。
-
-Kelpie は `~/.mastracode` を使います。インストールは `hooks/kelpie-agent-state.sh`（Windows では `hooks/kelpie-agent-state.ps1`）を書き込み、`hooks.json` に Kelpie のコマンドエントリを追加します。ディレクトリがなければ作成します。アンインストールは一致するフックエントリを削除し、フックスクリプトを削除します。
-
-Kelpie は保存された MastraCode スレッドを `mastracode --thread <id>` で resume します。
 
 ## Antigravity CLI
 
