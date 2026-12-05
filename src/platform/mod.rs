@@ -572,6 +572,7 @@ mod poll_backoff;
 pub(crate) use poll_backoff::PollBackoff;
 
 mod host_probe;
+pub(crate) mod process_load;
 pub(crate) mod system_load;
 #[cfg(windows)]
 pub(crate) use host_probe::classify_docker_ping_response;

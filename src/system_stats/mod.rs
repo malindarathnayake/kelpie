@@ -4,6 +4,7 @@
 
 pub(crate) mod host;
 pub(crate) mod model;
+pub(crate) mod panes;
 pub(crate) mod worker;
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};

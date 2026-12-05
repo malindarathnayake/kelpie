@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::platform::system_load::{self, CpuCounters, MemoryLoad};
 
 use super::model::GpuStat;
+use super::panes::{PaneMeter, PlatformProcesses};
 use super::worker::{HostReading, PaneReading, PaneRoot, Readers};
 
 /// Where raw counters come from; the platform in production, fakes in tests.
@@ -52,7 +53,7 @@ impl Stamp {
 
     /// The longer of the two clocks' gaps since `earlier`. A wall clock set
     /// back counts as no gap on that clock.
-    fn since(&self, earlier: &Stamp) -> Duration {
+    pub(crate) fn since(&self, earlier: &Stamp) -> Duration {
         let monotonic = self.monotonic.saturating_duration_since(earlier.monotonic);
         let wall = self.wall.duration_since(earlier.wall).unwrap_or_default();
         monotonic.max(wall)
@@ -147,15 +148,17 @@ impl<S: HostSource> HostReader<S> {
     }
 }
 
-/// The readers a server samples with. GPU and pane rows come in later units.
+/// The readers a server samples with. GPU rows come in a later unit.
 pub(crate) struct PlatformReaders {
     host: HostReader<PlatformHost>,
+    panes: PaneMeter<PlatformProcesses>,
 }
 
 impl PlatformReaders {
     pub(crate) fn new() -> Self {
         Self {
             host: HostReader::new(PlatformHost),
+            panes: PaneMeter::new(PlatformProcesses),
         }
     }
 }
@@ -169,8 +172,8 @@ impl Readers for PlatformReaders {
         None
     }
 
-    fn panes(&mut self, _roots: &[PaneRoot]) -> PaneReading {
-        PaneReading::default()
+    fn panes(&mut self, roots: &[PaneRoot], interval: Duration) -> PaneReading {
+        self.panes.read(Stamp::now, interval, roots)
     }
 }
 

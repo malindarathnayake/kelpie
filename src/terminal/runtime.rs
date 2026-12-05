@@ -664,6 +664,10 @@ impl TerminalRuntime {
         self.0.child_pid()
     }
 
+    pub fn live_child_pid(&self) -> Option<u32> {
+        self.0.live_child_pid()
+    }
+
     pub(crate) fn current_size(&self) -> (u16, u16) {
         self.0.current_size()
     }

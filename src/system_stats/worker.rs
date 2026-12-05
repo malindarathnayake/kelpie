@@ -68,7 +68,8 @@ pub trait Readers: Send {
     fn host(&mut self, interval: Duration) -> HostReading;
     /// `None` when there is no NVIDIA GPU or the probe failed.
     fn gpus(&mut self) -> Option<Vec<GpuStat>>;
-    fn panes(&mut self, roots: &[PaneRoot]) -> PaneReading;
+    /// `interval` as for [`Readers::host`], for the per-process CPU baseline.
+    fn panes(&mut self, roots: &[PaneRoot], interval: Duration) -> PaneReading;
 }
 
 /// Tells the server a new report is ready; false when the event could not be
@@ -540,7 +541,7 @@ impl Worker {
             touched = true;
         }
         if detail && self.next_panes.is_none_or(|due| due <= now) && current()?.1 {
-            let reading = self.readers.panes(panes);
+            let reading = self.readers.panes(panes, self.settings.interval);
             current()?;
             self.report.panes = reading.panes;
             self.report.server = reading.server;
@@ -634,7 +635,7 @@ pub(crate) mod tests {
             lock(&self.gpus).clone()
         }
 
-        fn panes(&mut self, roots: &[PaneRoot]) -> PaneReading {
+        fn panes(&mut self, roots: &[PaneRoot], _interval: Duration) -> PaneReading {
             self.pane_calls.fetch_add(1, Ordering::SeqCst);
             lock(&self.roots_seen).push(roots.to_vec());
             PaneReading {

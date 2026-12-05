@@ -4193,6 +4193,17 @@ impl PaneRuntime {
         (pid > 0).then_some(pid)
     }
 
+    /// The child pid while the child is known to be running: a spawned
+    /// child not yet waited for (its pid cannot be reused), or an imported
+    /// handoff child whose PTY is still open. The system meter roots pane rows
+    /// here, so a pid kept after the child exited never names a stranger.
+    pub fn live_child_pid(&self) -> Option<u32> {
+        if self.cwd_process_exited.load(Ordering::Acquire) {
+            return None;
+        }
+        self.child_pid()
+    }
+
     pub fn follow_cwd(&self) -> Option<std::path::PathBuf> {
         #[cfg(unix)]
         {

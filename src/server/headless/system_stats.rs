@@ -217,7 +217,7 @@ impl HeadlessServer {
                 };
                 let pid = state
                     .runtime_for_pane_in_workspace(&self.app.terminal_runtimes, ws_idx, pane_id)
-                    .and_then(|runtime| runtime.child_pid());
+                    .and_then(|runtime| runtime.live_child_pid());
                 roots.push(PaneRoot {
                     pane_id: public_id,
                     pid,
