@@ -25,7 +25,7 @@ macro_rules! println {
 mod agent;
 mod api;
 mod completion;
-mod host;
+pub(crate) mod host;
 mod integration;
 mod machine;
 mod notification;

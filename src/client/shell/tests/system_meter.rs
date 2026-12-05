@@ -9,7 +9,7 @@ use crossterm::event::MouseEvent;
 
 const IP: &str = "203.0.113.7";
 
-fn update(revision: u64, cpu: f32) -> SystemStatsUpdate {
+pub(super) fn update(revision: u64, cpu: f32) -> SystemStatsUpdate {
     SystemStatsUpdate {
         revision,
         server_now_ms: None,
@@ -28,7 +28,7 @@ fn update(revision: u64, cpu: f32) -> SystemStatsUpdate {
     }
 }
 
-fn ip(generation: u64, address: Option<&str>) -> SystemIpDocument {
+pub(super) fn ip(generation: u64, address: Option<&str>) -> SystemIpDocument {
     SystemIpDocument {
         generation,
         ip: address.map(|address| address.parse().unwrap()),
@@ -36,7 +36,7 @@ fn ip(generation: u64, address: Option<&str>) -> SystemIpDocument {
     }
 }
 
-fn system_state(tabs: usize) -> ClientShellState {
+pub(super) fn system_state(tabs: usize) -> ClientShellState {
     let mut snapshot = snapshot();
     snapshot
         .tabs
@@ -64,7 +64,7 @@ fn tab_bar_text(state: &mut ClientShellState, cols: u16) -> String {
     frame_rows(&state.compose(cols, 30).unwrap()).join("\n")
 }
 
-fn click(state: &mut ClientShellState, rect: Rect) {
+pub(super) fn click(state: &mut ClientShellState, rect: Rect) {
     state.handle_raw_events(vec![crate::raw_input::RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: rect.x,
@@ -92,10 +92,10 @@ fn system_meter_renders_forces_the_tab_bar_and_opens_settings() {
     assert_eq!(meter.width, 29);
 
     click(&mut state, meter);
-    // The system action, not the usage meter's (settings › usage).
+    // The system action opens settings › system.
     match &state.overlay {
         Some(ClientShellOverlay::Settings(settings)) => {
-            assert_ne!(settings.section, ClientSettingsSection::Usage)
+            assert_eq!(settings.section, ClientSettingsSection::System)
         }
         _ => panic!("settings expected"),
     }
@@ -255,7 +255,9 @@ fn ip_generations_opt_out_and_unsupported_endpoints() {
     assert!(old.system_subscription_changes().is_empty());
 }
 
-fn interest(messages: &[(ClientEndpointId, ClientMessage)]) -> Option<SystemStatsInterest> {
+pub(super) fn interest(
+    messages: &[(ClientEndpointId, ClientMessage)],
+) -> Option<SystemStatsInterest> {
     messages.iter().find_map(|(_, message)| match message {
         ClientMessage::EndpointControl { kind, data }
             if kind == crate::protocol::endpoint::SYSTEM_STATS_SUBSCRIBE_KIND =>

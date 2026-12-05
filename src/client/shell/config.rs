@@ -154,6 +154,9 @@ impl ClientShellConfig {
             direct_remote_target: None,
             usage_tab_bar: config.usage.tab_bar,
             system_tab_bar: config.system.tab_bar,
+            system_enabled: config.system.enabled,
+            system_public_ip: config.system.public_ip,
+            system_interval_secs: config.system.effective_interval_secs(),
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
@@ -419,6 +422,9 @@ impl ClientShellConfig {
         }
         if !invalid_section("system") {
             self.system_tab_bar = config.system.tab_bar;
+            self.system_enabled = config.system.enabled;
+            self.system_public_ip = config.system.public_ip;
+            self.system_interval_secs = config.system.effective_interval_secs();
         }
         if !invalid_section("theme") {
             self.theme_runtime = crate::app::client_theme_runtime_from_config(config);

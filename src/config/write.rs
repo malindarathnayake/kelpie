@@ -9,10 +9,8 @@ pub(crate) enum ConfigEdit<'a> {
     /// Fork: `[usage] enabled` from Settings -> usage.
     Usage(bool),
     /// Fork: `[system] enabled` from Settings -> system.
-    #[allow(dead_code)] // Interim: the settings › system panel (S8) writes it.
     System(bool),
     /// Fork: `[system] public_ip` from Settings -> system.
-    #[allow(dead_code)] // Interim: the settings › system panel (S8) writes it.
     SystemPublicIp(bool),
 }
 

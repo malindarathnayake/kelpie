@@ -48,6 +48,17 @@ pub(super) fn render_settings_overlay(
         .saturating_add(settings.integration_messages.len().min(6) as u16);
     let height = if settings.section == ClientSettingsSection::Integrations {
         integration_height.max(22)
+    } else if settings.section == ClientSettingsSection::System {
+        // Fork: grows with the pane table, within the screen.
+        u16::try_from(
+            settings
+                .system
+                .detail_lines(usize::from(buffer.area.width))
+                .len(),
+        )
+        .unwrap_or(u16::MAX)
+        .saturating_add(16)
+        .clamp(22, buffer.area.height.saturating_sub(2).max(22))
     } else {
         22
     };
@@ -300,6 +311,42 @@ pub(super) fn render_settings_overlay(
                 }
             }
         }
+        ClientSettingsSection::System => {
+            let rows = settings.system.switch_rows();
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            let description = match &settings.system.remote_label {
+                Some(label) => format!("showing {label}; its server reads its own config"),
+                None if settings.system.supported => {
+                    "enter toggles; written to this machine's config".into()
+                }
+                None => "this server has no system meter".into(),
+            };
+            render_choice_section(
+                buffer,
+                content,
+                "system meter",
+                &description,
+                &rows,
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+            if !settings.system.can_toggle() {
+                // Read-only: rows are shown but not clickable.
+                choice_hits.retain(|_| false);
+            }
+            let details = Rect {
+                y: content.y.saturating_add(6),
+                height: content.height.saturating_sub(6),
+                ..content
+            };
+            super::super::system_panel::render_system_details(
+                buffer,
+                details,
+                &settings.system,
+                palette,
+            );
+        }
         ClientSettingsSection::Host | ClientSettingsSection::Usage => {}
     }
 
@@ -309,7 +356,9 @@ pub(super) fn render_settings_overlay(
         .any(super::super::settings::integration_needs_install);
     let show_primary = match settings.section {
         ClientSettingsSection::Integrations => installable,
-        ClientSettingsSection::Host | ClientSettingsSection::Usage => false,
+        ClientSettingsSection::Host
+        | ClientSettingsSection::Usage
+        | ClientSettingsSection::System => false,
         _ => true,
     };
     let labels = if show_primary { vec![10, 12] } else { vec![12] };
@@ -359,7 +408,13 @@ pub(super) fn render_settings_overlay(
             hint.x,
             hint.y,
             hint.width,
-            " ↑↓ select  tab section",
+            if settings.section == ClientSettingsSection::System && settings.system.can_toggle() {
+                " ↑↓ select  ↵ toggle  pgup/pgdn scroll  tab section"
+            } else if settings.section == ClientSettingsSection::System {
+                " pgup/pgdn scroll  tab section"
+            } else {
+                " ↑↓ select  tab section"
+            },
             Style::default().fg(palette.overlay1).bg(palette.panel_bg),
         ),
     }

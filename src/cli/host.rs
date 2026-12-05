@@ -125,11 +125,11 @@ fn host_stats(args: StatsArgs) -> std::io::Result<i32> {
     Ok(0)
 }
 
-fn percent(value: Option<f32>) -> String {
+pub(crate) fn percent(value: Option<f32>) -> String {
     value.map_or_else(|| "-".into(), |value| format!("{value:.1}%"))
 }
 
-fn bytes(value: Option<u64>) -> String {
+pub(crate) fn bytes(value: Option<u64>) -> String {
     const MIB: f64 = 1024.0 * 1024.0;
     const GIB: f64 = MIB * 1024.0;
     match value {

@@ -84,10 +84,9 @@ impl ClientShellState {
                     return;
                 }
                 if action == crate::input::KeybindAction::SystemStats {
-                    // Fork: settings › system lands with the system panel; until
-                    // then the binding opens settings.
+                    // Fork: settings › system (the action and the tab bar meter).
                     self.open_settings_overlay();
-                    outcome.repaint = true;
+                    self.select_settings_section(ClientSettingsSection::System, outcome);
                     return;
                 }
                 if action == crate::input::KeybindAction::CloseStaleWorkspaces {

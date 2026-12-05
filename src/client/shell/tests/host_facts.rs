@@ -156,7 +156,10 @@ fn settings_lists_a_host_section_that_requests_once_when_selected() {
         .iter()
         .any(|(_, section)| *section == ClientSettingsSection::Host));
 
-    // Host is second to last (Usage follows it), so shift+tab twice from the first reaches it.
+    // Host is third to last (Usage and System follow it), so shift+tab three
+    // times from the first reaches it.
+    state.handle_raw_events(vec![key(KeyCode::BackTab, KeyModifiers::SHIFT)]);
+    assert_eq!(settings_section(&state), ClientSettingsSection::System);
     let mut selected = state.handle_raw_events(vec![key(KeyCode::BackTab, KeyModifiers::SHIFT)]);
     assert_eq!(settings_section(&state), ClientSettingsSection::Usage);
     assert!(host_requests(&selected).is_empty());

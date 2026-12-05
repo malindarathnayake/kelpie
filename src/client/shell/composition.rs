@@ -181,6 +181,7 @@ impl ClientShellState {
         self.refresh_system_meter();
         let (_, usage_now_ms) = self.sidebar_clock();
         self.sync_settings_usage(usage_now_ms);
+        self.sync_settings_system();
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
             self.reveal_navigation_workspace = true;
             self.reveal_mobile_workspace = true;

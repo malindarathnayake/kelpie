@@ -274,4 +274,5 @@ mod popup_focus_projection;
 mod sidebar_activity;
 mod startup_overlays;
 mod system_meter;
+mod system_panel;
 mod usage;

@@ -69,6 +69,8 @@ struct Wanted {
 struct SystemKey {
     endpoint: ClientEndpointId,
     tab_bar: bool,
+    /// Settings › system open: it shows the address too.
+    panel: bool,
     palette: [ratatui::style::Color; 5],
 }
 
@@ -77,9 +79,16 @@ impl SystemStore {
         self.meter.as_ref()
     }
 
-    #[cfg(test)]
     pub(crate) fn report(&self, endpoint: &ClientEndpointId) -> Option<&HostStatsReport> {
         self.reports.get(endpoint).map(|(_, report)| report)
+    }
+
+    pub(crate) fn ip(&self, endpoint: &ClientEndpointId) -> Option<std::net::IpAddr> {
+        self.ips.get(endpoint).and_then(|document| document.ip)
+    }
+
+    pub(crate) fn stats_supported(&self, endpoint: &ClientEndpointId) -> bool {
+        self.stats_supported.contains(endpoint)
     }
 }
 
@@ -134,7 +143,11 @@ impl ClientShellState {
         self.system
             .reports
             .insert(endpoint_id.clone(), (update.revision, update.report));
-        *endpoint_id == self.active_endpoint_id && self.rebuild_system_meter()
+        if *endpoint_id != self.active_endpoint_id {
+            return false;
+        }
+        // An open settings › system shows every figure and pane row.
+        self.rebuild_system_meter() | self.system_panel_open()
     }
 
     /// Stores an IP document unless it is older than the one held; true when
@@ -144,9 +157,10 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         document: SystemIpDocument,
     ) -> bool {
-        // Not shown (meter hidden or another endpoint active): not kept.
+        // Not shown (meter and panel hidden, or another endpoint active):
+        // not kept.
         if !self.system.ip_supported.contains(endpoint_id)
-            || !self.config.system_tab_bar
+            || !self.system_ip_shown()
             || *endpoint_id != self.active_endpoint_id
         {
             return false;
@@ -160,7 +174,7 @@ impl ClientShellState {
             return false;
         }
         self.system.ips.insert(endpoint_id.clone(), document);
-        self.rebuild_system_meter()
+        self.rebuild_system_meter() | self.system_panel_open()
     }
 
     /// Whether the tab bar must stay visible for the meter, as for usage.
@@ -174,6 +188,12 @@ impl ClientShellState {
         if self.system.key.as_ref() != Some(&self.system_key()) {
             self.rebuild_system_meter();
         }
+    }
+
+    /// The address is held while the tab bar meter or settings › system
+    /// can show it.
+    fn system_ip_shown(&self) -> bool {
+        self.config.system_tab_bar || self.system_panel_open()
     }
 
     /// Freshness ran out: dim the figures.
@@ -190,6 +210,7 @@ impl ClientShellState {
         SystemKey {
             endpoint: self.active_endpoint_id.clone(),
             tab_bar: self.config.system_tab_bar,
+            panel: self.system_panel_open(),
             palette: [
                 palette.text,
                 palette.overlay0,
@@ -208,7 +229,7 @@ impl ClientShellState {
         let endpoint = &self.active_endpoint_id;
         // An address is held only while it can be shown: an endpoint switched
         // away from may opt out unseen, and a hidden meter withdrew the feed.
-        let shown = self.config.system_tab_bar;
+        let shown = self.system_ip_shown();
         self.system.ips.retain(|id, _| shown && id == endpoint);
         let report = self
             .system
@@ -245,6 +266,10 @@ impl ClientShellState {
     /// no message here.
     pub(crate) fn system_subscription_changes(&mut self) -> Vec<(ClientEndpointId, ClientMessage)> {
         let shown = self.config.system_tab_bar;
+        // Settings › system asks the endpoint it shows for pane detail.
+        let panel = self
+            .system_panel_open()
+            .then(|| self.active_endpoint_id.clone());
         let store = &mut self.system;
         let endpoints = store
             .stats_supported
@@ -253,13 +278,18 @@ impl ClientShellState {
             .collect::<Vec<_>>();
         let mut messages = Vec::new();
         for endpoint in endpoints {
+            let open = panel.as_ref() == Some(&endpoint);
             let wanted = Wanted {
-                interest: if shown && store.stats_supported.contains(&endpoint) {
+                interest: if !store.stats_supported.contains(&endpoint) {
+                    SystemStatsInterest::Off
+                } else if open {
+                    SystemStatsInterest::Detail
+                } else if shown {
                     SystemStatsInterest::Summary
                 } else {
                     SystemStatsInterest::Off
                 },
-                ip: shown && store.ip_supported.contains(&endpoint),
+                ip: (shown || open) && store.ip_supported.contains(&endpoint),
             };
             let sent = store.sent.get(&endpoint).copied();
             if store.stats_supported.contains(&endpoint)

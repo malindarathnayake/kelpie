@@ -31,6 +31,11 @@ pub(crate) struct ClientShellConfig {
     pub(super) usage_tab_bar: bool,
     /// Fork: `[system] tab_bar` (spec 0.3.5 §5).
     pub(super) system_tab_bar: bool,
+    /// Fork: this machine's `[system] enabled`, `public_ip`, `interval_secs`
+    /// (settings › system).
+    pub(super) system_enabled: bool,
+    pub(super) system_public_ip: bool,
+    pub(super) system_interval_secs: u64,
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
@@ -421,6 +426,8 @@ pub(super) enum ClientSettingsSection {
     Host,
     /// Fork: account usage of the active endpoint, with the on/off switch.
     Usage,
+    /// Fork: system meter figures of the active endpoint, with its switches.
+    System,
 }
 
 impl ClientSettingsSection {
@@ -433,6 +440,7 @@ impl ClientSettingsSection {
         Self::Access,
         Self::Host,
         Self::Usage,
+        Self::System,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -445,6 +453,7 @@ impl ClientSettingsSection {
             Self::Access => "access",
             Self::Host => "host",
             Self::Usage => "usage",
+            Self::System => "system",
         }
     }
 }
@@ -470,6 +479,8 @@ pub(super) struct ClientSettingsOverlay {
     pub(super) handover_keys: Option<String>,
     /// Fork: the Usage section's view, refreshed at compose while it is open.
     pub(super) usage: Box<super::usage_panel::UsagePanelState>,
+    /// Fork: the System section's view, refreshed at compose while it is open.
+    pub(super) system: Box<super::system_panel::SystemPanelState>,
 }
 
 #[derive(Debug)]

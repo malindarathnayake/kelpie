@@ -755,6 +755,10 @@ pub(super) fn finish_client_shell_input(
         let _ = write_to_server(endpoints, &ClientMessage::Detach);
         return Ok(true);
     }
+    // Fork: settings › system opening or closing changes the interest sent.
+    if let Some(shell) = state.shell.as_mut() {
+        super::send_system_subscriptions(endpoints, shell);
+    }
     if outcome.resize {
         let shell = state.shell.as_ref().expect("shell mode remains active");
         let resize = client_shell_resize_message(

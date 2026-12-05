@@ -55,6 +55,7 @@ impl ClientShellState {
             access: self.config.access,
             handover_keys: super::delegate::handover_keys(&self.config.keybinds),
             usage: Default::default(),
+            system: Default::default(),
         }));
     }
 
@@ -76,7 +77,8 @@ impl ClientShellState {
             ClientSettingsSection::Integrations
             | ClientSettingsSection::Access
             | ClientSettingsSection::Host
-            | ClientSettingsSection::Usage => 0,
+            | ClientSettingsSection::Usage
+            | ClientSettingsSection::System => 0,
         }
     }
 
@@ -109,6 +111,9 @@ impl ClientShellState {
             let (_, now_ms) = self.sidebar_clock();
             self.sync_settings_usage(now_ms);
         }
+        if section == ClientSettingsSection::System {
+            self.sync_settings_system();
+        }
         outcome.repaint = true;
     }
 
@@ -135,6 +140,7 @@ impl ClientShellState {
                 ClientSettingsSection::Integrations => settings.integrations.len(),
                 ClientSettingsSection::Access => crate::config::AccessSetting::SHOWN.len(),
                 ClientSettingsSection::Host | ClientSettingsSection::Usage => 0,
+                ClientSettingsSection::System => 2,
             },
             _ => 0,
         }
@@ -317,6 +323,13 @@ impl ClientShellState {
             // Read-only: nothing to apply.
             ClientSettingsSection::Host => {}
             ClientSettingsSection::Usage => self.toggle_usage(outcome),
+            ClientSettingsSection::System => {
+                let selected = match self.overlay.as_ref() {
+                    Some(ClientShellOverlay::Settings(settings)) => settings.selected,
+                    _ => return,
+                };
+                self.toggle_system(selected, outcome);
+            }
         }
     }
 
@@ -499,6 +512,9 @@ impl ClientShellState {
             return true;
         }
         if self.route_settings_usage_key(key, outcome) {
+            return true;
+        }
+        if self.route_settings_system_key(key, outcome) {
             return true;
         }
         if matches!(code, KeyCode::Up | KeyCode::Char('k')) && modifiers.is_empty() {
