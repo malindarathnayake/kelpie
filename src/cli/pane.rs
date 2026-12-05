@@ -1487,18 +1487,53 @@ fn agy_turn_path(pane_id: &str) -> std::path::PathBuf {
         .join(key)
 }
 
+/// A turn record untouched this long belongs to a turn that ended without a
+/// `Stop` (interrupted): the same prompt again is a new turn. Each model call
+/// of a running turn rewrites the record, so a long turn stays current.
+const AGY_TURN_IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// Records older than this are swept when a new turn is recorded.
+const AGY_TURN_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+/// At most this many records are kept (newest first).
+const AGY_TURN_MAX_FILES: usize = 256;
+
 /// Records `record` as the pane's current agy turn. False when it already was, so the
 /// model call is a repeat within a reported turn. A record that cannot be read counts as
 /// new, so a broken state directory degrades to reporting every model call.
 fn record_agy_turn(path: &std::path::Path, record: &str) -> bool {
-    if std::fs::read_to_string(path).is_ok_and(|previous| previous == record) {
-        return false;
-    }
+    let recent = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < AGY_TURN_IDLE);
+    let repeat = recent && std::fs::read_to_string(path).is_ok_and(|previous| previous == record);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
+        if !repeat {
+            sweep_agy_turns(dir, path);
+        }
     }
+    // Rewritten on every model call so a running turn stays recent.
     let _ = std::fs::write(path, record);
-    true
+    !repeat
+}
+
+/// Removes turn records of panes long gone and bounds the directory.
+fn sweep_agy_turns(dir: &std::path::Path, keep: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut records: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.path() != keep)
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    records.sort_by(|a, b| b.0.cmp(&a.0));
+    for (index, (modified, path)) in records.iter().enumerate() {
+        let old = modified.elapsed().is_ok_and(|age| age > AGY_TURN_MAX_AGE);
+        if old || index + 1 >= AGY_TURN_MAX_FILES {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Fork (B1): run by the Claude integration's `UserPromptSubmit` hook with the hook JSON
@@ -1975,6 +2010,23 @@ mod tests {
         // Stop removes the record, so an identical next prompt is reported again.
         std::fs::remove_file(&path).unwrap();
         assert!(record_agy_turn(&path, "other\nbbbb"));
+        // A record left by an interrupted turn goes stale: the same prompt is new.
+        let age = |path: &std::path::Path, by: std::time::Duration| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - by - std::time::Duration::from_secs(1))
+                .unwrap();
+        };
+        age(&path, AGY_TURN_IDLE);
+        assert!(record_agy_turn(&path, "other\nbbbb"), "stale record");
+        // Old records of other panes are swept when a new turn is recorded.
+        let gone = path.with_file_name("gone");
+        std::fs::write(&gone, "x").unwrap();
+        age(&gone, AGY_TURN_MAX_AGE);
+        assert!(record_agy_turn(&path, "other\ncccc"));
+        assert!(!gone.exists(), "old record swept");
         let _ = std::fs::remove_dir_all(&dir);
         assert_ne!(agy_turn_path("w1:p1"), agy_turn_path("w1:p2"));
     }

@@ -37,7 +37,7 @@ herdr is one of the few tools that genuinely moved me. The first time I used it,
 - **Detach without stopping work.** Terminals keep running in a background server when you close the client or lose your SSH connection. After a restart, Kelpie restores the saved layout and can resume supported agent sessions.
 - **Every agent in view.** Each pane is marked working, waiting, idle or done. The sidebar shows how long a pane has been idle, flags stale workspaces and marks the one waiting for you with `!!`.
 - **A supervisor that asks before it types.** `kelpie agent watch` streams a bounded view of every agent. `kelpie agent submit`, `answer`, `interrupt`, `reset` and `resume` write only into a clean input box, are fenced against your own keystrokes, and leave a receipt you can check with `kelpie agent submit-status`. Hand a pane to the supervisor once, for 30m/2h/8h or permanently with `ctrl+b shift+a`; it shows a violet `◈ bot` badge and you can take it back any time.
-- **Agent profiles.** Claude Code, Codex, Cursor and Antigravity CLI (agy) are built in: input box shape, placeholder style, submit, interrupt and clear keys. Their integrations also confirm delivery through a prompt hook.
+- **Agent profiles.** Claude Code, Codex, Cursor and Antigravity CLI (agy) are built in: input box shape, placeholder style, submit, interrupt and clear keys. agy supports submit, reset and resume, not interrupt, answer or clear-draft. Their integrations also confirm delivery through a prompt hook.
 - **Runs what you already run.** Claude Code, Codex, Cursor, OpenCode, Grok and more. Kelpie does not wrap or replace them; it owns their terminals.
 - **Keyboard and mouse, both first-class.** tmux-style prefix keys (`ctrl+b`) and click, drag, split.
 - **Calm themes for long sessions.** `midnight`, `dusk`, `ember`, `slate`, `forest` and `kelpie`, with a live picker on `ctrl+b t`.
@@ -50,12 +50,14 @@ Download the latest release for your platform from [kelpie.multicastbits.com](ht
 
 ```powershell
 # Windows x64, in the unzipped folder
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Integrations claude,codex,cursor,antigravity-cli
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Integrations claude,codex,cursor
+# agy users add it: -Integrations claude,codex,cursor,agy
 ```
 
 ```sh
 # Mac (Apple Silicon), in the extracted folder
-sh install.sh claude codex cursor antigravity-cli
+sh install.sh claude codex cursor
+# agy users add it: sh install.sh claude codex cursor agy
 ```
 
 Then open a new terminal and run `kelpie`. Self-update is off for now; to update, install the newer release the same way.

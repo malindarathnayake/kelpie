@@ -315,7 +315,14 @@ Kelpie uses `~/.gemini/config/` by default, or `ANTIGRAVITY_CLI_CONFIG_DIR` when
 
 The integration reports the pane's current conversation and, for supervisor prompts, a hash of each prompt, but not agent state. Kelpie keeps deriving working, idle, and blocked from what Antigravity CLI draws on screen.
 
-The hook runs on `PreInvocation` and `Stop`, so Kelpie learns the conversation once the first prompt is sent. From then on Kelpie can resume the pane with `agy --conversation <id>` after a Kelpie server restart. `PreInvocation` fires before every model call of a turn; Kelpie reports the prompt only once per turn, and `Stop` ends the turn. Integration version `5` adds the prompt report; reinstall an older integration to get it.
+The hook runs on `PreInvocation` and `Stop`, so Kelpie learns the conversation once the first prompt is sent. From then on Kelpie can resume the pane with `agy --conversation <id>` after a Kelpie server restart. `PreInvocation` fires before every model call of a turn; Kelpie reports the prompt only once per turn, and `Stop` ends the turn. Integration version `6` adds the prompt report; reinstall an older integration to get it.
+
+| Event | Runs | Cost |
+| --- | --- | --- |
+| `PreInvocation` | before every model call of a turn | one hook process per model call; it prints `{}` and adds nothing to the prompt |
+| `Stop` | at the end of each turn | one hook process; it prints `{}`, which lets the turn end |
+
+The agy profile supports `agent submit`, `agent reset` and `agent resume`. `agent interrupt`, `agent answer` and `agent clear-draft` answer `unsupported_agent`. Kelpie treats the agy input box as empty only when it shows the `? for shortcuts` footer and holds nothing or the mode placeholder; this was checked against agy 1.5.20.
 
 ## Grok CLI
 

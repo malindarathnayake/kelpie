@@ -284,6 +284,11 @@ const ANTIGRAVITY_CLI_HOOK_TIMEOUT_SEC: u64 = 10;
 /// accept a `matcher`/`hooks` wrapper, and sending one here would invalidate
 /// the whole file. One handler per event keeps the per-model-call cost to one
 /// hook process.
+///
+/// Cost: `PreInvocation` runs once per model call, so keep this hook cheap.
+/// Neither handler may print a decision: an unexpected decision on `Stop` could
+/// extend the turn and spend model quota (the hook prints `{}`; not yet
+/// confirmed against a live agy).
 const ANTIGRAVITY_CLI_HOOK_EVENTS: [(&str, &str); 2] =
     [("PreInvocation", "invocation"), ("Stop", "stop")];
 const INTEGRATION_VERSION_MARKER: &str = "KELPIE_INTEGRATION_VERSION=";

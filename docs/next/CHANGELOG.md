@@ -8,6 +8,10 @@
 - `[system] public_ip = true` adds this machine's public address from 1.1.1.1. It is shown only in your Kelpie windows, never in the API or logs.
 - `kelpie host stats` and the `host.stats` API method report the same figures (without the address) to scripts and agents.
 - The meter samples only while a window or API caller is looking, and yields tab bar room to the usage meter.
+- agy (Antigravity CLI) gets a supervisor profile: `agent submit`, `reset` and `resume` work, and its hook confirms each prompt. `agent interrupt` is not supported for agy. `kelpie integration install agy` works as a shorter name.
+
+### Upgrade notes
+- The agy integration is now version 6. Run `kelpie integration install agy` again to get prompt confirmation.
 
 ## [0.3.1] - 2026-12-04
 
