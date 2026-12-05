@@ -1527,7 +1527,7 @@ fn sweep_agy_turns(dir: &std::path::Path, keep: &std::path::Path) {
         .filter(|entry| entry.path() != keep)
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
         .collect();
-    records.sort_by(|a, b| b.0.cmp(&a.0));
+    records.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     for (index, (modified, path)) in records.iter().enumerate() {
         let old = modified.elapsed().is_ok_and(|age| age > AGY_TURN_MAX_AGE);
         if old || index + 1 >= AGY_TURN_MAX_FILES {
