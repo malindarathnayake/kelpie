@@ -33,6 +33,8 @@ pub(crate) struct SystemPanelState {
     pub(crate) scroll: usize,
     /// Largest scroll offset at the last render.
     pub(crate) max_scroll: std::cell::Cell<usize>,
+    /// Detail lines shown at the last render (one page).
+    pub(crate) page: std::cell::Cell<usize>,
 }
 
 impl std::fmt::Debug for SystemPanelState {
@@ -209,11 +211,13 @@ impl ClientShellState {
                     .collect()
             })
             .unwrap_or_default();
-        let (scroll, max_scroll) = match self.overlay.as_ref() {
-            Some(ClientShellOverlay::Settings(settings)) => {
-                (settings.system.scroll, settings.system.max_scroll.get())
-            }
-            _ => (0, 0),
+        let (scroll, max_scroll, page) = match self.overlay.as_ref() {
+            Some(ClientShellOverlay::Settings(settings)) => (
+                settings.system.scroll,
+                settings.system.max_scroll.get(),
+                settings.system.page.get(),
+            ),
+            _ => (0, 0, 0),
         };
         let state = SystemPanelState {
             report: self.system.report(&endpoint).cloned(),
@@ -226,6 +230,7 @@ impl ClientShellState {
             pane_labels,
             scroll,
             max_scroll: std::cell::Cell::new(max_scroll),
+            page: std::cell::Cell::new(page),
         };
         if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
             *settings.system = state;
@@ -268,10 +273,11 @@ impl ClientShellState {
             return false;
         };
         let max = settings.system.max_scroll.get();
+        let page = settings.system.page.get().max(1);
         let scroll = &mut settings.system.scroll;
         *scroll = match key.code {
-            KeyCode::PageUp => (*scroll).min(max).saturating_sub(8),
-            KeyCode::PageDown => (*scroll).saturating_add(8).min(max),
+            KeyCode::PageUp => (*scroll).min(max).saturating_sub(page),
+            KeyCode::PageDown => (*scroll).saturating_add(page).min(max),
             _ => return false,
         };
         outcome.repaint = true;
@@ -292,6 +298,7 @@ pub(super) fn render_system_details(
     state
         .max_scroll
         .set(lines.len().saturating_sub(usize::from(area.height)));
+    state.page.set(usize::from(area.height));
     let scroll = state.scroll.min(state.max_scroll.get());
     for (offset, line) in lines.iter().skip(scroll).enumerate() {
         let Ok(offset) = u16::try_from(offset) else {

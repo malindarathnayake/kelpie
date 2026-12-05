@@ -223,11 +223,7 @@ impl ClientShellState {
         edit: crate::config::ConfigEdit<'_>,
         outcome: &mut ClientShellInput,
     ) -> bool {
-        if let Err(error) = crate::config::update_file_at(
-            &self.config.local_config_path,
-            edit.description(),
-            |content| edit.apply(content),
-        ) {
+        if let Err(error) = crate::config::write_edit_at(&self.config.local_config_path, edit) {
             self.set_endpoint_error(error);
             outcome.repaint = true;
             return false;

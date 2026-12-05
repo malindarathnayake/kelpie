@@ -31,6 +31,10 @@ pub(crate) struct ClientShellConfig {
     pub(super) usage_tab_bar: bool,
     /// Fork: `[system] tab_bar` (spec 0.3.5 §5).
     pub(super) system_tab_bar: bool,
+    /// This window runs inside a Kelpie pane (nested): its screen is that
+    /// pane's text, readable through the outer server's API, so it never
+    /// asks for the public IP.
+    pub(super) nested_in_pane: bool,
     /// Fork: this machine's `[system] enabled`, `public_ip`, `interval_secs`
     /// (settings › system).
     pub(super) system_enabled: bool,

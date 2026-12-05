@@ -206,6 +206,36 @@ fn random_jitter() -> Jitter {
 /// worker (meter turned off and on) keeps [`MIN_START_GAP`] too.
 static LAST_START: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// Whether lookups may start, shared by the server's reload and the
+/// provider. An opt-out closes it and revokes the lookup it holds under the
+/// same lock, so a lookup the worker starts from a stale setting is revoked
+/// before curl runs.
+#[derive(Default)]
+pub(crate) struct IpGateState {
+    allowed: bool,
+    current: Option<Arc<AtomicBool>>,
+}
+
+pub(crate) type IpGate = Arc<Mutex<IpGateState>>;
+
+pub(crate) fn new_ip_gate(allowed: bool) -> IpGate {
+    Arc::new(Mutex::new(IpGateState {
+        allowed,
+        current: None,
+    }))
+}
+
+/// Opens or closes the gate; closing revokes the lookup in flight.
+pub(crate) fn set_ip_gate(gate: &IpGate, allowed: bool) {
+    let mut state = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    state.allowed = allowed;
+    if !allowed {
+        if let Some(current) = state.current.take() {
+            current.store(true, Ordering::Release);
+        }
+    }
+}
+
 struct InFlight {
     result: mpsc::Receiver<Option<IpReading>>,
     /// When the worker last polled this lookup.
@@ -228,6 +258,7 @@ pub(crate) struct IpProvider<S: IpSource> {
     next_start: Option<Instant>,
     jitter: Jitter,
     starts: &'static Mutex<Option<Instant>>,
+    gate: Option<IpGate>,
 }
 
 impl<S: IpSource> Drop for IpProvider<S> {
@@ -255,7 +286,13 @@ impl<S: IpSource> IpProvider<S> {
             last_start: None,
             next_start: None,
             jitter,
+            gate: None,
         }
+    }
+
+    /// Lookups started from now on register with `gate`.
+    pub(crate) fn set_gate(&mut self, gate: IpGate) {
+        self.gate = Some(gate);
     }
 
     /// Collects a finished lookup or starts one when one is due. `interval`
@@ -331,6 +368,13 @@ impl<S: IpSource> IpProvider<S> {
         }
         let (sender, result) = mpsc::channel();
         let revoked = Arc::new(AtomicBool::new(false));
+        if let Some(gate) = &self.gate {
+            let mut state = gate.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.allowed {
+                revoked.store(true, Ordering::Release);
+            }
+            state.current = Some(Arc::clone(&revoked));
+        }
         let source = Arc::clone(&self.source);
         let thread_revoked = Arc::clone(&revoked);
         let spawned = crate::thread_spawn::spawn_named("kelpie-ip-lookup", move || {
@@ -632,6 +676,30 @@ mod tests {
         // Opted in again past the gap: a new lookup.
         let (reading, _) = settle(&mut provider, start + MIN_START_GAP);
         assert_eq!(reading.map(|r| r.ip), Some(ip("203.0.113.9")));
+    }
+
+    #[test]
+    fn closing_the_gate_revokes_a_lookup_before_the_worker_hears() {
+        let (mut provider, source) = provider(vec![ok("ip=203.0.113.9
+")]);
+        let gate = new_ip_gate(true);
+        provider.set_gate(Arc::clone(&gate));
+        let (gate_tx, gate_rx) = mpsc::channel();
+        *source.gate.lock().unwrap() = Some(gate_rx);
+        assert_eq!(provider.poll(Instant::now(), INTERVAL), IpPoll::Pending);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while source.calls.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "lookup never started");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The server's reload closes the gate; the worker has not run yet.
+        set_ip_gate(&gate, false);
+        gate_tx.send(()).unwrap();
+        wait_for_thread(&provider);
+        assert_eq!(source.ran.load(Ordering::SeqCst), 0, "revoked before curl");
+        // A lookup the worker starts from a stale setting is revoked too.
+        let state = gate.lock().unwrap();
+        assert!(!state.allowed && state.current.is_none());
     }
 
     #[test]

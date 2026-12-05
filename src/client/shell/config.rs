@@ -154,6 +154,8 @@ impl ClientShellConfig {
             direct_remote_target: None,
             usage_tab_bar: config.usage.tab_bar,
             system_tab_bar: config.system.tab_bar,
+            nested_in_pane: std::env::var(crate::KELPIE_ENV_VAR).ok().as_deref()
+                == Some(crate::KELPIE_ENV_VALUE),
             system_enabled: config.system.enabled,
             system_public_ip: config.system.public_ip,
             system_interval_secs: config.system.effective_interval_secs(),

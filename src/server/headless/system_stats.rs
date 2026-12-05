@@ -235,18 +235,20 @@ impl HeadlessServer {
     fn system_stats_pane_roots(&self) -> Vec<PaneRoot> {
         let state = &self.app.state;
         let mut roots = Vec::new();
-        for ws_idx in 0..state.workspaces.len() {
-            for pane_id in state.pane_ids_for_workspace(ws_idx) {
-                let Some(public_id) = self.app.public_pane_id(ws_idx, pane_id) else {
-                    continue;
-                };
-                let pid = state
-                    .runtime_for_pane_in_workspace(&self.app.terminal_runtimes, ws_idx, pane_id)
-                    .and_then(|runtime| runtime.live_child_pid());
-                roots.push(PaneRoot {
-                    pane_id: public_id,
-                    pid,
-                });
+        for (ws_idx, workspace) in state.workspaces.iter().enumerate() {
+            for tab in &workspace.tabs {
+                for pane_id in tab.layout.pane_ids() {
+                    let Some(public_id) = self.app.public_pane_id(ws_idx, pane_id) else {
+                        continue;
+                    };
+                    let pid = workspace
+                        .runtime_for_pane_in_tab(&self.app.terminal_runtimes, tab, pane_id)
+                        .and_then(|runtime| runtime.live_child_pid());
+                    roots.push(PaneRoot {
+                        pane_id: public_id,
+                        pid,
+                    });
+                }
             }
         }
         roots

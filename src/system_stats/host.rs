@@ -188,6 +188,10 @@ impl Readers for PlatformReaders {
     fn forget_public_ip(&mut self) {
         self.ip.forget();
     }
+
+    fn share_ip_gate(&mut self, gate: super::public_ip::IpGate) {
+        self.ip.set_gate(gate);
+    }
 }
 
 #[cfg(test)]

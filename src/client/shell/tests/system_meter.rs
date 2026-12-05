@@ -53,6 +53,8 @@ pub(super) fn system_state(tabs: usize) -> ClientShellState {
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.hide_tab_bar_when_single_tab = true;
     config.mobile_width_threshold = 0;
+    // Tests may themselves run inside a Kelpie pane.
+    config.nested_in_pane = false;
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
@@ -330,4 +332,17 @@ fn subscriptions_and_reload_follow_the_tab_bar_setting() {
         interest(&state.system_subscription_changes()),
         Some(SystemStatsInterest::Summary)
     );
+}
+
+#[test]
+fn a_window_inside_a_kelpie_pane_never_asks_for_the_ip() {
+    let mut state = system_state(1);
+    state.config.nested_in_pane = true;
+    let messages = state.system_subscription_changes();
+    assert_eq!(interest(&messages), Some(SystemStatsInterest::Summary));
+    assert!(!messages.iter().any(|(_, message)| matches!(
+        message,
+        ClientMessage::EndpointControl { kind, .. }
+            if kind == crate::protocol::endpoint::SYSTEM_IP_SUBSCRIBE_KIND
+    )));
 }

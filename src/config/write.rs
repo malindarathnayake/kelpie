@@ -157,6 +157,56 @@ impl ConfigEdit<'_> {
     }
 }
 
+impl ConfigEdit<'_> {
+    /// For an on/off switch: the table path, key and value the saved file
+    /// must hold. The writer edits lines, so this is checked on the parsed
+    /// result before the file is replaced.
+    fn expected_bool(self) -> Option<(&'static str, &'static str, bool)> {
+        match self {
+            Self::Usage(enabled) => Some(("usage", "enabled", enabled)),
+            Self::System(enabled) => Some(("system", "enabled", enabled)),
+            Self::SystemPublicIp(enabled) => Some(("system", "public_ip", enabled)),
+            Self::Sound(enabled) => Some(("ui.sound", "enabled", enabled)),
+            Self::Access(setting, enabled) => {
+                let (section, key) = setting.section_and_key();
+                Some((section, key, enabled))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn parsed_bool(content: &str, section: &str, key: &str) -> Option<bool> {
+    let value = content.parse::<toml::Value>().ok()?;
+    let table = section
+        .split('.')
+        .try_fold(&value, |value, part| value.get(part))?;
+    table.get(key)?.as_bool()
+}
+
+/// Saves one settings edit to the config at `path`. A switch whose parsed
+/// value would not be the one asked for is refused, file unchanged.
+pub(crate) fn write_edit_at(path: &std::path::Path, edit: ConfigEdit<'_>) -> Result<(), String> {
+    let description = edit.description();
+    let expected = edit.expected_bool();
+    let mut refused = None;
+    update_file_at(path, description, |content| {
+        let updated = edit.apply(content);
+        if let Some((section, key, value)) = expected {
+            if updated.parse::<toml::Value>().is_ok()
+                && parsed_bool(&updated, section, key) != Some(value)
+            {
+                refused = Some(format!(
+                    "could not save {description}: set [{section}] {key} = {value} in the config by hand"
+                ));
+                return content.to_string();
+            }
+        }
+        updated
+    })?;
+    refused.map_or(Ok(()), Err)
+}
+
 pub(crate) fn update_file_at(
     path: &std::path::Path,
     description: &str,
@@ -308,14 +358,28 @@ fn create_temp_sibling_with_stamp(
 }
 
 pub(crate) fn write_edit(edit: ConfigEdit<'_>) -> Result<(), String> {
-    update_file_at(&super::config_path(), edit.description(), |content| {
-        edit.apply(content)
-    })
+    write_edit_at(&super::config_path(), edit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_inside_a_multiline_string_is_not_saved_as_the_switch() {
+        let path = std::env::temp_dir().join(format!(
+            "kelpie-write-edit-{}-{}.toml",
+            std::process::id(),
+            crate::supervisor::now_ms()
+        ));
+        let original = "[keys]\ncommand = \"\"\"\n[system]\npublic_ip = true\n\"\"\"\n\n[system]\nenabled = true\npublic_ip = true\n";
+        std::fs::write(&path, original).unwrap();
+        let result = write_edit_at(&path, ConfigEdit::SystemPublicIp(false));
+        let after = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(result.is_err(), "{after}");
+        assert_eq!(after, original);
+    }
 
     const COMMENTED_CONFIG: &str = r##"# my kelpie config
 onboarding = false

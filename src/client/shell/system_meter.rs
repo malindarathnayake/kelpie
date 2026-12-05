@@ -266,6 +266,7 @@ impl ClientShellState {
     /// no message here.
     pub(crate) fn system_subscription_changes(&mut self) -> Vec<(ClientEndpointId, ClientMessage)> {
         let shown = self.config.system_tab_bar;
+        let nested = self.config.nested_in_pane;
         // Settings › system asks the endpoint it shows for pane detail.
         let panel = self
             .system_panel_open()
@@ -289,7 +290,7 @@ impl ClientShellState {
                 } else {
                     SystemStatsInterest::Off
                 },
-                ip: (shown || open) && store.ip_supported.contains(&endpoint),
+                ip: (shown || open) && !nested && store.ip_supported.contains(&endpoint),
             };
             let sent = store.sent.get(&endpoint).copied();
             if store.stats_supported.contains(&endpoint)

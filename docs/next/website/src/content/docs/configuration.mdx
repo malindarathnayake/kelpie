@@ -516,7 +516,7 @@ When it is on, the server samples whole-machine CPU and RAM every `interval_secs
 
 The tab bar shows `cpu 23%  ram 41%  gpu 12%`, shortening to `c23 r41 g12` and then hiding when the tabs need the room; the usage meter keeps its space first. Figures turn amber from 75% and red from 90%, and dim when the last sample is more than three intervals old. Set `tab_bar = false` to keep the meter out of the tab bar.
 
-Settings › system (or a click on the meter) shows the host summary, each GPU, the Kelpie server's own CPU and memory, and one row per pane with the CPU and memory of every process running in it. Pane rows are sampled only while that view is open. Bind the `system_stats` action to open it from the keyboard. When the shown server is another machine, the view is read-only: that server reads its own config.
+Settings › system (or a click on the meter) shows the host summary, each GPU, the Kelpie server's own CPU and memory, and one row per pane with the CPU and memory of every process running in it. Pane rows are sampled only while that view is open, or for 30 seconds after a `host.stats` detail request. Bind the `system_stats` action to open it from the keyboard. When the shown server is another machine, the view is read-only: that server reads its own config.
 
 `public_ip = true` also looks up this machine's public address at `https://1.1.1.1/cdn-cgi/trace` every 15 minutes (longer after failures) and shows it next to the figures. The address is private to your Kelpie windows: it is never in the JSON API, `kelpie host stats`, pane environments or logs, and turning the setting off clears it everywhere at once.
 

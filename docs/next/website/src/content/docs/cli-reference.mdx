@@ -138,7 +138,7 @@ kelpie host facts [--json] [--refresh]
 kelpie host stats [--json] [--detail]
 ```
 
-`host stats` prints the system meter's latest CPU, RAM and GPU figures; `--detail` adds the Kelpie server row and one row per pane. It needs `[system] enabled = true`; the first call after a quiet period starts sampling, so its figures can be a few seconds old or missing. The public IP is never included.
+`host stats` prints the system meter's latest CPU, RAM and GPU figures; `--detail` adds the Kelpie server row and one row per pane. It needs `[system] enabled = true`; the first call after a quiet period starts sampling and returns the last sample taken, which can be old or missing; the printed age says how old. The public IP is never included.
 
 ## Notifications
 

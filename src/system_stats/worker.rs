@@ -92,6 +92,8 @@ pub trait Readers: Send {
     fn public_ip(&mut self, now: Instant, interval: Duration) -> IpPoll;
     /// The owner turned the address off: drop it and any lookup in flight.
     fn forget_public_ip(&mut self);
+    /// The gate an opt-out closes before the worker hears of it.
+    fn share_ip_gate(&mut self, _gate: super::public_ip::IpGate) {}
 }
 
 /// Tells the server a new report is ready; false when the event could not be
@@ -215,6 +217,7 @@ pub struct SystemStatsWorker {
     settings: SystemSettings,
     /// When the server last walked its panes for this worker.
     roots_walked_at: Mutex<Option<Instant>>,
+    ip_gate: super::public_ip::IpGate,
 }
 
 impl std::fmt::Debug for SystemStatsWorker {
@@ -239,10 +242,12 @@ impl SystemStatsWorker {
     /// `notify` announces a report, `ip_notify` a public IP change.
     pub fn start_with_ip(
         settings: SystemSettings,
-        readers: Box<dyn Readers>,
+        mut readers: Box<dyn Readers>,
         notify: Notify,
         ip_notify: Notify,
     ) -> std::io::Result<Self> {
+        let ip_gate = super::public_ip::new_ip_gate(settings.public_ip);
+        readers.share_ip_gate(Arc::clone(&ip_gate));
         let shared = Arc::new(Shared {
             report: Mutex::new(Arc::new(HostStatsReport {
                 enabled: true,
@@ -270,6 +275,7 @@ impl SystemStatsWorker {
             shared,
             settings,
             roots_walked_at: Mutex::new(None),
+            ip_gate,
         })
     }
 
@@ -368,6 +374,8 @@ impl SystemStatsWorker {
             return false;
         }
         let opted_out = self.settings.public_ip && !settings.public_ip;
+        // Before the worker sees the change: no lookup starts after this.
+        super::public_ip::set_ip_gate(&self.ip_gate, settings.public_ip);
         self.settings = settings.clone();
         let public_ip = settings.public_ip;
         self.shared.poke(|control| {
