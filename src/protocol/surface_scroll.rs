@@ -333,7 +333,7 @@ pub(crate) fn message(last: &PaneSurfaceFrame, patch: &PaneSurfacePatch) -> Opti
     super::write_message(&mut bytes, &inner).ok()?;
     let message = ServerMessage::EndpointControl {
         kind: MESSAGE_KIND.into(),
-        data: STANDARD_NO_PAD.encode(bytes),
+        data: STANDARD_NO_PAD.encode(bytes).into(),
     };
     (encoded_size(&message)? <= MAX_FRAME_SIZE).then_some(message)
 }

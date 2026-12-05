@@ -143,7 +143,7 @@ impl SystemStatsUpdate {
         }
         Ok(ServerMessage::EndpointControl {
             kind: SYSTEM_STATS_UPDATE_KIND.into(),
-            data,
+            data: data.into(),
         })
     }
 
@@ -184,7 +184,7 @@ impl SystemIpDocument {
         }
         Ok(ServerMessage::EndpointControl {
             kind: SYSTEM_IP_UPDATE_KIND.into(),
-            data,
+            data: data.into(),
         })
     }
 
@@ -218,7 +218,7 @@ mod tests {
 
     fn control(message: ServerMessage) -> (String, String) {
         match message {
-            ServerMessage::EndpointControl { kind, data } => (kind, data),
+            ServerMessage::EndpointControl { kind, data } => (kind, data.to_string()),
             other => panic!("unexpected message {other:?}"),
         }
     }

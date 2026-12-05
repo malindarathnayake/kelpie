@@ -192,7 +192,7 @@ pub(crate) fn message(
     };
     let message = ServerMessage::EndpointControl {
         kind: MESSAGE_KIND.into(),
-        data: STANDARD_NO_PAD.encode(bytes),
+        data: STANDARD_NO_PAD.encode(bytes).into(),
     };
     let size = encoded_size(&message)?;
     Ok((size <= max && size < full_size).then_some(message))
@@ -390,9 +390,12 @@ mod tests {
                 .unwrap();
             let bad = ServerMessage::EndpointControl {
                 kind: MESSAGE_KIND.into(),
-                data: STANDARD_NO_PAD.encode(
-                    bincode::serde::encode_to_vec(&corrupt, bincode::config::standard()).unwrap(),
-                ),
+                data: STANDARD_NO_PAD
+                    .encode(
+                        bincode::serde::encode_to_vec(&corrupt, bincode::config::standard())
+                            .unwrap(),
+                    )
+                    .into(),
             };
             assert!(decoder.decode(bad).is_err(), "case {case}");
             let ServerMessage::PaneSurface(decoded) = decoder.decode(update.clone()).unwrap()
@@ -525,9 +528,11 @@ mod tests {
         });
         let bad = ServerMessage::EndpointControl {
             kind: MESSAGE_KIND.into(),
-            data: STANDARD_NO_PAD.encode(
-                bincode::serde::encode_to_vec(&corrupt, bincode::config::standard()).unwrap(),
-            ),
+            data: STANDARD_NO_PAD
+                .encode(
+                    bincode::serde::encode_to_vec(&corrupt, bincode::config::standard()).unwrap(),
+                )
+                .into(),
         };
         assert!(decoder.decode(bad).is_err());
         let ServerMessage::PaneSurface(decoded) = decoder.decode(update.clone()).unwrap() else {

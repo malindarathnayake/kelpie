@@ -90,7 +90,9 @@ fn write_endpoint_rejection(stream: &mut LocalStream, code: &str, message: impl 
     let welcome = EndpointServerWelcome::incompatible(code, message);
     let response = ServerMessage::EndpointControl {
         kind: ENDPOINT_WELCOME_KIND.into(),
-        data: serde_json::to_string(&welcome).unwrap_or_else(|_| "{}".into()),
+        data: serde_json::to_string(&welcome)
+            .unwrap_or_else(|_| "{}".into())
+            .into(),
     };
     let _ = protocol::write_message(stream, &response);
 }
@@ -713,6 +715,10 @@ pub(crate) enum ServerEvent {
     },
     /// Fork: the system meter has a new report, or now wants pane roots.
     SystemStatsChanged,
+    /// Fork: a shell client subscribed to the owner-private public IP.
+    ClientShellSystemIpSubscribe { client_id: u64 },
+    /// Fork: the public IP changed (found, lost or cleared).
+    SystemIpChanged,
     /// Fork: the operator pressed the supervisor handoff keybinding for one pane.
     ClientShellSupervisorHandoff { client_id: u64, pane_id: String },
     ClientShellSupervisorDelegate {
@@ -1034,7 +1040,9 @@ pub(crate) fn handle_client_handshake(
         );
         ServerMessage::EndpointControl {
             kind: ENDPOINT_WELCOME_KIND.into(),
-            data: serde_json::to_string(&welcome).map_err(io::Error::other)?,
+            data: serde_json::to_string(&welcome)
+                .map_err(io::Error::other)?
+                .into(),
         }
     } else {
         ServerMessage::Welcome {
@@ -1610,6 +1618,16 @@ fn client_read_loop_with_endpoint_controls(
                     client_id,
                     interest: subscribe.interest,
                 }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::endpoint::SYSTEM_IP_SUBSCRIBE_KIND =>
+            {
+                // Oversized or malformed: ignored, the connection stays.
+                if crate::protocol::system_stats::SystemIpSubscribe::parse(&data).is_none() {
+                    debug!(client_id, "ignoring malformed system ip subscribe");
+                    continue;
+                }
+                ServerEvent::ClientShellSystemIpSubscribe { client_id }
             }
             ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::endpoint::HOST_FACTS_REQUEST_KIND =>

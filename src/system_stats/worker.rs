@@ -7,6 +7,11 @@
 //! report replaces the old one and the server is told only when a rounded
 //! figure changed, so an idle meter costs one wake per interval and no repaint.
 //!
+//! The owner-private public IP rides the same thread but never the report:
+//! it is looked up only while `[system] public_ip` is on and a shell
+//! subscribed to it, kept in its own slot, and announced through its own
+//! notify (spec 0.3.5 §3).
+//!
 //! The readers are a seam: production uses `super::host::PlatformReaders`;
 //! tests drive the worker with fakes.
 
@@ -16,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use super::gpu::GpuPoll;
 use super::model::{HostStats, HostStatsReport, PaneStats, ServerStats};
+use super::public_ip::{IpPoll, IpReading, IP_INTERVAL, PENDING_POLL as IP_PENDING_POLL};
+use crate::protocol::system_stats::SystemIpDocument;
 
 /// How long one `host.stats` call keeps the meter sampling.
 pub const API_INTEREST: Duration = Duration::from_secs(30);
@@ -29,6 +36,10 @@ const GPU_PENDING_POLL: Duration = Duration::from_millis(200);
 pub struct SystemSettings {
     pub interval: Duration,
     pub gpu_interval: Duration,
+    /// `[system] public_ip` with the meter on.
+    pub public_ip: bool,
+    /// How long a public IP lookup is kept.
+    pub ip_interval: Duration,
 }
 
 impl SystemSettings {
@@ -37,6 +48,8 @@ impl SystemSettings {
         config.enabled.then(|| Self {
             interval: Duration::from_secs(config.effective_interval_secs()),
             gpu_interval: GPU_INTERVAL,
+            public_ip: config.public_ip_active(),
+            ip_interval: IP_INTERVAL,
         })
     }
 }
@@ -74,6 +87,11 @@ pub trait Readers: Send {
     fn gpus(&mut self, interval: Duration) -> GpuPoll;
     /// `interval` as for [`Readers::host`], for the per-process CPU baseline.
     fn panes(&mut self, roots: &[PaneRoot], interval: Duration) -> PaneReading;
+    /// Never blocks on the lookup: [`IpPoll::Pending`] while it runs.
+    /// `interval` is how long a success is kept.
+    fn public_ip(&mut self, now: Instant, interval: Duration) -> IpPoll;
+    /// The owner turned the address off: drop it and any lookup in flight.
+    fn forget_public_ip(&mut self);
 }
 
 /// Tells the server a new report is ready; false when the event could not be
@@ -100,9 +118,22 @@ struct Control {
     panes_changed: bool,
     /// Set by every poke so a change between sampling and waiting is not lost.
     dirty: bool,
+    /// Shell connections subscribed to the public IP.
+    ip_subscribers: usize,
+    /// `[system] public_ip` as last set from the server thread. The IP slot
+    /// accepts a reading only while this is set, so an opt-out is final even
+    /// against a lookup that finishes after it.
+    public_ip: bool,
+    /// Bumped by every opt-out, so the worker forgets the lookup even when
+    /// the owner opts back in before it looks.
+    ip_epoch: u64,
 }
 
 impl Control {
+    fn wants_ip(&self) -> bool {
+        self.public_ip && self.ip_subscribers > 0
+    }
+
     fn wants(&self, now: Instant) -> (bool, bool) {
         let live = |until: Option<Instant>| until.is_some_and(|until| until > now);
         let detail = self.detail_subscribers > 0 || live(self.api_detail_until);
@@ -120,8 +151,17 @@ impl Control {
     }
 }
 
+/// The public IP slot: kept apart from the report, which the JSON API serves.
+#[derive(Debug, Default)]
+struct IpSlot {
+    reading: Option<IpReading>,
+    /// [`super::public_ip::next_generation`] at the last change.
+    generation: u64,
+}
+
 pub(super) struct Shared {
     report: Mutex<Arc<HostStatsReport>>,
+    ip: Mutex<IpSlot>,
     control: Mutex<Control>,
     wake: Condvar,
     /// Pane rows are wanted; the server keeps the pane roots current only
@@ -140,6 +180,18 @@ impl Shared {
 
     pub(super) fn report(&self) -> Arc<HostStatsReport> {
         lock(&self.report).clone()
+    }
+
+    /// Replaces the IP slot when the reading differs. Callers hold the
+    /// control lock. True on a change.
+    fn set_ip(&self, reading: Option<IpReading>) -> bool {
+        let mut slot = lock(&self.ip);
+        if slot.reading == reading {
+            return false;
+        }
+        slot.reading = reading;
+        slot.generation = super::public_ip::next_generation();
+        true
     }
 
     /// An API call: keeps sampling for [`API_INTEREST`], with pane rows when
@@ -174,17 +226,38 @@ impl std::fmt::Debug for SystemStatsWorker {
 }
 
 impl SystemStatsWorker {
+    /// A worker whose public IP changes tell nobody (tests of the figures).
+    #[cfg(test)]
     pub fn start(
         settings: SystemSettings,
         readers: Box<dyn Readers>,
         notify: Notify,
+    ) -> std::io::Result<Self> {
+        Self::start_with_ip(settings, readers, notify, Box::new(|| true))
+    }
+
+    /// `notify` announces a report, `ip_notify` a public IP change.
+    pub fn start_with_ip(
+        settings: SystemSettings,
+        readers: Box<dyn Readers>,
+        notify: Notify,
+        ip_notify: Notify,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             report: Mutex::new(Arc::new(HostStatsReport {
                 enabled: true,
                 ..HostStatsReport::disabled()
             })),
-            control: Mutex::new(Control::default()),
+            // A fresh generation: a client holding an older worker's
+            // address accepts this one's first (empty) document.
+            ip: Mutex::new(IpSlot {
+                reading: None,
+                generation: super::public_ip::next_generation(),
+            }),
+            control: Mutex::new(Control {
+                public_ip: settings.public_ip,
+                ..Control::default()
+            }),
             wake: Condvar::new(),
             detail_wanted: AtomicBool::new(false),
         });
@@ -192,7 +265,7 @@ impl SystemStatsWorker {
         let mut worker = Worker::new(settings.clone(), readers);
         std::thread::Builder::new()
             .name("kelpie-system-stats".into())
-            .spawn(move || worker.run(&thread_shared, &notify))?;
+            .spawn(move || worker.run(&thread_shared, &Notifiers { notify, ip_notify }))?;
         Ok(Self {
             shared,
             settings,
@@ -224,6 +297,25 @@ impl SystemStatsWorker {
             if !lock(&self.shared.control).wants(Instant::now()).1 {
                 self.shared.detail_wanted.store(false, Ordering::Release);
             }
+        }
+    }
+
+    /// Shell connections subscribed to the public IP.
+    pub fn set_ip_subscribers(&self, subscribers: usize) {
+        if lock(&self.shared.control).ip_subscribers != subscribers {
+            self.shared
+                .poke(|control| control.ip_subscribers = subscribers);
+        }
+    }
+
+    /// The public IP document for subscribed shells: no address while the
+    /// setting is off or no lookup succeeded.
+    pub fn ip_document(&self) -> SystemIpDocument {
+        let slot = lock(&self.shared.ip);
+        SystemIpDocument {
+            generation: slot.generation,
+            ip: slot.reading.map(|reading| reading.ip),
+            checked_at_ms: slot.reading.map(|reading| reading.checked_at_ms),
         }
     }
 
@@ -267,14 +359,26 @@ impl SystemStatsWorker {
         });
     }
 
-    /// A config reload with the meter still on.
-    pub fn reload(&mut self, settings: SystemSettings) {
+    /// A config reload with the meter still on. Turning the public IP off
+    /// clears it here, before the worker sees the change, so the server can
+    /// tell subscribers at once. True when the public IP was turned off: the
+    /// server then sends the cleared document.
+    pub fn reload(&mut self, settings: SystemSettings) -> bool {
         if self.settings == settings {
-            return;
+            return false;
         }
+        let opted_out = self.settings.public_ip && !settings.public_ip;
         self.settings = settings.clone();
-        self.shared
-            .poke(|control| control.settings = Some(settings));
+        let public_ip = settings.public_ip;
+        self.shared.poke(|control| {
+            control.settings = Some(settings);
+            control.public_ip = public_ip;
+            if opted_out {
+                control.ip_epoch += 1;
+                self.shared.set_ip(None);
+            }
+        });
+        opted_out
     }
 }
 
@@ -373,6 +477,12 @@ impl Visible {
     }
 }
 
+/// The worker's two ways to tell the server something.
+struct Notifiers {
+    notify: Notify,
+    ip_notify: Notify,
+}
+
 fn epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -390,6 +500,12 @@ struct Worker {
     next_panes: Option<Instant>,
     published: Visible,
     notify_pending: bool,
+    next_ip: Option<Instant>,
+    /// The lookup state was forgotten since the setting went off.
+    ip_forgotten: bool,
+    /// The opt-out epoch the lookup state belongs to.
+    ip_epoch: u64,
+    ip_notify_pending: bool,
 }
 
 impl Worker {
@@ -406,10 +522,14 @@ impl Worker {
             next_panes: None,
             published: Visible::default(),
             notify_pending: false,
+            next_ip: None,
+            ip_forgotten: true,
+            ip_epoch: 0,
+            ip_notify_pending: false,
         }
     }
 
-    fn run(&mut self, shared: &Shared, notify: &Notify) {
+    fn run(&mut self, shared: &Shared, notifiers: &Notifiers) {
         loop {
             let now = Instant::now();
             let (summary, detail, panes, expiry) = {
@@ -443,7 +563,7 @@ impl Worker {
             let Some(touched) = self.sample(shared, now, summary, detail, &panes) else {
                 return;
             };
-            if !self.publish(shared, notify, touched) {
+            if !self.publish(shared, notifiers, touched) {
                 return;
             }
 
@@ -455,12 +575,14 @@ impl Worker {
                 summary.then_some(self.next_host).flatten(),
                 summary.then_some(self.next_gpu).flatten(),
                 detail.then_some(self.next_panes).flatten(),
+                control.wants_ip().then_some(self.next_ip).flatten(),
                 expiry,
             ]
             .into_iter()
             .flatten()
             .min();
-            let notify_retry = self.notify_pending.then(|| Duration::from_millis(250));
+            let notify_retry =
+                (self.notify_pending || self.ip_notify_pending).then(|| Duration::from_millis(250));
             let wait = match (due, notify_retry) {
                 (Some(due), retry) => {
                     let until = due.saturating_duration_since(Instant::now());
@@ -566,14 +688,70 @@ impl Worker {
         Some(touched)
     }
 
+    /// Polls the public IP lookup when one is wanted and due, from the
+    /// demand in `control` (held by the caller, so an opt-out or the last
+    /// subscriber leaving is seen before any lookup starts). `Some` with the
+    /// address as known now when the poll answered; `None` when there was
+    /// nothing to poll. With the setting off, or after an opt-out the worker
+    /// has not seen yet, the lookup state is forgotten and the slot cleared.
+    fn look_up_ip(&mut self, control: &Control) -> Option<Option<IpReading>> {
+        let now = Instant::now();
+        if control.ip_epoch != self.ip_epoch {
+            self.ip_epoch = control.ip_epoch;
+            self.ip_forgotten = false;
+            if control.public_ip {
+                self.readers.forget_public_ip();
+                self.ip_forgotten = true;
+                self.next_ip = None;
+            }
+        }
+        if !control.public_ip {
+            self.next_ip = None;
+            if !std::mem::replace(&mut self.ip_forgotten, true) {
+                self.readers.forget_public_ip();
+            }
+            return Some(None);
+        }
+        self.ip_forgotten = false;
+        if !control.wants_ip() {
+            // Nobody subscribed: the next subscriber polls at once; the
+            // provider keeps its own schedule meanwhile.
+            self.next_ip = None;
+            return None;
+        }
+        if self.next_ip.is_some_and(|due| due > now) {
+            return None;
+        }
+        match self.readers.public_ip(now, self.settings.ip_interval) {
+            IpPoll::Pending => {
+                self.next_ip = Some(now + IP_PENDING_POLL);
+                None
+            }
+            IpPoll::Done { reading, next } => {
+                self.next_ip = Some(next.max(now + IP_PENDING_POLL));
+                Some(reading)
+            }
+        }
+    }
+
     /// Replaces the cached report when a reading `touched` it, and tells the
-    /// server about a visible change. Runs under the control lock, so once a
-    /// stop is recorded (the handle was dropped) nothing more is published.
-    /// False when stopped.
-    fn publish(&mut self, shared: &Shared, notify: &Notify, touched: bool) -> bool {
+    /// server about a visible change; polls the public IP and tells the
+    /// server when the address changed. Runs under the control lock, so once
+    /// a stop is recorded (the handle was dropped) nothing more is published,
+    /// and no lookup starts or lands after an opt-out. False when stopped.
+    fn publish(&mut self, shared: &Shared, notifiers: &Notifiers, touched: bool) -> bool {
         let control = lock(&shared.control);
         if control.stop {
             return false;
+        }
+        if let Some(reading) = self.look_up_ip(&control) {
+            let reading = reading.filter(|_| control.public_ip);
+            if shared.set_ip(reading) {
+                self.ip_notify_pending = true;
+            }
+        }
+        if self.ip_notify_pending {
+            self.ip_notify_pending = !(notifiers.ip_notify)();
         }
         if touched {
             let mut report = self.report.clone();
@@ -589,7 +767,7 @@ impl Worker {
         }
         if self.notify_pending {
             // try_send: never blocks while holding the lock.
-            self.notify_pending = !notify();
+            self.notify_pending = !(notifiers.notify)();
         }
         drop(control);
         true
@@ -618,6 +796,10 @@ pub(crate) mod tests {
         pub host_gate: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
         /// Signals that `host()` was entered.
         pub host_entered: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+        pub ip_calls: Arc<AtomicUsize>,
+        pub ip_forgets: Arc<AtomicUsize>,
+        /// What `public_ip()` answers; `None` answers that it is pending.
+        pub ip: Arc<Mutex<Option<IpPoll>>>,
     }
 
     impl FakeReaders {
@@ -631,6 +813,17 @@ pub(crate) mod tests {
 
         pub(crate) fn set_cpu(&self, cpu: f32) {
             lock(&self.host).cpu_percent = Some(cpu);
+        }
+
+        /// `public_ip()` answers `ip` from now on, due again in a minute.
+        pub(crate) fn set_ip(&self, ip: Option<&str>) {
+            *lock(&self.ip) = Some(IpPoll::Done {
+                reading: ip.map(|ip| IpReading {
+                    ip: ip.parse().unwrap(),
+                    checked_at_ms: 1,
+                }),
+                next: Instant::now() + Duration::from_secs(60),
+            });
         }
     }
 
@@ -675,12 +868,23 @@ pub(crate) mod tests {
                 }),
             }
         }
+
+        fn public_ip(&mut self, _now: Instant, _interval: Duration) -> IpPoll {
+            self.ip_calls.fetch_add(1, Ordering::SeqCst);
+            lock(&self.ip).clone().unwrap_or(IpPoll::Pending)
+        }
+
+        fn forget_public_ip(&mut self) {
+            self.ip_forgets.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     pub(crate) fn fast_settings() -> SystemSettings {
         SystemSettings {
             interval: Duration::from_millis(40),
             gpu_interval: Duration::from_millis(200),
+            public_ip: false,
+            ip_interval: Duration::from_secs(60),
         }
     }
 
@@ -734,6 +938,9 @@ pub(crate) mod tests {
         let settings = SystemSettings::from_config(&config).unwrap();
         assert_eq!(settings.interval, Duration::from_secs(60));
         assert_eq!(settings.gpu_interval, GPU_INTERVAL);
+        assert!(!settings.public_ip);
+        config.public_ip = true;
+        assert!(SystemSettings::from_config(&config).unwrap().public_ip);
     }
 
     #[test]
@@ -1002,6 +1209,164 @@ pub(crate) mod tests {
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert_eq!(fake.counts().0, 1);
+    }
+
+    fn start_ip(fake: &FakeReaders, public_ip: bool) -> (SystemStatsWorker, Arc<AtomicUsize>) {
+        let (ip_notify, ip_notified) = counting_notify();
+        let settings = SystemSettings {
+            public_ip,
+            ..fast_settings()
+        };
+        let worker = SystemStatsWorker::start_with_ip(
+            settings,
+            Box::new(fake.clone()),
+            Box::new(|| true),
+            ip_notify,
+        )
+        .unwrap();
+        (worker, ip_notified)
+    }
+
+    fn ip_calls(fake: &FakeReaders) -> usize {
+        fake.ip_calls.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn the_public_ip_is_looked_up_only_while_on_and_subscribed() {
+        let fake = FakeReaders::default();
+        fake.set_ip(Some("203.0.113.7"));
+        let (mut worker, ip_notified) = start_ip(&fake, false);
+        worker.set_ip_subscribers(1);
+        worker.set_subscribers(1, 0);
+        wait_until("summary readings", || fake.counts().0 >= 3);
+        assert_eq!(ip_calls(&fake), 0, "setting off: no lookup");
+        assert_eq!(worker.ip_document().ip, None);
+
+        let on = SystemSettings {
+            public_ip: true,
+            ..fast_settings()
+        };
+        assert!(!worker.reload(on.clone()), "nothing to clear");
+        wait_until("ip known", || worker.ip_document().ip.is_some());
+        assert_eq!(ip_notified.load(Ordering::SeqCst), 1);
+        let document = worker.ip_document();
+        assert_eq!(document.checked_at_ms, Some(1));
+        assert!(document.generation > 0);
+        assert!(
+            worker.report().host.is_some(),
+            "the figures go on beside the ip"
+        );
+        let report = serde_json::to_string(&*worker.report()).unwrap();
+        assert!(
+            !report.contains("203.0.113.7"),
+            "never in the shared report"
+        );
+
+        // The provider said "due in a minute": no busy polling meanwhile.
+        let calls = ip_calls(&fake);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(ip_calls(&fake), calls);
+
+        worker.set_ip_subscribers(0);
+        worker.set_subscribers(0, 0);
+        std::thread::sleep(Duration::from_millis(60));
+        let idle = ip_calls(&fake);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(ip_calls(&fake), idle, "no subscriber: no lookup");
+    }
+
+    #[test]
+    fn an_ip_subscriber_alone_samples_no_figures() {
+        let fake = FakeReaders::default();
+        fake.set_ip(Some("203.0.113.7"));
+        let (worker, _ip_notified) = start_ip(&fake, true);
+        worker.set_ip_subscribers(1);
+        wait_until("ip known", || worker.ip_document().ip.is_some());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(fake.counts(), (0, 0, 0));
+    }
+
+    #[test]
+    fn opting_out_clears_the_ip_at_once_and_a_late_answer_is_dropped() {
+        let fake = FakeReaders::default();
+        fake.set_ip(Some("203.0.113.7"));
+        let (mut worker, ip_notified) = start_ip(&fake, true);
+        worker.set_ip_subscribers(1);
+        wait_until("ip known", || worker.ip_document().ip.is_some());
+        let before = worker.ip_document().generation;
+
+        assert!(worker.reload(fast_settings()), "the document changed");
+        let cleared = worker.ip_document();
+        assert_eq!(cleared.ip, None);
+        assert_eq!(cleared.checked_at_ms, None);
+        assert!(cleared.generation > before);
+        wait_until("lookup forgotten", || {
+            fake.ip_forgets.load(Ordering::SeqCst) == 1
+        });
+        // The fake still answers an address; nothing asks for it any more.
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(worker.ip_document().ip, None);
+        assert_eq!(
+            ip_notified.load(Ordering::SeqCst),
+            1,
+            "the server cleared it"
+        );
+        assert_eq!(fake.ip_forgets.load(Ordering::SeqCst), 1, "forgotten once");
+    }
+
+    #[test]
+    fn a_quick_off_and_on_still_forgets_the_lookup() {
+        let fake = FakeReaders::default();
+        fake.set_ip(Some("203.0.113.7"));
+        let (mut worker, _ip_notified) = start_ip(&fake, true);
+        worker.set_ip_subscribers(1);
+        wait_until("ip known", || worker.ip_document().ip.is_some());
+        let on = SystemSettings {
+            public_ip: true,
+            ..fast_settings()
+        };
+        // Whether or not the worker sees the "off" in between, the lookup
+        // is forgotten exactly once.
+        assert!(worker.reload(fast_settings()));
+        assert!(!worker.reload(on));
+        wait_until("lookup forgotten", || {
+            fake.ip_forgets.load(Ordering::SeqCst) == 1
+        });
+        wait_until("looked up again", || worker.ip_document().ip.is_some());
+    }
+
+    #[test]
+    fn a_new_worker_starts_at_a_newer_generation() {
+        let fake = FakeReaders::default();
+        let (first, _) = start_ip(&fake, false);
+        let older = first.ip_document().generation;
+        drop(first);
+        let (second, _) = start_ip(&fake, false);
+        assert!(second.ip_document().generation > older);
+    }
+
+    #[test]
+    fn a_failed_lookup_clears_the_address() {
+        let fake = FakeReaders::default();
+        // Due again at once: the worker re-polls after its pending gap.
+        *lock(&fake.ip) = Some(IpPoll::Done {
+            reading: Some(IpReading {
+                ip: "203.0.113.7".parse().unwrap(),
+                checked_at_ms: 1,
+            }),
+            next: Instant::now(),
+        });
+        let (worker, ip_notified) = start_ip(&fake, true);
+        worker.set_ip_subscribers(1);
+        wait_until("ip known", || worker.ip_document().ip.is_some());
+        *lock(&fake.ip) = Some(IpPoll::Done {
+            reading: None,
+            next: Instant::now(),
+        });
+        wait_until("ip cleared", || worker.ip_document().ip.is_none());
+        wait_until("cleared is news", || {
+            ip_notified.load(Ordering::SeqCst) == 2
+        });
     }
 
     #[test]

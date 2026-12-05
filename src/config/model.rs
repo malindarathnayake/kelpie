@@ -1409,7 +1409,6 @@ impl SystemConfig {
     }
 
     /// The public IP is looked up only when the meter itself is on.
-    #[allow(dead_code)] // Interim: the sampler (S2) reads it.
     pub fn public_ip_active(&self) -> bool {
         self.enabled && self.public_ip
     }

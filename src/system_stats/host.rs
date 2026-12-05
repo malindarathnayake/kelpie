@@ -13,6 +13,7 @@ use crate::platform::system_load::{self, CpuCounters, MemoryLoad};
 
 use super::gpu::{GpuPoll, GpuProvider, NvidiaSmi};
 use super::panes::{PaneMeter, PlatformProcesses};
+use super::public_ip::{CurlTrace, IpPoll, IpProvider};
 use super::worker::{HostReading, PaneReading, PaneRoot, Readers};
 
 /// Where raw counters come from; the platform in production, fakes in tests.
@@ -153,6 +154,7 @@ pub(crate) struct PlatformReaders {
     host: HostReader<PlatformHost>,
     gpus: GpuProvider<NvidiaSmi>,
     panes: PaneMeter<PlatformProcesses>,
+    ip: IpProvider<CurlTrace>,
 }
 
 impl PlatformReaders {
@@ -161,6 +163,7 @@ impl PlatformReaders {
             host: HostReader::new(PlatformHost),
             gpus: GpuProvider::new(NvidiaSmi::default()),
             panes: PaneMeter::new(PlatformProcesses),
+            ip: IpProvider::new(CurlTrace::default()),
         }
     }
 }
@@ -176,6 +179,14 @@ impl Readers for PlatformReaders {
 
     fn panes(&mut self, roots: &[PaneRoot], interval: Duration) -> PaneReading {
         self.panes.read(Stamp::now, interval, roots)
+    }
+
+    fn public_ip(&mut self, now: Instant, interval: Duration) -> IpPoll {
+        self.ip.poll(now, interval)
+    }
+
+    fn forget_public_ip(&mut self) {
+        self.ip.forget();
     }
 }
 

@@ -64,6 +64,7 @@ impl HeadlessServer {
             // Fork: an inactive surface (endpoint switched away) stops counting
             // toward the system meter.
             self.system_stats_surface_changed(client_id, active);
+            self.system_ip_surface_changed(client_id, active);
         }
 
         if active {

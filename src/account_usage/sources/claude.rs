@@ -190,7 +190,7 @@ fn header_block(token: &SecretString) -> Vec<u8> {
 
 /// Variables curl may need (proxies, CA bundles, Windows networking); every
 /// other variable of the server is withheld from curl.
-const CURL_ENV: &[&str] = &[
+pub(crate) const CURL_ENV: &[&str] = &[
     "PATH",
     "SYSTEMROOT",
     "WINDIR",

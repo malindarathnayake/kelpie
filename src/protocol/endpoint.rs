@@ -52,11 +52,8 @@ pub const SYSTEM_STATS_SUBSCRIBE_KIND: &str = "endpoint.system-stats.subscribe.v
 pub const SYSTEM_STATS_UPDATE_KIND: &str = "endpoint.system-stats.update.v1";
 /// Fork: owner-private public IP (`[system] public_ip`). Only on this lane,
 /// only to subscribed shell clients; never on the JSON API.
-#[allow(dead_code)] // Interim until spec 0.3.5 S6.
 pub const SYSTEM_IP_CAPABILITY: &str = "system_ip";
-#[allow(dead_code)] // Interim until spec 0.3.5 S6.
 pub const SYSTEM_IP_SUBSCRIBE_KIND: &str = "endpoint.system-ip.subscribe.v1";
-#[allow(dead_code)] // Interim until spec 0.3.5 S6.
 pub const SYSTEM_IP_UPDATE_KIND: &str = "endpoint.system-ip.update.v1";
 
 /// Fork: payload of a `HOST_FACTS_REQUEST_KIND` control.
@@ -153,7 +150,7 @@ pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<Se
     }
     Ok(ServerMessage::EndpointControl {
         kind: ENDPOINT_SNAPSHOT_KIND.into(),
-        data: serde_json::to_string(&value)?,
+        data: serde_json::to_string(&value)?.into(),
     })
 }
 
@@ -189,7 +186,7 @@ pub fn agent_completions_message(
 ) -> serde_json::Result<ServerMessage> {
     Ok(ServerMessage::EndpointControl {
         kind: AGENT_COMPLETIONS_KIND.into(),
-        data: serde_json::to_string(projection)?,
+        data: serde_json::to_string(projection)?.into(),
     })
 }
 
@@ -205,7 +202,7 @@ pub fn agent_view_projection_message(
     };
     Ok(ServerMessage::EndpointControl {
         kind: AGENT_VIEW_PROJECTION_KIND.into(),
-        data: serde_json::to_string(&projection)?,
+        data: serde_json::to_string(&projection)?.into(),
     })
 }
 
@@ -248,6 +245,7 @@ impl EndpointServerWelcome {
                 HOST_FACTS_CAPABILITY.into(),
                 ACCOUNT_USAGE_CAPABILITY.into(),
                 SYSTEM_STATS_CAPABILITY.into(),
+                SYSTEM_IP_CAPABILITY.into(),
             ],
             error: None,
         }
@@ -490,6 +488,7 @@ mod tests {
                 HOST_FACTS_CAPABILITY.to_string(),
                 ACCOUNT_USAGE_CAPABILITY.to_string(),
                 SYSTEM_STATS_CAPABILITY.to_string(),
+                SYSTEM_IP_CAPABILITY.to_string(),
             ]
         );
     }

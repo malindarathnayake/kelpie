@@ -6,8 +6,10 @@ pub(crate) mod gpu;
 pub(crate) mod host;
 pub(crate) mod model;
 pub(crate) mod panes;
+pub(crate) mod public_ip;
 pub(crate) mod worker;
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 
@@ -35,6 +37,39 @@ fn unregister(shared: &Arc<Shared>) {
         .is_some_and(|registered| std::ptr::eq(registered.as_ptr(), Arc::as_ptr(shared)))
     {
         *slot = None;
+    }
+}
+
+/// The first `stem` program on the server's PATH (absolute entries only). On
+/// Windows only `stem.exe` counts: a `.cmd` or `.bat` wrapper would run under
+/// cmd.exe, and killing that on timeout can leave the real tool running. The
+/// search stops at the first hit.
+pub(super) fn find_on_path(stem: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let name = if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_owned()
+    };
+    crate::host_facts::path_dirs(&path, cfg!(windows))
+        .into_iter()
+        .map(|dir| dir.join(&name))
+        .find(|candidate| runnable(candidate))
+}
+
+/// A regular file (after links) that may be run.
+fn runnable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
     }
 }
 

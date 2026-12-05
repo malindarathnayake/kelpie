@@ -611,7 +611,8 @@ mod tests {
                 data: serde_json::to_string(&EndpointServerWelcome::compatible(vec![
                     "client_shell.surface.set".into(),
                 ]))
-                .unwrap(),
+                .unwrap()
+                .into(),
             },
         )
         .unwrap();

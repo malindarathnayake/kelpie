@@ -15,6 +15,7 @@ mod surface_delta_tests;
 mod surface_interest_tests;
 #[path = "surface_scroll.rs"]
 mod surface_scroll_tests;
+mod system_ip;
 mod system_stats;
 
 fn client_shell_projection(
@@ -9271,7 +9272,7 @@ fn completion_guard_notifications(
         1,
         ServerMessage::EndpointControl {
             kind: "test.completion-barrier".into(),
-            data: String::new(),
+            data: String::new().into(),
         },
     );
     let mut messages = Vec::new();

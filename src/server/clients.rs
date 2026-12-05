@@ -167,6 +167,8 @@ pub(crate) struct ClientConnection {
     pub(crate) account_usage_subscribed: bool,
     /// Fork: what this shell wants from the system meter.
     pub(crate) system_stats_interest: crate::protocol::system_stats::SystemStatsInterest,
+    /// Fork: this shell subscribed to the owner-private public IP.
+    pub(crate) system_ip_subscribed: bool,
     /// Last host mouse capture mode sent to this client.
     pub(crate) host_mouse_capture_active: Option<bool>,
     /// Last SGR pixel provenance mode sent to this client.
@@ -246,6 +248,7 @@ impl ClientConnection {
             shell_mouse_capture: false,
             account_usage_subscribed: false,
             system_stats_interest: crate::protocol::system_stats::SystemStatsInterest::Off,
+            system_ip_subscribed: false,
             host_mouse_capture_active: None,
             host_sgr_pixels_active: None,
             host_keyboard_protocol_active: None,

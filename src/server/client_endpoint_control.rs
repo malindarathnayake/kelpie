@@ -2,7 +2,7 @@ pub(crate) fn response(kind: &str, data: String) -> Option<crate::protocol::Serv
     (kind == crate::protocol::endpoint::HEALTH_PING_KIND).then(|| {
         crate::protocol::ServerMessage::EndpointControl {
             kind: crate::protocol::endpoint::HEALTH_PONG_KIND.into(),
-            data,
+            data: data.into(),
         }
     })
 }
@@ -91,7 +91,7 @@ impl Drop for InFlightGuard {
 fn send_host_facts_response(writer: &super::client_transport::ClientControlWriter, data: String) {
     let message = crate::protocol::ServerMessage::EndpointControl {
         kind: crate::protocol::endpoint::HOST_FACTS_RESPONSE_KIND.into(),
-        data,
+        data: data.into(),
     };
     let mut framed = Vec::new();
     if crate::protocol::write_message(&mut framed, &message).is_ok() {
@@ -125,7 +125,7 @@ mod tests {
         let crate::protocol::ServerMessage::EndpointControl { kind, data } = message else {
             panic!("expected endpoint control");
         };
-        (kind, data)
+        (kind, data.to_string())
     }
 
     #[test]

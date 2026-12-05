@@ -1006,6 +1006,12 @@ impl HeadlessServer {
         }) {
             self.sync_system_stats_subscribers();
         }
+        if removed
+            .as_ref()
+            .is_some_and(|client| client.system_ip_subscribed)
+        {
+            self.sync_system_ip_subscribers();
+        }
         self.tab_geometry_controllers
             .retain(|_, controller_id| *controller_id != client_id);
         if let Some(mut removed) = removed {
@@ -2513,6 +2519,14 @@ impl HeadlessServer {
                 self.broadcast_system_stats();
                 false
             }
+            ServerEvent::ClientShellSystemIpSubscribe { client_id } => {
+                self.subscribe_system_ip(client_id);
+                false
+            }
+            ServerEvent::SystemIpChanged => {
+                self.broadcast_system_ip();
+                false
+            }
             ServerEvent::ClientShellPresentationSync { client_id, token } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     return false;
@@ -2531,7 +2545,7 @@ impl HeadlessServer {
                     client_id,
                     ServerMessage::EndpointControl {
                         kind: crate::protocol::endpoint::PRESENTATION_EFFECTS_READY_KIND.into(),
-                        data: token,
+                        data: token.into(),
                     },
                 )
             }

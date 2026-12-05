@@ -24,7 +24,7 @@ pub(crate) fn message(
     surface.frame.cells = cells;
     let message = ServerMessage::EndpointControl {
         kind: MESSAGE_KIND.into(),
-        data: data?,
+        data: data?.into(),
     };
     // JSON can expand non-cell data (for example escaped hyperlink URLs). A
     // failed compact encoding must fall back, not strand a newer snapshot.

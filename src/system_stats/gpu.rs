@@ -12,13 +12,13 @@
 //! partitions are not handled (owner decision): a MIG GPU shows as its
 //! parent row.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::host_facts::{path_dirs, run_bounded, NVIDIA_SMI_TIMEOUT};
+use crate::host_facts::{run_bounded, NVIDIA_SMI_TIMEOUT};
 
 use super::model::{GpuStat, MAX_GPUS};
 
@@ -88,37 +88,9 @@ impl GpuSource for NvidiaSmi {
     }
 }
 
-/// The first `nvidia-smi` on the server's PATH (absolute entries only). On
-/// Windows only `nvidia-smi.exe` counts: a `.cmd` or `.bat` wrapper would run
-/// under cmd.exe, and killing that on timeout can leave the real tool
-/// running. The search stops at the first hit.
+/// The first `nvidia-smi` on the server's PATH; see [`super::find_on_path`].
 fn find_nvidia_smi() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let name = if cfg!(windows) {
-        "nvidia-smi.exe"
-    } else {
-        "nvidia-smi"
-    };
-    path_dirs(&path, cfg!(windows))
-        .into_iter()
-        .map(|dir| dir.join(name))
-        .find(|candidate| runnable(candidate))
-}
-
-/// A regular file (after links) that may be run.
-fn runnable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
-    }
+    super::find_on_path("nvidia-smi")
 }
 
 /// What a poll found.

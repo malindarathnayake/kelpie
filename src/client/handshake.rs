@@ -410,7 +410,7 @@ mod tests {
                                 };
                                 ServerMessage::EndpointControl {
                                     kind: ENDPOINT_WELCOME_KIND.into(),
-                                    data: serde_json::to_string(&welcome).unwrap(),
+                                    data: serde_json::to_string(&welcome).unwrap().into(),
                                 }
                             } else {
                                 ServerMessage::Welcome {

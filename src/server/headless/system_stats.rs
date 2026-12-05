@@ -4,12 +4,16 @@
 //! lane; pane rows only to those with the panel open. The worker runs only
 //! while `[system] enabled = true` and samples only while someone is
 //! interested.
+//!
+//! The owner-private public IP has its own subscription and update kind. It
+//! goes only to active shells that subscribed to it, is never logged, and is
+//! looked up only while `[system] public_ip` is on and such a shell exists.
 
 use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use super::*;
-use crate::protocol::system_stats::{SystemStatsInterest, SystemStatsUpdate};
+use crate::protocol::system_stats::{SystemIpDocument, SystemStatsInterest, SystemStatsUpdate};
 use crate::system_stats::model::HostStatsReport;
 use crate::system_stats::worker::{PaneRoot, Readers, SystemSettings, SystemStatsWorker};
 
@@ -44,29 +48,50 @@ impl HeadlessServer {
             (None, Some(_)) => {
                 self.system_stats = None;
                 self.broadcast_system_stats();
+                self.broadcast_system_ip();
             }
-            (Some(settings), Some(worker)) => worker.reload(settings),
+            (Some(settings), Some(worker)) => {
+                if worker.reload(settings) {
+                    self.broadcast_system_ip();
+                }
+            }
             (Some(settings), None) => {
-                let tx = self.server_event_tx.clone();
-                let notify: crate::system_stats::worker::Notify =
-                    Box::new(move || match tx.try_send(ServerEvent::SystemStatsChanged) {
-                        Ok(()) => true,
-                        // A queued change already makes the server send the
-                        // latest report.
-                        Err(mpsc::error::TrySendError::Full(_)) => false,
-                        Err(mpsc::error::TrySendError::Closed(_)) => true,
-                    });
-                match SystemStatsWorker::start(settings, (self.system_stats_readers)(), notify) {
+                let notify = self.system_stats_notify(|| ServerEvent::SystemStatsChanged);
+                let ip_notify = self.system_stats_notify(|| ServerEvent::SystemIpChanged);
+                match SystemStatsWorker::start_with_ip(
+                    settings,
+                    (self.system_stats_readers)(),
+                    notify,
+                    ip_notify,
+                ) {
                     Ok(worker) => {
                         crate::system_stats::register(&worker);
                         self.system_stats = Some(worker);
                         self.sync_system_stats_subscribers();
+                        self.sync_system_ip_subscribers();
                         self.sync_system_stats_panes(true);
                     }
                     Err(error) => warn!(err = %error, "failed to start system stats worker"),
                 }
             }
         }
+    }
+
+    /// Queues `event` for the server thread; false when the queue is full (the
+    /// worker tries again).
+    fn system_stats_notify(
+        &self,
+        event: fn() -> ServerEvent,
+    ) -> crate::system_stats::worker::Notify {
+        let tx = self.server_event_tx.clone();
+        Box::new(move || {
+            match tx.try_send(event()) {
+                Ok(()) => true,
+                // A queued change already makes the server send the latest.
+                Err(mpsc::error::TrySendError::Full(_)) => false,
+                Err(mpsc::error::TrySendError::Closed(_)) => true,
+            }
+        })
     }
 
     /// A shell set its interest. Answers with the current report at once,
@@ -227,10 +252,106 @@ impl HeadlessServer {
         roots
     }
 
+    /// A shell subscribed to the public IP. Answers with the current
+    /// document at once (no address while off or unknown).
+    pub(super) fn subscribe_system_ip(&mut self, client_id: u64) {
+        let Some(client) = self.clients.get_mut(&client_id) else {
+            return;
+        };
+        if !client.is_shell_client() {
+            return;
+        }
+        if !std::mem::replace(&mut client.system_ip_subscribed, true) {
+            debug!(client_id, "system_ip.subscribe");
+            self.sync_system_ip_subscribers();
+        }
+        self.send_system_ip_now(client_id);
+    }
+
+    /// The surface of a shell turned active or inactive: only active
+    /// surfaces count, and one turning active gets the current document.
+    pub(super) fn system_ip_surface_changed(&mut self, client_id: u64, active: bool) {
+        if !self
+            .clients
+            .get(&client_id)
+            .is_some_and(|client| client.system_ip_subscribed)
+        {
+            return;
+        }
+        self.sync_system_ip_subscribers();
+        if active {
+            self.send_system_ip_now(client_id);
+        }
+    }
+
+    fn send_system_ip_now(&mut self, client_id: u64) {
+        if !self.clients.get(&client_id).is_some_and(ip_subscriber) {
+            return;
+        }
+        if let Some(message) = system_ip_message(&self.system_ip_document()) {
+            self.send_to_client(client_id, message);
+        }
+    }
+
+    /// Sends the current document to every active subscribed shell, never
+    /// to any other connection.
+    pub(super) fn broadcast_system_ip(&mut self) {
+        let subscribed: Vec<u64> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| ip_subscriber(client))
+            .map(|(&client_id, _)| client_id)
+            .collect();
+        if subscribed.is_empty() {
+            return;
+        }
+        let Some(message) = system_ip_message(&self.system_ip_document()) else {
+            return;
+        };
+        for client_id in subscribed {
+            self.send_to_client(client_id, message.clone());
+        }
+    }
+
+    pub(super) fn sync_system_ip_subscribers(&self) {
+        if let Some(worker) = &self.system_stats {
+            let count = self.clients.values().filter(|c| ip_subscriber(c)).count();
+            worker.set_ip_subscribers(count);
+        }
+    }
+
+    /// With the meter off: no address, under a new generation so it
+    /// supersedes whatever the client holds.
+    fn system_ip_document(&self) -> SystemIpDocument {
+        match &self.system_stats {
+            Some(worker) => worker.ip_document(),
+            None => SystemIpDocument {
+                generation: crate::system_stats::public_ip::next_generation(),
+                ..SystemIpDocument::default()
+            },
+        }
+    }
+
     fn system_stats_report(&self) -> Arc<HostStatsReport> {
         match &self.system_stats {
             Some(worker) => worker.report(),
             None => Arc::new(HostStatsReport::disabled()),
+        }
+    }
+}
+
+/// Receives the public IP: an active shell surface that subscribed to it.
+fn ip_subscriber(client: &crate::server::clients::ClientConnection) -> bool {
+    client.is_active_shell_client() && client.system_ip_subscribed
+}
+
+/// The document never reaches a log: a failure is reported without it.
+fn system_ip_message(document: &SystemIpDocument) -> Option<ServerMessage> {
+    match document.update_message() {
+        Ok(message) => Some(message),
+        Err(_) => {
+            warn!("system ip update not sent");
+            None
         }
     }
 }

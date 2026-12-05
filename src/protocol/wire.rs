@@ -1532,7 +1532,72 @@ pub enum ServerMessage {
     ///
     /// This variant is append-only. Its bincode tag and two-string payload are part
     /// of endpoint generation 1 and must not change.
-    EndpointControl { kind: String, data: String },
+    EndpointControl { kind: String, data: ControlData },
+}
+
+/// Fork: the payload of a server endpoint control. On the wire it is the plain
+/// string (`serde(transparent)`), so the generation 1 encoding is unchanged.
+/// `Debug` shows only the length, because some controls carry owner-private
+/// data (account usage, the public IP) that must never reach a log or a
+/// panic message.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ControlData(String);
+
+impl std::fmt::Debug for ControlData {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "ControlData(<{} bytes>)", self.0.len())
+    }
+}
+
+impl std::ops::Deref for ControlData {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for ControlData {
+    fn from(data: String) -> Self {
+        Self(data)
+    }
+}
+
+impl From<&str> for ControlData {
+    fn from(data: &str) -> Self {
+        Self(data.to_owned())
+    }
+}
+
+impl PartialEq<str> for ControlData {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for ControlData {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<String> for ControlData {
+    fn eq(&self, other: &String) -> bool {
+        &self.0 == other
+    }
+}
+
+impl AsRef<str> for ControlData {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for ControlData {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2736,7 +2801,7 @@ mod tests {
             bincode::serde::encode_to_vec(
                 ServerMessage::EndpointControl {
                     kind: String::new(),
-                    data: String::new(),
+                    data: String::new().into(),
                 },
                 bincode::config::standard(),
             )
@@ -2809,7 +2874,7 @@ mod tests {
         assert_eq!(
             tag(&ServerMessage::EndpointControl {
                 kind: String::new(),
-                data: String::new(),
+                data: String::new().into(),
             }),
             20
         );

@@ -269,7 +269,7 @@ impl UsageDocument {
         }
         Ok(ServerMessage::EndpointControl {
             kind: ACCOUNT_USAGE_UPDATE_KIND.into(),
-            data,
+            data: data.into(),
         })
     }
 
