@@ -18,6 +18,7 @@ mod clipboard_image;
 mod config_backup;
 pub(crate) mod host_probe;
 mod notifications;
+pub(crate) mod system_load;
 pub(crate) use app_exec_link::app_exec_link_target;
 mod power;
 pub(crate) use notifications::{

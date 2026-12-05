@@ -7,8 +7,8 @@
 //! report replaces the old one and the server is told only when a rounded
 //! figure changed, so an idle meter costs one wake per interval and no repaint.
 //!
-//! The readers are a seam: the real CPU/RAM, pane and GPU readers come in
-//! later units; tests drive the worker with fakes.
+//! The readers are a seam: production uses `super::host::PlatformReaders`;
+//! tests drive the worker with fakes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -63,27 +63,12 @@ pub struct PaneReading {
 
 /// Where the figures come from. Every call runs on the worker thread.
 pub trait Readers: Send {
-    fn host(&mut self) -> HostReading;
+    /// `interval` is the sampling interval in effect: a reader treats a gap
+    /// of more than three intervals as a break in its CPU baseline.
+    fn host(&mut self, interval: Duration) -> HostReading;
     /// `None` when there is no NVIDIA GPU or the probe failed.
     fn gpus(&mut self) -> Option<Vec<GpuStat>>;
     fn panes(&mut self, roots: &[PaneRoot]) -> PaneReading;
-}
-
-/// Interim readers until the platform readers land (S3–S5): no figures.
-pub struct NoReaders;
-
-impl Readers for NoReaders {
-    fn host(&mut self) -> HostReading {
-        HostReading::default()
-    }
-
-    fn gpus(&mut self) -> Option<Vec<GpuStat>> {
-        None
-    }
-
-    fn panes(&mut self, _roots: &[PaneRoot]) -> PaneReading {
-        PaneReading::default()
-    }
 }
 
 /// Tells the server a new report is ready; false when the event could not be
@@ -526,7 +511,7 @@ impl Worker {
             self.report.panes_sampled_at_ms = None;
         }
         if summary && self.next_host.is_none_or(|due| due <= now) {
-            let reading = self.readers.host();
+            let reading = self.readers.host(self.settings.interval);
             current()?;
             let gpus = self
                 .report
@@ -632,7 +617,7 @@ pub(crate) mod tests {
     }
 
     impl Readers for FakeReaders {
-        fn host(&mut self) -> HostReading {
+        fn host(&mut self, _interval: Duration) -> HostReading {
             self.host_calls.fetch_add(1, Ordering::SeqCst);
             if let Some(entered) = lock(&self.host_entered).as_ref() {
                 let _ = entered.send(());

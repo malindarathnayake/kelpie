@@ -11,15 +11,13 @@ use std::time::Instant;
 use super::*;
 use crate::protocol::system_stats::{SystemStatsInterest, SystemStatsUpdate};
 use crate::system_stats::model::HostStatsReport;
-use crate::system_stats::worker::{
-    NoReaders, PaneRoot, Readers, SystemSettings, SystemStatsWorker,
-};
+use crate::system_stats::worker::{PaneRoot, Readers, SystemSettings, SystemStatsWorker};
 
 /// Builds the readers a new worker samples with.
 pub(crate) type SystemReadersFactory = Box<dyn Fn() -> Box<dyn Readers> + Send>;
 
 pub(super) fn system_readers() -> SystemReadersFactory {
-    Box::new(|| Box::new(NoReaders))
+    Box::new(|| Box::new(crate::system_stats::host::PlatformReaders::new()))
 }
 
 /// Increases with every update this process sends, across worker restarts.
