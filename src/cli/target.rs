@@ -301,6 +301,7 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
                         .any(|arg| arg == "--file" || arg.starts_with("--file=")))
         }
         "api" => subcommand == "snapshot",
+        "host" => subcommand == "stats",
         "status" => subcommand == "server",
         "plugin" => matches!(
             subcommand,
@@ -453,6 +454,7 @@ mod tests {
             &["integration", "install", "pi"],
             &["api", "schema", "--output", "schema.json"],
             &["status", "client"],
+            &["host", "facts"],
         ] {
             let mut input = args(&["kelpie"]);
             input.extend(args(command));
@@ -467,6 +469,7 @@ mod tests {
             &["tab", "list"],
             &["api", "snapshot"],
             &["server", "stop"],
+            &["host", "stats", "--detail"],
         ] {
             let mut input = args(&["kelpie"]);
             input.extend(args(command));

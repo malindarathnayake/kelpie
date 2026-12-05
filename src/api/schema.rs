@@ -63,6 +63,8 @@ pub enum Method {
     ServerReloadAgentManifests(EmptyParams),
     #[serde(rename = "host.facts")]
     HostFacts(host::HostFactsParams),
+    #[serde(rename = "host.stats")]
+    HostStats(host::HostStatsParams),
     #[serde(rename = "notification.show")]
     NotificationShow(NotificationShowParams),
     #[serde(rename = "product_announcement.dismiss")]

@@ -2272,6 +2272,16 @@
           },
           "type": "object"
         },
+        "HostStatsParams": {
+          "description": "Parameters for `host.stats`.",
+          "properties": {
+            "detail": {
+              "description": "Include the per-pane rows and the Kelpie server row. Asking for them\nkeeps pane sampling running for 30 seconds after the call.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "IntegrationInstallParams": {
           "properties": {
             "target": {
@@ -4969,6 +4979,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/HostFactsParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "host.stats",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/HostStatsParams"
             }
           },
           "required": [
@@ -8212,6 +8238,42 @@
           ],
           "type": "string"
         },
+        "GpuStat": {
+          "description": "One GPU. Identified by its `nvidia-smi` index, not by hardware id.",
+          "properties": {
+            "index": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "memory_total_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "memory_used_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "utilization_percent": {
+              "description": "Busy share, 0–100.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "HostBucketFact": {
           "properties": {
             "bucket": {
@@ -8546,6 +8608,113 @@
             "path",
             "status"
           ],
+          "type": "object"
+        },
+        "HostStats": {
+          "description": "Whole-machine figures from one sample.",
+          "properties": {
+            "cpu_percent": {
+              "description": "Busy share of all logical CPUs over the last interval, 0–100. One\nsaturated core of eight reads 12.5. Absent until two samples exist.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "gpus": {
+              "description": "NVIDIA GPUs only; empty when there is none or `nvidia-smi` failed.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/GpuStat"
+              },
+              "type": "array"
+            },
+            "interval_ms": {
+              "default": 0,
+              "description": "Sampling interval in effect.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ram_total_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ram_used_bytes": {
+              "description": "Physical memory in use (total minus available).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "sampled_at_ms": {
+              "default": 0,
+              "description": "Unix epoch milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "HostStatsReport": {
+          "description": "Result of `host.stats`. With the meter off it is only `{ \"enabled\": false }`\nplus the schema version.",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "description": "`[system] enabled` on the answering server.",
+              "type": "boolean"
+            },
+            "host": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/HostStats"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Latest whole-machine sample; absent until the first one is taken."
+            },
+            "panes": {
+              "description": "One row per live pane. Detail only; empty until the first pane sample.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PaneStats"
+              },
+              "type": "array"
+            },
+            "panes_sampled_at_ms": {
+              "description": "When the pane rows were sampled, Unix epoch milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "schema_version": {
+              "default": 0,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "server": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/ServerStats"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The Kelpie server process itself. Detail only."
+            }
+          },
           "type": "object"
         },
         "HostToolFact": {
@@ -9689,6 +9858,45 @@
             "max_offset_from_bottom",
             "viewport_rows"
           ],
+          "type": "object"
+        },
+        "PaneStats": {
+          "description": "Summed figures of the processes running under one pane. A sample, not an\naccounting: short-lived work can be missed and shared pages counted twice.",
+          "properties": {
+            "cpu_percent": {
+              "description": "Same denominator as `HostStats::cpu_percent` (all logical CPUs).",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "default": "",
+              "description": "Public pane id, as in `pane.list`.",
+              "type": "string"
+            },
+            "partial": {
+              "description": "Some processes could not be read, so the figures are a lower bound.",
+              "type": "boolean"
+            },
+            "processes": {
+              "default": 0,
+              "description": "Live processes counted.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rss_bytes": {
+              "description": "Resident memory (working set on Windows).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
           "type": "object"
         },
         "PaneSwapReason": {
@@ -10899,6 +11107,19 @@
               "type": "object"
             },
             {
+              "$ref": "#/schemas/success_response/$defs/HostStatsReport",
+              "properties": {
+                "type": {
+                  "const": "host_stats",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "receipt": {
                   "$ref": "#/schemas/success_response/$defs/SubmitReceipt"
@@ -11889,6 +12110,27 @@
           "required": [
             "live_handoff"
           ],
+          "type": "object"
+        },
+        "ServerStats": {
+          "description": "The Kelpie server process.",
+          "properties": {
+            "cpu_percent": {
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rss_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
           "type": "object"
         },
         "SessionSnapshot": {

@@ -166,6 +166,24 @@ fn generated_protocol_schema_artifact_is_current() {
 }
 
 #[test]
+fn host_stats_request_shape_is_stable() {
+    let request: Request =
+        serde_json::from_str(r#"{"id":"s1","method":"host.stats","params":{}}"#).unwrap();
+    assert_eq!(
+        request.method,
+        Method::HostStats(host::HostStatsParams { detail: false })
+    );
+    let request = Request {
+        id: "s2".into(),
+        method: Method::HostStats(host::HostStatsParams { detail: true }),
+    };
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        serde_json::json!({"id":"s2","method":"host.stats","params":{"detail":true}})
+    );
+}
+
+#[test]
 fn request_round_trips_for_server_stop() {
     let request = Request {
         id: "req_stop".into(),

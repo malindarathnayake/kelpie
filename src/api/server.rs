@@ -615,6 +615,11 @@ fn handle_request(
         let refresh = params.refresh;
         return crate::host_facts::api_response(request.id, refresh);
     }
+    if let Method::HostStats(params) = &request.method {
+        // Served from the system meter's cached sample on this connection
+        // thread; the App thread never samples or waits.
+        return crate::system_stats::api_response(request.id, params);
+    }
 
     dispatch_to_app(request, api_tx, None, response_write_complete)
 }
@@ -629,6 +634,7 @@ pub(crate) fn api_method_name(method: &Method) -> &'static str {
         Method::ServerAgentManifests(_) => "server.agent_manifests",
         Method::ServerReloadAgentManifests(_) => "server.reload_agent_manifests",
         Method::HostFacts(_) => "host.facts",
+        Method::HostStats(_) => "host.stats",
         Method::NotificationShow(_) => "notification.show",
         Method::ProductAnnouncementDismiss(_) => "product_announcement.dismiss",
         Method::ReleaseNotesDismiss(_) => "release_notes.dismiss",

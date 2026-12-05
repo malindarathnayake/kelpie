@@ -106,6 +106,7 @@ pub enum ResponseResult {
     },
     AgentsDigest(Box<super::supervisor::AgentsDigest>),
     HostFacts(Box<super::host::HostFacts>),
+    HostStats(Box<super::host::HostStatsReport>),
     AgentSubmitReceipt {
         receipt: super::supervisor::SubmitReceipt,
     },

@@ -56,6 +56,7 @@ mod server;
 mod session;
 mod sound;
 mod supervisor;
+mod system_stats;
 mod terminal;
 mod terminal_effects;
 mod terminal_modes;

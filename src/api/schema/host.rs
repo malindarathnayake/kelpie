@@ -17,6 +17,17 @@ pub struct HostFactsParams {
     pub refresh: bool,
 }
 
+/// Parameters for `host.stats`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HostStatsParams {
+    /// Include the per-pane rows and the Kelpie server row. Asking for them
+    /// keeps pane sampling running for 30 seconds after the call.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub detail: bool,
+}
+
+pub use crate::system_stats::model::HostStatsReport;
+
 /// Point-in-time host facts. `*_checked_at_ms` values are Unix epoch milliseconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct HostFacts {

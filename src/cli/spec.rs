@@ -192,6 +192,12 @@ fn host_command() -> Command {
                 .arg(flag("json").help("Print JSON instead of a table"))
                 .arg(flag("refresh").help("Ask the running server to refresh first")),
         )
+        .subcommand(
+            Command::new("stats")
+                .about("Show CPU, RAM and GPU load from the system meter")
+                .arg(flag("json").help("Print JSON instead of a table"))
+                .arg(flag("detail").help("Add per-pane CPU and memory rows")),
+        )
 }
 
 fn server_command() -> Command {

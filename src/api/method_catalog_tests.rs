@@ -19,6 +19,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ("server.agent_manifests", r#"{}"#),
     ("server.reload_agent_manifests", r#"{}"#),
     ("host.facts", r#"{}"#),
+    ("host.stats", r#"{}"#),
     ("notification.show", r#"{"title":"t"}"#),
     (
         "product_announcement.dismiss",
@@ -264,6 +265,7 @@ const NO_UI_CHANGE: &[&str] = &[
     "server.ssh_agent.register",
     "server.agent_manifests",
     "host.facts",
+    "host.stats",
     "client.window_title.set",
     "client.window_title.clear",
     "client_shell.surface.set",
@@ -312,7 +314,7 @@ const NO_UI_CHANGE: &[&str] = &[
 ];
 
 /// Number of `Method` variants; `variant_ordinal` returns 0..VARIANT_COUNT.
-const VARIANT_COUNT: usize = 112;
+const VARIANT_COUNT: usize = 113;
 
 /// Returns the declaration position of a variant. The match is exhaustive on
 /// purpose: adding a `Method` variant fails to compile here until the variant
@@ -431,6 +433,7 @@ fn variant_ordinal(method: &Method) -> usize {
         Method::PluginPaneFocus(_) => 109,
         Method::PluginPaneClose(_) => 110,
         Method::PaneResetInputModes(_) => 111,
+        Method::HostStats(_) => 112,
     }
 }
 

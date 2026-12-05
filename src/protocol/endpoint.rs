@@ -44,6 +44,23 @@ pub const HOST_FACTS_RESPONSE_KIND: &str = "endpoint.host-facts.response.v1";
 pub const ACCOUNT_USAGE_CAPABILITY: &str = "account_usage";
 pub const ACCOUNT_USAGE_SUBSCRIBE_KIND: &str = "endpoint.account-usage.subscribe.v1";
 pub const ACCOUNT_USAGE_UPDATE_KIND: &str = "endpoint.account-usage.update.v1";
+/// Fork: system meter summary (and, on request, pane detail) for shell
+/// clients. The figures are the shared `host.stats` types; this feed is only
+/// their presentation transport. Types live in `crate::protocol::system_stats`.
+#[allow(dead_code)] // Interim until spec 0.3.5 S2/S6.
+pub const SYSTEM_STATS_CAPABILITY: &str = "system_stats";
+#[allow(dead_code)] // Interim until spec 0.3.5 S2/S6.
+pub const SYSTEM_STATS_SUBSCRIBE_KIND: &str = "endpoint.system-stats.subscribe.v1";
+#[allow(dead_code)] // Interim until spec 0.3.5 S2/S6.
+pub const SYSTEM_STATS_UPDATE_KIND: &str = "endpoint.system-stats.update.v1";
+/// Fork: owner-private public IP (`[system] public_ip`). Only on this lane,
+/// only to subscribed shell clients; never on the JSON API.
+#[allow(dead_code)] // Interim until spec 0.3.5 S2/S6.
+pub const SYSTEM_IP_CAPABILITY: &str = "system_ip";
+#[allow(dead_code)] // Interim until spec 0.3.5 S2/S6.
+pub const SYSTEM_IP_SUBSCRIBE_KIND: &str = "endpoint.system-ip.subscribe.v1";
+#[allow(dead_code)] // Interim until spec 0.3.5 S2/S6.
+pub const SYSTEM_IP_UPDATE_KIND: &str = "endpoint.system-ip.update.v1";
 
 /// Fork: payload of a `HOST_FACTS_REQUEST_KIND` control.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

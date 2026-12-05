@@ -1,15 +1,24 @@
 //! `kelpie host facts [--json] [--refresh]`: print the host facts the server's
 //! worker wrote to `state_dir/host-facts.json`, or ask the server to refresh.
+//! `kelpie host stats [--detail] [--json]`: print the system meter's latest
+//! CPU, RAM and GPU sample (and, with `--detail`, per-pane rows) via `host.stats`.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::api::schema::host::{
-    HostDockerStatus, HostFacts, HostFactsParams, HostProbeStatus, HostShellInfo, HostToolSource,
-    HostToolStatus,
+    HostDockerStatus, HostFacts, HostFactsParams, HostProbeStatus, HostShellInfo, HostStatsParams,
+    HostStatsReport, HostToolSource, HostToolStatus,
 };
 use crate::api::schema::{Method, Request};
 
 const USAGE: &str = "usage: kelpie host facts [--json] [--refresh]";
+const STATS_USAGE: &str = "usage: kelpie host stats [--detail] [--json]";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StatsArgs {
+    json: bool,
+    detail: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FactsArgs {
@@ -24,6 +33,14 @@ pub(super) fn run_host_command(args: &[String]) -> std::io::Result<i32> {
             Err(message) => {
                 eprintln!("{message}");
                 eprintln!("{USAGE}");
+                Ok(2)
+            }
+        },
+        Some("stats") => match parse_stats_args(&args[1..]) {
+            Ok(parsed) => host_stats(parsed),
+            Err(message) => {
+                eprintln!("{message}");
+                eprintln!("{STATS_USAGE}");
                 Ok(2)
             }
         },
@@ -51,6 +68,155 @@ fn parse_facts_args(args: &[String]) -> Result<FactsArgs, String> {
         }
     }
     Ok(parsed)
+}
+
+fn parse_stats_args(args: &[String]) -> Result<StatsArgs, String> {
+    let mut parsed = StatsArgs {
+        json: false,
+        detail: false,
+    };
+    for arg in args {
+        match arg.as_str() {
+            "--json" => parsed.json = true,
+            "--detail" => parsed.detail = true,
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    Ok(parsed)
+}
+
+fn host_stats(args: StatsArgs) -> std::io::Result<i32> {
+    let response = super::send_request(&Request {
+        id: "cli:host:stats".into(),
+        method: Method::HostStats(HostStatsParams {
+            detail: args.detail,
+        }),
+    });
+    // A server-not-running error goes up to `finish_cli`, which prints it once.
+    let response = response?;
+    if response.get("error").is_some() {
+        eprintln!("{response}");
+        return Ok(1);
+    }
+    let mut result = response["result"].clone();
+    if result.get("type").and_then(serde_json::Value::as_str) != Some("host_stats") {
+        eprintln!("server returned an unexpected result for host.stats: {result}");
+        return Ok(1);
+    }
+    if let Some(object) = result.as_object_mut() {
+        object.remove("type");
+    }
+    let mut report = match serde_json::from_value::<HostStatsReport>(result) {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("server returned unreadable host stats: {err}");
+            return Ok(1);
+        }
+    };
+    report.normalize();
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(std::io::Error::other)?
+        );
+    } else {
+        print!("{}", render_stats(&report, now_ms()));
+    }
+    Ok(0)
+}
+
+fn percent(value: Option<f32>) -> String {
+    value.map_or_else(|| "-".into(), |value| format!("{value:.1}%"))
+}
+
+fn bytes(value: Option<u64>) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    match value {
+        None => "-".into(),
+        Some(value) if value as f64 >= GIB => format!("{:.1} GiB", value as f64 / GIB),
+        Some(value) => format!("{:.1} MiB", value as f64 / MIB),
+    }
+}
+
+/// Human table. Pure so it can be tested with a fixed `now_ms`.
+fn render_stats(report: &HostStatsReport, now_ms: u64) -> String {
+    if !report.enabled {
+        return "system meter is off; set [system] enabled = true in the config\n".into();
+    }
+    let Some(host) = &report.host else {
+        return "system meter is on; no sample yet\n".into();
+    };
+    let mut out = format!(
+        "host stats (sampled {}s ago, every {}s)\n",
+        now_ms.saturating_sub(host.sampled_at_ms) / 1000,
+        host.interval_ms / 1000,
+    );
+    let cpu = match host.cpu_percent {
+        Some(_) => percent(host.cpu_percent),
+        None => "...".into(),
+    };
+    out.push_str(&format!("cpu      {cpu}\n"));
+    let ram_percent = match (host.ram_used_bytes, host.ram_total_bytes) {
+        (Some(used), Some(total)) if total > 0 => {
+            format!(" ({:.0}%)", used as f64 * 100.0 / total as f64)
+        }
+        _ => String::new(),
+    };
+    out.push_str(&format!(
+        "ram      {} / {}{ram_percent}\n",
+        bytes(host.ram_used_bytes),
+        bytes(host.ram_total_bytes),
+    ));
+    if host.gpus.is_empty() {
+        out.push_str("gpu      - (no NVIDIA GPU found, or nvidia-smi unavailable)\n");
+    }
+    for gpu in &host.gpus {
+        out.push_str(&format!(
+            "gpu {:<4} {}  {} / {}\n",
+            gpu.index,
+            percent(gpu.utilization_percent),
+            bytes(gpu.memory_used_bytes),
+            bytes(gpu.memory_total_bytes),
+        ));
+    }
+    if let Some(server) = &report.server {
+        out.push_str(&format!(
+            "kelpie   {}  {}\n",
+            percent(server.cpu_percent),
+            bytes(server.rss_bytes),
+        ));
+    }
+    if !report.panes.is_empty() {
+        let id_width = report
+            .panes
+            .iter()
+            .map(|pane| pane.pane_id.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(4);
+        if let Some(sampled_at_ms) = report.panes_sampled_at_ms {
+            out.push_str(&format!(
+                "\npanes (sampled {}s ago)",
+                now_ms.saturating_sub(sampled_at_ms) / 1000
+            ));
+        }
+        out.push_str(&format!(
+            "\n{:<id_width$}  {:>7}  {:>10}  procs\n",
+            "pane", "cpu", "ram"
+        ));
+        for pane in &report.panes {
+            out.push_str(&format!(
+                "{:<id_width$}  {:>7}  {:>10}  {}{}\n",
+                pane.pane_id,
+                percent(pane.cpu_percent),
+                bytes(pane.rss_bytes),
+                pane.processes,
+                if pane.partial { " (partial)" } else { "" },
+            ));
+        }
+    }
+    out
 }
 
 fn host_facts(args: FactsArgs) -> std::io::Result<i32> {
@@ -300,6 +466,9 @@ fn print_host_help() {
     eprintln!("  kelpie host facts             show host facts from the state directory file");
     eprintln!("  kelpie host facts --json      print them as JSON (ConvertFrom-Json friendly)");
     eprintln!("  kelpie host facts --refresh   ask the running server to refresh first");
+    eprintln!("  kelpie host stats             show CPU, RAM and GPU load from the system meter");
+    eprintln!("  kelpie host stats --detail    add per-pane CPU and memory rows");
+    eprintln!("  kelpie host stats --json      print them as JSON");
 }
 
 #[cfg(test)]
@@ -331,6 +500,68 @@ mod tests {
             })
         );
         assert!(parse_facts_args(&args(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn stats_args_parse() {
+        assert_eq!(
+            parse_stats_args(&args(&["--detail", "--json"])),
+            Ok(StatsArgs {
+                json: true,
+                detail: true
+            })
+        );
+        assert!(parse_stats_args(&args(&["--refresh"])).is_err());
+    }
+
+    #[test]
+    fn stats_table_covers_off_pending_and_detail() {
+        use crate::system_stats::model::{GpuStat, HostStats, PaneStats, ServerStats};
+
+        assert!(render_stats(&HostStatsReport::disabled(), 0).starts_with("system meter is off"));
+        let pending = HostStatsReport {
+            enabled: true,
+            ..HostStatsReport::default()
+        };
+        assert!(render_stats(&pending, 0).contains("no sample yet"));
+
+        let report = HostStatsReport {
+            schema_version: 1,
+            enabled: true,
+            host: Some(HostStats {
+                cpu_percent: Some(12.5),
+                ram_used_bytes: Some(8 << 30),
+                ram_total_bytes: Some(32 << 30),
+                gpus: vec![GpuStat {
+                    index: 0,
+                    utilization_percent: Some(40.0),
+                    memory_used_bytes: Some(1 << 30),
+                    memory_total_bytes: Some(8 << 30),
+                }],
+                sampled_at_ms: 10_000,
+                interval_ms: 3_000,
+            }),
+            server: Some(ServerStats {
+                cpu_percent: Some(0.5),
+                rss_bytes: Some(50 << 20),
+            }),
+            panes: vec![PaneStats {
+                pane_id: "w1-1".into(),
+                cpu_percent: None,
+                rss_bytes: Some(200 << 20),
+                processes: 3,
+                partial: true,
+            }],
+            panes_sampled_at_ms: Some(10_000),
+        };
+        let text = render_stats(&report, 12_000);
+        assert!(text.starts_with("host stats (sampled 2s ago, every 3s)\n"), "{text}");
+        assert!(text.contains("cpu      12.5%\n"), "{text}");
+        assert!(text.contains("ram      8.0 GiB / 32.0 GiB (25%)\n"), "{text}");
+        assert!(text.contains("gpu 0    40.0%  1.0 GiB / 8.0 GiB\n"), "{text}");
+        assert!(text.contains("kelpie   0.5%  50.0 MiB\n"), "{text}");
+        assert!(text.contains("\npanes (sampled 2s ago)\n"), "{text}");
+        assert!(text.contains("w1-1        -   200.0 MiB  3 (partial)\n"), "{text}");
     }
 
     #[test]
