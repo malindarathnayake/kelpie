@@ -117,7 +117,7 @@ impl Harness {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn primary_screen_replay_honors_ed3_for_droid_at_chunk_boundaries() {
+fn primary_screen_replay_honors_ed3_for_an_agent_at_chunk_boundaries() {
     // A zero PID would bypass the former process-specific filter entirely.
     // Use the real foreground-job lookup, with cleanup even on assertion failure.
     struct ChildGuard(Box<dyn portable_pty::Child + Send + Sync>);
@@ -136,7 +136,7 @@ fn primary_screen_replay_honors_ed3_for_droid_at_chunk_boundaries() {
         })
         .unwrap();
     let mut command = portable_pty::CommandBuilder::new("bash");
-    command.args(["-c", "exec -a droid sleep 999"]);
+    command.args(["-c", "exec -a codex sleep 999"]);
     let child = ChildGuard(pair.slave.spawn_command(command).unwrap());
     let pid = child.0.process_id().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -144,12 +144,12 @@ fn primary_screen_replay_honors_ed3_for_droid_at_chunk_boundaries() {
         let ready = crate::detect::foreground_job(pid).is_some_and(|job| {
             job.processes
                 .iter()
-                .any(|process| process.cmdline.as_deref() == Some("droid 999"))
+                .any(|process| process.cmdline.as_deref() == Some("codex 999"))
         });
         if ready {
             break;
         }
-        assert!(Instant::now() < deadline, "Droid foreground job not ready");
+        assert!(Instant::now() < deadline, "agent foreground job not ready");
         std::thread::sleep(Duration::from_millis(10));
     }
 

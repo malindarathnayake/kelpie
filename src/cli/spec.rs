@@ -978,12 +978,12 @@ fn integration_command() -> Command {
         .subcommand(
             Command::new("install")
                 .about("Install an integration")
-                .arg(integration_target_arg()),
+                .arg(integration_target_arg(false)),
         )
         .subcommand(
             Command::new("uninstall")
                 .about("Uninstall an integration")
-                .arg(integration_target_arg()),
+                .arg(integration_target_arg(true)),
         )
         .subcommand(
             Command::new("status")
@@ -1119,19 +1119,27 @@ fn current_pane_args() -> [Arg; 2] {
     [option("pane", "ID"), flag("current")]
 }
 
-fn integration_target_arg() -> Arg {
+fn integration_target_arg(include_retired: bool) -> Arg {
     Arg::new("target")
         .value_name("TARGET")
         .required(true)
-        .value_parser(integration_target_values())
+        .value_parser(integration_target_values(include_retired))
 }
 
-fn integration_target_values() -> Vec<&'static str> {
-    let mut values: Vec<&'static str> = crate::api::schema::IntegrationTarget::ALL
+/// Supported targets, plus for uninstall the targets retired in 0.3.5.
+fn integration_target_values(include_retired: bool) -> Vec<&'static str> {
+    let mut values: Vec<&'static str> = crate::api::schema::IntegrationTarget::SUPPORTED
         .into_iter()
         .map(crate::integration::integration_target_label)
         .collect();
-    values.extend_from_slice(crate::integration::EXPERIMENTAL_INTEGRATION_TARGET_LABELS);
+    if include_retired {
+        values.extend(
+            crate::api::schema::IntegrationTarget::RETIRED
+                .into_iter()
+                .map(crate::integration::integration_target_label),
+        );
+        values.push(crate::integration::RETIRED_LETTA_LABEL);
+    }
     values
 }
 
@@ -1585,24 +1593,43 @@ mod tests {
     #[test]
     fn spec_matches_all_integration_targets() {
         let cmd = super::command();
-        let install = command_path(&cmd, &["integration", "install"]);
-        let mut expected: Vec<String> = crate::api::schema::IntegrationTarget::ALL
-            .map(crate::integration::integration_target_label)
-            .map(str::to_string)
-            .to_vec();
-        expected.extend(
-            crate::integration::EXPERIMENTAL_INTEGRATION_TARGET_LABELS
-                .iter()
-                .map(|label| (*label).to_string()),
-        );
-        assert_eq!(
-            argument(install, "target")
+        let values = |path: &[&str]| {
+            argument(command_path(&cmd, path), "target")
                 .get_value_parser()
                 .possible_values()
                 .unwrap()
                 .map(|value| value.get_name().to_string())
-                .collect::<Vec<_>>(),
-            expected
+                .collect::<Vec<_>>()
+        };
+        let supported: Vec<String> = crate::api::schema::IntegrationTarget::SUPPORTED
+            .map(crate::integration::integration_target_label)
+            .map(str::to_string)
+            .to_vec();
+        assert_eq!(values(&["integration", "install"]), supported);
+
+        let mut uninstall = supported;
+        uninstall.extend(
+            crate::api::schema::IntegrationTarget::RETIRED
+                .map(crate::integration::integration_target_label)
+                .map(str::to_string),
+        );
+        uninstall.push(crate::integration::RETIRED_LETTA_LABEL.to_string());
+        assert_eq!(values(&["integration", "uninstall"]), uninstall);
+    }
+
+    #[test]
+    fn supported_and_retired_integration_targets_partition_all() {
+        use crate::api::schema::IntegrationTarget;
+        for target in IntegrationTarget::ALL {
+            assert_ne!(
+                IntegrationTarget::SUPPORTED.contains(&target),
+                IntegrationTarget::RETIRED.contains(&target),
+                "{target:?}"
+            );
+        }
+        assert_eq!(
+            IntegrationTarget::SUPPORTED.len() + IntegrationTarget::RETIRED.len(),
+            IntegrationTarget::ALL.len()
         );
     }
 

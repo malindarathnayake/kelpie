@@ -7,13 +7,11 @@ mod env;
 mod file_ops;
 mod opencode_config;
 mod registry;
+mod retired;
 mod targets;
 mod types;
-mod version;
 
-pub(crate) use actions::{
-    install_experimental_letta, install_target, uninstall_experimental_letta, uninstall_target,
-};
+pub(crate) use actions::{install_target, uninstall_retired_letta, uninstall_target};
 #[cfg(test)]
 pub(crate) use env::integration_env_lock;
 pub(crate) use env::{
@@ -21,25 +19,22 @@ pub(crate) use env::{
     KELPIE_WORKSPACE_ID_ENV_VAR,
 };
 pub(crate) use registry::{
-    experimental_letta_integration_status, installed_integration_statuses,
-    integration_recommendations, integration_target_label, print_outdated_update_notice,
+    installed_integration_statuses, integration_recommendations, integration_target_label,
+    print_outdated_update_notice,
 };
-pub(crate) use types::{
-    ExperimentalIntegrationStatus, IntegrationRecommendation, IntegrationStatus,
-    IntegrationStatusKind,
+pub(crate) use retired::{
+    install_error as retired_install_error, installed_retired_integrations,
+    RetiredIntegrationStatus,
 };
+pub(crate) use types::{IntegrationRecommendation, IntegrationStatus, IntegrationStatusKind};
 
-/// CLI labels for experimental integrations that are intentionally not part of
-/// the frozen client endpoint `IntegrationTarget` enum. Empty this list once the
-/// agent registry provides first-class target registration.
-pub(crate) const EXPERIMENTAL_INTEGRATION_TARGET_LABELS: &[&str] = &["letta"];
+/// CLI label of the Letta integration removed in 0.3.5. It was never part of
+/// the frozen `IntegrationTarget` enum, so the CLI handles it by name.
+pub(crate) const RETIRED_LETTA_LABEL: &str = "letta";
 
 const PI_EXTENSION_INSTALL_NAME: &str = "kelpie-agent-state.ts";
 const PI_EXTENSION_ASSET: &str = include_str!("assets/pi/kelpie-agent-state.ts");
 const PI_INTEGRATION_VERSION: u32 = 9;
-const OMP_EXTENSION_INSTALL_NAME: &str = "kelpie-omp-agent-state.ts";
-const OMP_EXTENSION_ASSET: &str = include_str!("assets/omp/kelpie-agent-state.ts");
-const OMP_INTEGRATION_VERSION: u32 = 10;
 const CLAUDE_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
     "kelpie-agent-state.ps1"
 } else {
@@ -62,48 +57,6 @@ const CODEX_HOOK_ASSET: &str = if cfg!(windows) {
     include_str!("assets/codex/kelpie-agent-state.sh")
 };
 const CODEX_INTEGRATION_VERSION: u32 = 11;
-const KIMI_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "kelpie-agent-state.ps1"
-} else {
-    "kelpie-agent-state.sh"
-};
-const KIMI_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/kimi/kelpie-agent-state.ps1")
-} else {
-    include_str!("assets/kimi/kelpie-agent-state.sh")
-};
-const KIMI_INTEGRATION_VERSION: u32 = 9;
-const KIMI_CONFIG_BLOCK_BEGIN: &str = "# >>> kelpie kimi integration";
-const KIMI_CONFIG_BLOCK_END: &str = "# <<< kelpie kimi integration";
-const KIMI_MIN_VERSION: &str = "0.14.0";
-const KIMI_ASK_USER_QUESTION_MATCHER: &str = "^AskUserQuestion$";
-const KIMI_OTHER_TOOL_MATCHER: &str = "^(?!AskUserQuestion$).*$";
-const KIMI_HOOK_EVENTS: [(&str, Option<&str>, &str); 12] = [
-    ("SessionStart", None, "session"),
-    ("UserPromptSubmit", None, "working"),
-    ("PreToolUse", Some(KIMI_OTHER_TOOL_MATCHER), "working"),
-    (
-        "PreToolUse",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "blocked",
-    ),
-    (
-        "PostToolUse",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "working",
-    ),
-    (
-        "PostToolUseFailure",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "working",
-    ),
-    ("SubagentStart", None, "working"),
-    ("PreCompact", None, "working"),
-    ("PermissionRequest", None, "blocked"),
-    ("PermissionResult", None, "working"),
-    ("Stop", None, "idle"),
-    ("Interrupt", None, "idle"),
-];
 const COPILOT_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
     "kelpie-agent-state.ps1"
 } else {
@@ -127,56 +80,6 @@ const COPILOT_REMOVED_LIFECYCLE_HOOK_EVENTS: [&str; 9] = [
     "notification",
     "sessionStart",
 ];
-const DEVIN_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "kelpie-agent-state.ps1"
-} else {
-    "kelpie-agent-state.sh"
-};
-const DEVIN_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/devin/kelpie-agent-state.ps1")
-} else {
-    include_str!("assets/devin/kelpie-agent-state.sh")
-};
-const DEVIN_INTEGRATION_VERSION: u32 = 4;
-const DEVIN_HOOK_EVENTS: [(&str, &str); 6] = [
-    ("SessionStart", "session"),
-    ("UserPromptSubmit", "session"),
-    ("PreToolUse", "session"),
-    ("PostToolUse", "session"),
-    ("PermissionRequest", "session"),
-    ("Stop", "session"),
-];
-const DEVIN_REMOVED_LIFECYCLE_HOOK_EVENTS: [(&str, &str); 6] = [
-    ("UserPromptSubmit", "working"),
-    ("PreToolUse", "working"),
-    ("PostToolUse", "working"),
-    ("PermissionRequest", "blocked"),
-    ("Stop", "idle"),
-    ("SessionEnd", "release"),
-];
-const DROID_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "kelpie-agent-state.ps1"
-} else {
-    "kelpie-agent-state.sh"
-};
-const DROID_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/droid/kelpie-agent-state.ps1")
-} else {
-    include_str!("assets/droid/kelpie-agent-state.sh")
-};
-const DROID_INTEGRATION_VERSION: u32 = 5;
-const DROID_HOOK_EVENTS: [(&str, &str); 1] = [("SessionStart", "session")];
-const DROID_REMOVED_LIFECYCLE_HOOK_EVENTS: [(&str, &str); 9] = [
-    ("SessionStart", "idle"),
-    ("UserPromptSubmit", "working"),
-    ("PreToolUse", "working"),
-    ("PostToolUse", "working"),
-    ("Notification", "blocked"),
-    ("Stop", "idle"),
-    ("SubagentStop", "working"),
-    ("PreCompact", "working"),
-    ("SessionEnd", "release"),
-];
 const OPENCODE_PLUGIN_INSTALL_NAME: &str = "kelpie-agent-state.js";
 const OPENCODE_PLUGIN_ASSET: &str = include_str!("assets/opencode/kelpie-agent-state.js");
 const OPENCODE_TUI_PLUGIN_INSTALL_NAME: &str = "kelpie-tui-session.js";
@@ -186,27 +89,12 @@ const OPENCODE_V2_TUI_PLUGIN_DIR: &str = "kelpie-opencode";
 const OPENCODE_V2_TUI_PLUGIN_SPEC: &str = "./kelpie-opencode";
 const OPENCODE_V2_TUI_PLUGIN_ASSET: &str = include_str!("assets/opencode/tui.js");
 const OPENCODE_INTEGRATION_VERSION: u32 = 13;
-const KILO_PLUGIN_INSTALL_NAME: &str = "kelpie-agent-state.js";
-const KILO_PLUGIN_ASSET: &str = include_str!("assets/kilo/kelpie-agent-state.js");
-const KILO_INTEGRATION_VERSION: u32 = 4;
 const HERMES_PLUGIN_INSTALL_NAME: &str = "kelpie-agent-state";
 const HERMES_PLUGIN_MANIFEST_INSTALL_NAME: &str = "plugin.yaml";
 const HERMES_PLUGIN_INIT_INSTALL_NAME: &str = "__init__.py";
 const HERMES_PLUGIN_MANIFEST_ASSET: &str = include_str!("assets/hermes/plugin.yaml");
 const HERMES_PLUGIN_INIT_ASSET: &str = include_str!("assets/hermes/__init__.py");
 const HERMES_INTEGRATION_VERSION: u32 = 5;
-const QODERCLI_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "kelpie-agent-state.ps1"
-} else {
-    "kelpie-agent-state.sh"
-};
-const QODERCLI_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/qodercli/kelpie-agent-state.ps1")
-} else {
-    include_str!("assets/qodercli/kelpie-agent-state.sh")
-};
-const QODERCLI_INTEGRATION_VERSION: u32 = 5;
-const QODERCLI_HOOK_EVENTS: [(&str, &str); 1] = [("SessionStart", "session")];
 const QWEN_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
     "kelpie-agent-session.ps1"
 } else {
@@ -219,32 +107,6 @@ const QWEN_HOOK_ASSET: &str = if cfg!(windows) {
 };
 const QWEN_INTEGRATION_VERSION: u32 = 3;
 const QWEN_HOOK_EVENTS: [(&str, &str); 1] = [("SessionStart", "session")];
-const LETTA_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "kelpie-agent-session.ps1"
-} else {
-    "kelpie-agent-session.sh"
-};
-const LETTA_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/letta/kelpie-agent-session.ps1")
-} else {
-    include_str!("assets/letta/kelpie-agent-session.sh")
-};
-const LETTA_INTEGRATION_VERSION: u32 = 3;
-const LETTA_HOOK_TIMEOUT_MS: u64 = 10_000;
-const QODERCLI_REMOVED_LIFECYCLE_HOOK_EVENTS: [(&str, &str); 12] = [
-    ("SessionStart", "idle"),
-    ("UserPromptSubmit", "working"),
-    ("PreToolUse", "working"),
-    ("PostToolUse", "working"),
-    ("PostToolUseFailure", "working"),
-    ("SubagentStart", "working"),
-    ("SubagentStop", "working"),
-    ("PreCompact", "working"),
-    ("Notification", "blocked"),
-    ("PermissionRequest", "blocked"),
-    ("Stop", "idle"),
-    ("SessionEnd", "release"),
-];
 const CURSOR_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
     "kelpie-agent-state.ps1"
 } else {
@@ -292,33 +154,6 @@ const ANTIGRAVITY_CLI_HOOK_TIMEOUT_SEC: u64 = 10;
 const ANTIGRAVITY_CLI_HOOK_EVENTS: [(&str, &str); 2] =
     [("PreInvocation", "invocation"), ("Stop", "stop")];
 const INTEGRATION_VERSION_MARKER: &str = "KELPIE_INTEGRATION_VERSION=";
-const MASTRACODE_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
-    "kelpie-agent-state.ps1"
-} else {
-    "kelpie-agent-state.sh"
-};
-const MASTRACODE_HOOK_ASSET: &str = if cfg!(windows) {
-    include_str!("assets/mastracode/kelpie-agent-state.ps1")
-} else {
-    include_str!("assets/mastracode/kelpie-agent-state.sh")
-};
-const MASTRACODE_INTEGRATION_VERSION: u32 = 4;
-const MASTRACODE_HOOK_TIMEOUT_MS: u64 = 10_000;
-const MASTRACODE_REMOVED_HOOK_EVENTS: [(&str, &str); 2] =
-    [("SessionStart", "idle"), ("SessionEnd", "release")];
-const MASTRACODE_HOOK_EVENTS: [(&str, &str); 11] = [
-    ("SessionStart", "session"),
-    ("UserPromptSubmit", "working"),
-    ("AgentStart", "working"),
-    ("PreToolUse", "working"),
-    ("PermissionRequest", "blocked"),
-    ("PermissionResult", "working"),
-    ("SubagentStart", "working"),
-    ("SubagentEnd", "working"),
-    ("Interrupt", "idle"),
-    ("AgentEnd", "idle"),
-    ("Stop", "idle"),
-];
 const GROK_HOOK_INSTALL_NAME: &str = if cfg!(windows) {
     "kelpie-agent-state.ps1"
 } else {
@@ -331,8 +166,6 @@ const GROK_HOOK_ASSET: &str = if cfg!(windows) {
     include_str!("assets/grok/kelpie-agent-state.sh")
 };
 const GROK_INTEGRATION_VERSION: u32 = 4;
-
-pub(crate) const INSTALL_WARNING_PREFIX: &str = "warning:";
 
 #[cfg(test)]
 mod test_support;

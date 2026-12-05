@@ -10,12 +10,9 @@ pub(crate) const KELPIE_TAB_ID_ENV_VAR: &str = "KELPIE_TAB_ID";
 pub(crate) const KELPIE_WORKSPACE_ID_ENV_VAR: &str = "KELPIE_WORKSPACE_ID";
 
 pub(crate) const PI_CODING_AGENT_DIR_ENV_VAR: &str = "PI_CODING_AGENT_DIR";
-pub(crate) const OMP_CONFIG_DIR_ENV_VAR: &str = "PI_CONFIG_DIR";
 pub(crate) const CLAUDE_CONFIG_DIR_ENV_VAR: &str = "CLAUDE_CONFIG_DIR";
 pub(crate) const CODEX_HOME_ENV_VAR: &str = "CODEX_HOME";
-pub(crate) const KIMI_CODE_HOME_ENV_VAR: &str = "KIMI_CODE_HOME";
 pub(crate) const COPILOT_HOME_ENV_VAR: &str = "COPILOT_HOME";
-pub(crate) const QODERCLI_CONFIG_DIR_ENV_VAR: &str = "QODER_CONFIG_DIR";
 pub(crate) const QWEN_HOME_ENV_VAR: &str = "QWEN_HOME";
 pub(crate) const CURSOR_CONFIG_DIR_ENV_VAR: &str = "CURSOR_CONFIG_DIR";
 pub(crate) const ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR: &str = "ANTIGRAVITY_CLI_CONFIG_DIR";
@@ -43,22 +40,6 @@ pub(crate) fn pi_extension_dir() -> io::Result<PathBuf> {
     )
 }
 
-pub(crate) fn omp_extension_dir() -> io::Result<PathBuf> {
-    if let Some(value) =
-        std::env::var_os(PI_CODING_AGENT_DIR_ENV_VAR).filter(|value| !value.is_empty())
-    {
-        return expand_tilde_path(PathBuf::from(value)).map(|path| path.join("extensions"));
-    }
-
-    let config_dir = std::env::var_os(OMP_CONFIG_DIR_ENV_VAR)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| ".omp".into());
-    Ok(home_dir()?
-        .join(config_dir)
-        .join("agent")
-        .join("extensions"))
-}
-
 pub(crate) fn claude_dir() -> io::Result<PathBuf> {
     config_dir_from_env_or_home(CLAUDE_CONFIG_DIR_ENV_VAR, &[".claude"])
 }
@@ -67,29 +48,8 @@ pub(crate) fn codex_dir() -> io::Result<PathBuf> {
     config_dir_from_env_or_home(CODEX_HOME_ENV_VAR, &[".codex"])
 }
 
-pub(crate) fn kimi_dir() -> io::Result<PathBuf> {
-    config_dir_from_env_or_home(KIMI_CODE_HOME_ENV_VAR, &[".kimi-code"])
-}
-
 pub(crate) fn copilot_dir() -> io::Result<PathBuf> {
     config_dir_from_env_or_home(COPILOT_HOME_ENV_VAR, &[".copilot"])
-}
-
-pub(crate) fn devin_dir() -> io::Result<PathBuf> {
-    if let Some(value) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
-        return expand_tilde_path(PathBuf::from(value)).map(|path| path.join("devin"));
-    }
-
-    #[cfg(windows)]
-    if let Some(value) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(value).join("devin"));
-    }
-
-    Ok(home_dir()?.join(".config").join("devin"))
-}
-
-pub(crate) fn droid_dir() -> io::Result<PathBuf> {
-    Ok(home_dir()?.join(".factory"))
 }
 
 pub(crate) fn config_dir_from_env_or_home(
@@ -127,7 +87,7 @@ pub(crate) fn expand_tilde_path(path: PathBuf) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn xdg_config_dir() -> io::Result<PathBuf> {
+pub(crate) fn xdg_config_dir() -> io::Result<PathBuf> {
     match std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         Some(value) => Ok(PathBuf::from(value)),
         None => Ok(home_dir()?.join(".config")),
@@ -164,10 +124,6 @@ pub(crate) fn opencode_state_dir() -> io::Result<PathBuf> {
     Ok(home_dir()?.join(".local/state/opencode"))
 }
 
-pub(crate) fn kilo_dir() -> io::Result<PathBuf> {
-    Ok(xdg_config_dir()?.join("kilo"))
-}
-
 pub(crate) fn hermes_dir() -> io::Result<PathBuf> {
     if let Some(value) = std::env::var_os(HERMES_HOME_ENV_VAR).filter(|value| !value.is_empty()) {
         return expand_tilde_path(PathBuf::from(value));
@@ -196,24 +152,12 @@ pub(crate) fn hermes_plugin_dir() -> io::Result<PathBuf> {
         .join(super::HERMES_PLUGIN_INSTALL_NAME))
 }
 
-pub(crate) fn qodercli_dir() -> io::Result<PathBuf> {
-    config_dir_from_env_or_home(QODERCLI_CONFIG_DIR_ENV_VAR, &[".qoder"])
-}
-
 pub(crate) fn qwen_dir() -> io::Result<PathBuf> {
     config_dir_from_env_or_home(QWEN_HOME_ENV_VAR, &[".qwen"])
 }
 
-pub(crate) fn letta_dir() -> io::Result<PathBuf> {
-    Ok(home_dir()?.join(".letta"))
-}
-
 pub(crate) fn cursor_dir() -> io::Result<PathBuf> {
     config_dir_from_env_or_home(CURSOR_CONFIG_DIR_ENV_VAR, &[".cursor"])
-}
-
-pub(crate) fn mastracode_dir() -> io::Result<PathBuf> {
-    Ok(home_dir()?.join(".mastracode"))
 }
 
 pub(crate) fn antigravity_cli_dir() -> io::Result<PathBuf> {

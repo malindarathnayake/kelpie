@@ -46,80 +46,75 @@ pub enum Agent {
     Codex,
     Gemini,
     Cursor,
-    Devin,
     Antigravity,
     Cline,
-    Omp,
-    Mastracode,
     OpenCode,
     GithubCopilot,
-    Kimi,
     Kiro,
-    Droid,
     Amp,
     Grok,
     Hermes,
-    Kilo,
-    Qodercli,
     Qwen,
-    Letta,
-    Maki,
     Muse,
 }
 
 impl Agent {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 15] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
         Self::Gemini,
         Self::Cursor,
-        Self::Devin,
         Self::Antigravity,
         Self::Cline,
-        Self::Omp,
-        Self::Mastracode,
         Self::OpenCode,
         Self::GithubCopilot,
-        Self::Kimi,
         Self::Kiro,
-        Self::Droid,
         Self::Amp,
         Self::Grok,
         Self::Hermes,
-        Self::Kilo,
-        Self::Qodercli,
         Self::Qwen,
-        Self::Letta,
-        Self::Maki,
         Self::Muse,
     ];
 
-    pub const SCREEN_MANIFEST_AGENTS: [Self; 22] = [
+    pub const SCREEN_MANIFEST_AGENTS: [Self; 15] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
         Self::Gemini,
         Self::Cursor,
-        Self::Devin,
         Self::Antigravity,
         Self::Cline,
         Self::OpenCode,
         Self::GithubCopilot,
-        Self::Kimi,
         Self::Kiro,
-        Self::Droid,
         Self::Amp,
         Self::Grok,
         Self::Hermes,
-        Self::Kilo,
-        Self::Qodercli,
         Self::Qwen,
-        Self::Letta,
-        Self::Maki,
         Self::Muse,
     ];
 }
+
+/// Labels and aliases of the agents removed in Kelpie 0.3.5. Config entries
+/// that name one are dropped with a diagnostic instead of failing the config.
+pub(crate) const RETIRED_AGENT_LABELS: [&str; 15] = [
+    "letta",
+    "mastracode",
+    "maki",
+    "omp",
+    "kilo",
+    "kimi",
+    "devin",
+    "droid",
+    "qodercli",
+    "qoder",
+    "letta-code",
+    "kilo-code",
+    "kimi-code",
+    "devin-cli",
+    "mastra-code",
+];
 
 pub fn agent_label(agent: Agent) -> &'static str {
     match agent {
@@ -128,24 +123,15 @@ pub fn agent_label(agent: Agent) -> &'static str {
         Agent::Codex => "codex",
         Agent::Gemini => "gemini",
         Agent::Cursor => "cursor",
-        Agent::Devin => "devin",
         Agent::Antigravity => "agy",
         Agent::Cline => "cline",
-        Agent::Omp => "omp",
-        Agent::Mastracode => "mastracode",
         Agent::OpenCode => "opencode",
         Agent::GithubCopilot => "copilot",
-        Agent::Kimi => "kimi",
         Agent::Kiro => "kiro",
-        Agent::Droid => "droid",
         Agent::Amp => "amp",
         Agent::Grok => "grok",
         Agent::Hermes => "hermes",
-        Agent::Kilo => "kilo",
-        Agent::Qodercli => "qodercli",
         Agent::Qwen => "qwen",
-        Agent::Letta => "letta",
-        Agent::Maki => "maki",
         Agent::Muse => "muse",
     }
 }
@@ -163,24 +149,15 @@ pub fn interactive_agent_executable(agent: Agent) -> &'static str {
                 "cursor-agent"
             }
         }
-        Agent::Devin => "devin",
         Agent::Antigravity => "agy",
         Agent::Cline => "cline",
-        Agent::Omp => "omp",
-        Agent::Mastracode => "mastracode",
         Agent::OpenCode => "opencode",
         Agent::GithubCopilot => "copilot",
-        Agent::Kimi => "kimi",
         Agent::Kiro => "kiro-cli",
-        Agent::Droid => "droid",
         Agent::Amp => "amp",
         Agent::Grok => "grok",
         Agent::Hermes => "hermes",
-        Agent::Kilo => "kilo",
-        Agent::Qodercli => "qodercli",
         Agent::Qwen => "qwen",
-        Agent::Letta => "letta",
-        Agent::Maki => "maki",
         Agent::Muse => "muse",
     }
 }
@@ -203,24 +180,15 @@ fn lookup_agent(name: &str) -> Option<Agent> {
         "codex" => Some(Agent::Codex),
         "gemini" => Some(Agent::Gemini),
         "cursor" | "cursor-agent" => Some(Agent::Cursor),
-        "devin" | "devin-cli" | "devin cli" => Some(Agent::Devin),
         "agy" | "antigravity" | "antigravity-cli" => Some(Agent::Antigravity),
         "cline" | ".cline" => Some(Agent::Cline),
-        "omp" => Some(Agent::Omp),
-        "mastracode" | "mastra-code" | "mastra code" => Some(Agent::Mastracode),
         "opencode" | "opencode2" | "open-code" => Some(Agent::OpenCode),
         "copilot" | "github-copilot" | "ghcs" => Some(Agent::GithubCopilot),
-        "kimi" | "kimi-code" | "kimi code" => Some(Agent::Kimi),
         "kiro" | "kiro-cli" => Some(Agent::Kiro),
-        "droid" => Some(Agent::Droid),
         "amp" | "amp-local" => Some(Agent::Amp),
         "grok" | "grok-build" => Some(Agent::Grok),
         "hermes" | "hermes-agent" => Some(Agent::Hermes),
-        "kilo" | "kilo-code" | "kilo code" => Some(Agent::Kilo),
-        "qodercli" | "qoderclicn" | "qoder" | "qodercn" => Some(Agent::Qodercli),
         "qwen" | "qwen-code" | "qwen code" => Some(Agent::Qwen),
-        "letta" | "letta-code" | "letta code" => Some(Agent::Letta),
-        "maki" => Some(Agent::Maki),
         "muse" | "muse-code" | "muse-cli" => Some(Agent::Muse),
         _ if is_muse_versioned_binary(name) => Some(Agent::Muse),
         _ => None,
@@ -261,9 +229,7 @@ pub fn identify_agent_process_in_job(
     {
         let candidate = normalized_process_name(process);
         if let Some(agent) = identify_agent(&candidate) {
-            if agent != Agent::Letta || is_interactive_letta_process(process) {
-                return Some((agent, candidate, process.pid));
-            }
+            return Some((agent, candidate, process.pid));
         }
     }
 
@@ -274,9 +240,6 @@ pub fn identify_agent_process_in_job(
         let Some(agent) = identify_agent(&candidate) else {
             continue;
         };
-        if agent == Agent::Letta && !is_interactive_letta_process(process) {
-            continue;
-        }
         let score = process_priority(process, &candidate);
 
         match &best {
@@ -330,22 +293,14 @@ pub fn detect_agent_with_osc(
 pub(crate) fn full_lifecycle_hook_authority(source: &str, agent_label: &str) -> bool {
     matches!(
         (source, agent_label),
-        ("kelpie:pi", "pi")
-            | ("kelpie:omp", "omp")
-            | ("kelpie:mastracode", "mastracode")
-            | ("kelpie:opencode", "opencode")
-            | ("kelpie:kilo", "kilo")
-            | ("kelpie:kimi", "kimi")
+        ("kelpie:pi", "pi") | ("kelpie:opencode", "opencode")
     )
 }
 
 pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str) -> bool {
     matches!(
         (source, agent_label),
-        ("kelpie:hermes", "hermes")
-            | ("kelpie:qwen", "qwen")
-            | ("kelpie:letta", "letta")
-            | ("kelpie:antigravity_cli", "agy")
+        ("kelpie:hermes", "hermes") | ("kelpie:qwen", "qwen") | ("kelpie:antigravity_cli", "agy")
     )
 }
 
@@ -402,7 +357,7 @@ fn normalized_process_name(process: &crate::platform::ForegroundProcess) -> Stri
             {
                 if matches!(
                     identify_agent(&wrapped_agent),
-                    Some(Agent::Qwen | Agent::Cline | Agent::Letta)
+                    Some(Agent::Qwen | Agent::Cline)
                 ) {
                     return wrapped_agent;
                 }
@@ -730,24 +685,6 @@ fn agent_name_from_known_package_path(path: &str) -> Option<String> {
     ]) {
         return Some(agent_label(Agent::Pi).to_string());
     }
-    if ends_with(&[
-        "node_modules",
-        "@oh-my-pi",
-        "pi-coding-agent",
-        "dist",
-        "cli.js",
-    ]) {
-        return Some(agent_label(Agent::Omp).to_string());
-    }
-    if ends_with(&[
-        "node_modules",
-        "@moonshot-ai",
-        "kimi-code",
-        "dist",
-        "main.mjs",
-    ]) {
-        return Some(agent_label(Agent::Kimi).to_string());
-    }
 
     let components: Vec<String> = raw_components
         .into_iter()
@@ -758,123 +695,7 @@ fn agent_name_from_known_package_path(path: &str) -> Option<String> {
             return Some(agent_label(Agent::Qwen).to_string());
         }
     }
-    for window in components.windows(4) {
-        if window == ["node_modules", "mastracode", "dist", "cli"] {
-            return Some(agent_label(Agent::Mastracode).to_string());
-        }
-        if window == ["node_modules", "@letta-ai", "letta-code", "letta"] {
-            return Some(agent_label(Agent::Letta).to_string());
-        }
-    }
     None
-}
-
-fn letta_entrypoint_index(argv: &[String]) -> Option<usize> {
-    let is_letta =
-        |arg: &str| agent_name_from_path_token(arg).as_deref() == Some(agent_label(Agent::Letta));
-    if argv.first().is_some_and(|arg| is_letta(arg)) {
-        return Some(0);
-    }
-
-    let runtime = argv
-        .first()
-        .map(|arg| normalized_agent_lookup_name(path_basename(arg)))?;
-    if !matches!(runtime.as_str(), "node" | "bun") {
-        return None;
-    }
-
-    let mut index = 1;
-    while let Some(arg) = argv.get(index) {
-        if arg == "--" {
-            return argv
-                .get(index + 1)
-                .is_some_and(|arg| is_letta(arg))
-                .then_some(index + 1);
-        }
-        if flag_matches(arg, &["-e", "--eval", "-p", "--print"]) {
-            return None;
-        }
-        if arg.starts_with('-') {
-            index += if option_takes_value(arg) { 2 } else { 1 };
-            continue;
-        }
-        return is_letta(arg).then_some(index);
-    }
-    None
-}
-
-fn letta_first_arg_after_backend_selection(args: &[String]) -> Option<&str> {
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--backend" {
-            let _ = args.next();
-            continue;
-        }
-        if arg.starts_with("--backend=") {
-            continue;
-        }
-        return Some(arg);
-    }
-    None
-}
-
-fn is_interactive_letta_process(process: &crate::platform::ForegroundProcess) -> bool {
-    let parsed_cmdline;
-    let argv = if let Some(argv) = process.argv.as_deref() {
-        argv
-    } else {
-        parsed_cmdline = process
-            .cmdline
-            .as_deref()
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(|arg| arg.trim_matches(|ch| matches!(ch, '\'' | '"')).to_string())
-            .collect::<Vec<_>>();
-        if parsed_cmdline.is_empty() {
-            return true;
-        }
-        &parsed_cmdline
-    };
-
-    let cli_args = letta_entrypoint_index(argv)
-        .map(|index| &argv[index + 1..])
-        .unwrap_or(argv);
-
-    if cli_args.iter().any(|arg| {
-        let option = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        matches!(
-            option,
-            "-p" | "--print"
-                | "--prompt"
-                | "--json"
-                | "--stream-json"
-                | "--run"
-                | "--disable-memory-guard"
-                | "--output-format"
-                | "--input-format"
-                | "--include-partial-messages"
-                | "--from-agent"
-                | "--environment"
-                | "--env"
-                | "--pre-load-skills"
-                | "--tags"
-                | "--ephemeral"
-                | "--stateless"
-                | "--max-turns"
-                | "--memfs-startup"
-                | "-h"
-                | "--help"
-                | "-v"
-                | "--version"
-                | "--info"
-                | "--update"
-                | "--upgrade"
-        )
-    }) {
-        return false;
-    }
-
-    letta_first_arg_after_backend_selection(cli_args).is_none_or(|arg| arg.starts_with('-'))
 }
 
 fn resolved_agent_name_from_path_token(token: &str) -> Option<String> {
@@ -995,20 +816,13 @@ mod tests {
         assert_eq!(identify_agent("gemini"), Some(Agent::Gemini));
         assert_eq!(identify_agent("cursor"), Some(Agent::Cursor));
         assert_eq!(identify_agent("cursor-agent"), Some(Agent::Cursor));
-        assert_eq!(identify_agent("devin"), Some(Agent::Devin));
-        assert_eq!(identify_agent("devin-cli"), Some(Agent::Devin));
         assert_eq!(identify_agent("agy"), Some(Agent::Antigravity));
         assert_eq!(identify_agent("antigravity-cli"), Some(Agent::Antigravity));
         assert_eq!(identify_agent("cline"), Some(Agent::Cline));
-        assert_eq!(identify_agent("omp"), Some(Agent::Omp));
-        assert_eq!(identify_agent("mastracode"), Some(Agent::Mastracode));
-        assert_eq!(identify_agent("mastra-code"), Some(Agent::Mastracode));
         assert_eq!(identify_agent("opencode"), Some(Agent::OpenCode));
         assert_eq!(identify_agent("opencode.exe"), Some(Agent::OpenCode));
         assert_eq!(identify_agent("opencode2"), Some(Agent::OpenCode));
         assert_eq!(identify_agent("opencode2.exe"), Some(Agent::OpenCode));
-        assert_eq!(identify_agent("kimi"), Some(Agent::Kimi));
-        assert_eq!(identify_agent("Kimi Code"), Some(Agent::Kimi));
         assert_eq!(identify_agent("kiro"), Some(Agent::Kiro));
         assert_eq!(identify_agent("kiro-cli"), Some(Agent::Kiro));
         assert_eq!(identify_agent("copilot"), Some(Agent::GithubCopilot));
@@ -1017,13 +831,8 @@ mod tests {
         assert_eq!(identify_agent("grok-build"), Some(Agent::Grok));
         assert_eq!(identify_agent("hermes"), Some(Agent::Hermes));
         assert_eq!(identify_agent("hermes-agent"), Some(Agent::Hermes));
-        assert_eq!(identify_agent("kilo"), Some(Agent::Kilo));
-        assert_eq!(identify_agent("kilo-code"), Some(Agent::Kilo));
         assert_eq!(identify_agent("qwen"), Some(Agent::Qwen));
         assert_eq!(identify_agent("Qwen Code"), Some(Agent::Qwen));
-        assert_eq!(identify_agent("letta"), Some(Agent::Letta));
-        assert_eq!(identify_agent("Letta Code"), Some(Agent::Letta));
-        assert_eq!(identify_agent("maki"), Some(Agent::Maki));
         assert_eq!(identify_agent("muse"), Some(Agent::Muse));
         assert_eq!(identify_agent("muse-code"), Some(Agent::Muse));
         assert_eq!(identify_agent("muse-cli"), Some(Agent::Muse));
@@ -1044,15 +853,10 @@ mod tests {
         assert_eq!(parse_agent_label("pi"), Some(Agent::Pi));
         assert_eq!(parse_agent_label("claude"), Some(Agent::Claude));
         assert_eq!(parse_agent_label("cursor-agent"), Some(Agent::Cursor));
-        assert_eq!(parse_agent_label("devin-cli"), Some(Agent::Devin));
         assert_eq!(parse_agent_label("agy"), Some(Agent::Antigravity));
         assert_eq!(parse_agent_label("antigravity"), Some(Agent::Antigravity));
-        assert_eq!(parse_agent_label("omp"), Some(Agent::Omp));
-        assert_eq!(parse_agent_label("mastracode"), Some(Agent::Mastracode));
-        assert_eq!(parse_agent_label("mastra code"), Some(Agent::Mastracode));
         assert_eq!(parse_agent_label("opencode.exe"), Some(Agent::OpenCode));
         assert_eq!(parse_agent_label("copilot"), Some(Agent::GithubCopilot));
-        assert_eq!(parse_agent_label("kimi-code"), Some(Agent::Kimi));
         assert_eq!(
             parse_agent_label("github-copilot"),
             Some(Agent::GithubCopilot)
@@ -1062,9 +866,6 @@ mod tests {
         assert_eq!(parse_agent_label("grok-build"), Some(Agent::Grok));
         assert_eq!(parse_agent_label("hermes-agent"), Some(Agent::Hermes));
         assert_eq!(parse_agent_label("qwen-code"), Some(Agent::Qwen));
-        assert_eq!(parse_agent_label("letta-code"), Some(Agent::Letta));
-        assert_eq!(parse_agent_label("maki"), Some(Agent::Maki));
-        assert_eq!(parse_agent_label("kilo-code"), Some(Agent::Kilo));
     }
 
     #[test]
@@ -1091,24 +892,15 @@ mod tests {
                     "cursor-agent"
                 },
             ),
-            (Agent::Devin, "devin"),
             (Agent::Antigravity, "agy"),
             (Agent::Cline, "cline"),
-            (Agent::Omp, "omp"),
-            (Agent::Mastracode, "mastracode"),
             (Agent::OpenCode, "opencode"),
             (Agent::GithubCopilot, "copilot"),
-            (Agent::Kimi, "kimi"),
             (Agent::Kiro, "kiro-cli"),
-            (Agent::Droid, "droid"),
             (Agent::Amp, "amp"),
             (Agent::Grok, "grok"),
             (Agent::Hermes, "hermes"),
-            (Agent::Kilo, "kilo"),
-            (Agent::Qodercli, "qodercli"),
             (Agent::Qwen, "qwen"),
-            (Agent::Letta, "letta"),
-            (Agent::Maki, "maki"),
             (Agent::Muse, "muse"),
         ];
         assert_eq!(expected.len(), Agent::ALL.len());
@@ -1126,26 +918,50 @@ mod tests {
     }
 
     #[test]
-    fn mastracode_is_hook_authority_without_screen_manifest() {
-        assert!(full_lifecycle_hook_authority(
-            "kelpie:mastracode",
-            "mastracode"
-        ));
-        assert!(!Agent::SCREEN_MANIFEST_AGENTS.contains(&Agent::Mastracode));
-    }
-
-    #[test]
     fn session_identity_integrations_leave_state_to_screen_detection() {
         for (source, label, agent) in [
             ("kelpie:hermes", "hermes", Agent::Hermes),
             ("kelpie:qwen", "qwen", Agent::Qwen),
-            ("kelpie:letta", "letta", Agent::Letta),
             ("kelpie:antigravity_cli", "agy", Agent::Antigravity),
         ] {
             assert!(!full_lifecycle_hook_authority(source, label));
             assert!(session_identity_only_integration(source, label));
             assert!(Agent::SCREEN_MANIFEST_AGENTS.contains(&agent));
         }
+    }
+
+    #[test]
+    fn agents_cut_in_0_3_5_are_not_identified() {
+        for name in [
+            "letta",
+            "letta-code",
+            "mastracode",
+            "maki",
+            "omp",
+            "kilo",
+            "kilo-code",
+            "kimi",
+            "kimi-code",
+            "devin",
+            "devin-cli",
+            "droid",
+            "qodercli",
+            "qoder",
+        ] {
+            assert_eq!(identify_agent(name), None, "{name}");
+        }
+        let omp_package = crate::platform::ForegroundJob {
+            process_group_id: 123,
+            processes: vec![foreground_process(
+                123,
+                "bun.exe",
+                &[
+                    "bun.exe",
+                    r"C:\Users\kelpie\AppData\Roaming\npm\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js",
+                ],
+            )],
+        };
+        assert_eq!(identify_agent_in_job(&omp_package), None);
     }
 
     #[test]
@@ -1168,7 +984,7 @@ mod tests {
         assert_eq!(identify_agent("Pi"), Some(Agent::Pi));
         assert_eq!(identify_agent("CLAUDE"), Some(Agent::Claude));
         assert_eq!(identify_agent("Codex"), Some(Agent::Codex));
-        assert_eq!(identify_agent("Devin"), Some(Agent::Devin));
+        assert_eq!(identify_agent("Qwen"), Some(Agent::Qwen));
     }
 
     #[test]
@@ -1285,80 +1101,6 @@ mod tests {
             assert_eq!(identify_agent_in_job(&job), None);
         }
         assert_eq!(identify_agent("MainThread"), None);
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_interactive_letta_entrypoints() {
-        for argv in [
-            vec!["letta", "--backend", "local"],
-            vec![
-                "node",
-                "/home/user/project/node_modules/.bin/letta",
-                "--conversation",
-                "conversation-id",
-            ],
-            vec![
-                "node.exe",
-                r"C:\Users\user\AppData\Roaming\npm\node_modules\@letta-ai\letta-code\letta.js",
-                "--agent",
-                "agent-id",
-            ],
-        ] {
-            let job = crate::platform::ForegroundJob {
-                process_group_id: 123,
-                processes: vec![foreground_process(123, "MainThread", &argv)],
-            };
-
-            assert_eq!(
-                identify_agent_in_job(&job),
-                Some((Agent::Letta, "letta".to_string()))
-            );
-        }
-    }
-
-    #[test]
-    fn identify_agent_in_job_ignores_noninteractive_letta_processes() {
-        for args in [
-            vec!["--prompt", "hello"],
-            vec!["--output-format", "json"],
-            vec!["--input-format=stream-json"],
-            vec!["--ephemeral"],
-            vec!["--max-turns=1"],
-            vec!["server"],
-            vec!["--backend", "local", "server"],
-            vec!["fix this bug"],
-            vec!["agents", "list"],
-            vec!["version"],
-        ] {
-            let mut argv = vec!["node", "/home/user/project/node_modules/.bin/letta"];
-            argv.extend(args);
-            let job = crate::platform::ForegroundJob {
-                process_group_id: 123,
-                processes: vec![foreground_process(123, "MainThread", &argv)],
-            };
-
-            assert_eq!(identify_agent_in_job(&job), None, "argv: {argv:?}");
-        }
-
-        let unrelated = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
-                "node",
-                &["node", "/tmp/server.js", "letta"],
-            )],
-        };
-        assert_eq!(identify_agent_in_job(&unrelated), None);
-
-        let source_checkout = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
-                "node",
-                &["node", "/home/user/src/letta-code/letta/build.js"],
-            )],
-        };
-        assert_eq!(identify_agent_in_job(&source_checkout), None);
     }
 
     #[test]
@@ -1688,12 +1430,12 @@ mod tests {
     }
 
     #[test]
-    fn identify_agent_in_job_detects_bun_wrapped_omp() {
+    fn identify_agent_in_job_detects_bun_wrapped_pi() {
         for (runtime, script) in [
-            ("bun", "/home/can/.bun/bin/omp"),
+            ("bun", "/home/can/.bun/bin/pi"),
             (
                 "bun.exe",
-                r"C:\Users\kelpie\AppData\Roaming\npm\node_modules\@oh-my-pi\pi-coding-agent\dist\cli.js",
+                r"C:\Users\kelpie\AppData\Roaming\npm\node_modules\@earendil-works\pi-coding-agent\dist\cli.js",
             ),
         ] {
             let job = crate::platform::ForegroundJob {
@@ -1702,7 +1444,7 @@ mod tests {
             };
             assert_eq!(
                 identify_agent_in_job(&job),
-                Some((Agent::Omp, "omp".to_string())),
+                Some((Agent::Pi, "pi".to_string())),
                 "script: {script}"
             );
         }
@@ -1761,46 +1503,6 @@ mod tests {
         assert_eq!(
             identify_agent_in_job(&job),
             Some((Agent::Pi, "pi".to_string()))
-        );
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_node_wrapped_mastracode_package_cli() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
-                "node.exe",
-                &[
-                    "node.exe",
-                    "C:\\Users\\kelpie\\AppData\\Roaming\\npm\\node_modules\\mastracode\\dist\\cli.js",
-                ],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::Mastracode, "mastracode".to_string()))
-        );
-    }
-
-    #[test]
-    fn identify_agent_in_job_detects_node_wrapped_kimi_package_cli() {
-        let job = crate::platform::ForegroundJob {
-            process_group_id: 123,
-            processes: vec![foreground_process(
-                123,
-                "node.exe",
-                &[
-                    r"C:\Program Files\nodejs\node.exe",
-                    r"C:\repro-3317-kimi-prefix\node_modules\@moonshot-ai\kimi-code\dist\main.mjs",
-                ],
-            )],
-        };
-
-        assert_eq!(
-            identify_agent_in_job(&job),
-            Some((Agent::Kimi, "kimi".to_string()))
         );
     }
 

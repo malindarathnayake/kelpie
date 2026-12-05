@@ -4094,7 +4094,7 @@ mod tests {
     }
 
     #[test]
-    fn devin_state_report_refreshes_session_without_overriding_screen_state() {
+    fn copilot_state_report_refreshes_session_without_overriding_screen_state() {
         let mut state = app_with_workspaces(&["active"]);
         let pane_id = *state.workspaces[0].panes.keys().next().unwrap();
         let terminal_id = state.workspaces[0]
@@ -4106,7 +4106,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::StateChanged {
             pane_id,
-            agent: Some(Agent::Devin),
+            agent: Some(Agent::GithubCopilot),
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
@@ -4115,12 +4115,12 @@ mod tests {
         });
         state.handle_app_event(AppEvent::HookStateReported {
             pane_id,
-            source: "kelpie:devin".into(),
-            agent_label: "devin".into(),
+            source: "kelpie:copilot".into(),
+            agent_label: "copilot".into(),
             state: AgentState::Working,
             message: None,
             seq: Some(1),
-            session_ref: crate::agent_resume::AgentSessionRef::id("devin-session"),
+            session_ref: crate::agent_resume::AgentSessionRef::id("copilot-session"),
         });
 
         let terminal = state.terminals.get(&terminal_id).unwrap();
@@ -4238,7 +4238,7 @@ mod tests {
 
         state.handle_app_event(AppEvent::StateChanged {
             pane_id: bg_pane_id,
-            agent: Some(Agent::Droid),
+            agent: Some(Agent::Codex),
             state: AgentState::Idle,
             visible_blocker: false,
             visible_working: false,
@@ -4248,7 +4248,7 @@ mod tests {
 
         let toast = state.toast.as_ref().unwrap();
         assert_eq!(toast.kind, ToastKind::Finished);
-        assert_eq!(toast.title, "droid finished");
+        assert_eq!(toast.title, "codex finished");
         assert_eq!(toast.context, "background · 2");
         let target = toast.target.as_ref().expect("toast target");
         assert_eq!(&target.workspace_id, &state.workspaces[1].id);

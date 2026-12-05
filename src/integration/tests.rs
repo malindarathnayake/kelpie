@@ -7,13 +7,12 @@ use super::targets::*;
 #[cfg(windows)]
 use super::test_support::symlink_file;
 use super::types::*;
-use super::version::*;
 use super::*;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 #[test]
 fn windows_powershell_encoded_hook_command_preserves_script_invocation() {
@@ -49,136 +48,24 @@ fn windows_antigravity_cli_hook_command_uses_encoded_powershell() {
     );
 }
 
-#[test]
-fn extract_version_triple_parses_common_outputs() {
-    assert_eq!(extract_version_triple("0.14.0"), Some((0, 14, 0)));
-    assert_eq!(extract_version_triple("v1.2.3"), Some((1, 2, 3)));
-    assert_eq!(
-        extract_version_triple("kimi-code 0.14.0 (linux/x64)"),
-        Some((0, 14, 0))
-    );
-    assert_eq!(extract_version_triple("0.14"), Some((0, 14, 0)));
-    assert_eq!(extract_version_triple("0.14.1-beta.2"), Some((0, 14, 1)));
-    assert_eq!(extract_version_triple("no version here"), None);
-    assert_eq!(extract_version_triple(""), None);
-}
-
-#[test]
-fn extract_version_triple_orders_versions() {
-    let old = extract_version_triple("0.12.1").unwrap();
-    let min = extract_version_triple(KIMI_MIN_VERSION).unwrap();
-    let new = extract_version_triple("0.15.0").unwrap();
-    assert!(old < min);
-    assert!(min <= min);
-    assert!(min < new);
-}
-
-#[test]
-fn agent_version_requirement_only_set_for_kimi() {
-    let requirement = agent_version_requirement(crate::api::schema::IntegrationTarget::Kimi)
-        .expect("kimi must have a version requirement");
-    assert_eq!(requirement.binary, "kimi");
-    assert_eq!(requirement.min_version, KIMI_MIN_VERSION);
-    assert!(agent_version_requirement(crate::api::schema::IntegrationTarget::Claude).is_none());
-    assert!(agent_version_requirement(crate::api::schema::IntegrationTarget::Codex).is_none());
-}
-
-#[test]
-fn enforce_agent_version_warns_when_binary_missing() {
-    let requirement = AgentVersionRequirement {
-        label: "kimi code",
-        binary: "kelpie-test-binary-that-does-not-exist",
-        args: &["--version"],
-        min_version: "0.14.0",
-    };
-    let warning = enforce_agent_version(&requirement)
-        .expect("missing binary must not fail the install")
-        .expect("missing binary must produce a warning");
-    assert!(warning.contains("could not run"));
-    assert!(warning.contains("0.14.0"));
-}
-
-#[cfg(unix)]
-#[test]
-fn enforce_agent_version_rejects_old_version() {
-    let requirement = AgentVersionRequirement {
-        label: "kimi code",
-        binary: "echo",
-        args: &["0.12.1"],
-        min_version: "0.14.0",
-    };
-    let err = enforce_agent_version(&requirement).expect_err("old version must fail the install");
-    let message = err.to_string();
-    assert!(message.contains("0.12.1"));
-    assert!(message.contains("0.14.0"));
-    assert!(message.contains("upgrade"));
-}
-
-#[cfg(unix)]
-#[test]
-fn enforce_agent_version_accepts_current_version() {
-    let requirement = AgentVersionRequirement {
-        label: "kimi code",
-        binary: "echo",
-        args: &["0.14.0"],
-        min_version: "0.14.0",
-    };
-    let result =
-        enforce_agent_version(&requirement).expect("matching version must not fail the install");
-    assert!(result.is_none(), "matching version must not warn");
-}
-
 fn clear_integration_path_env() {
     std::env::remove_var(PI_CODING_AGENT_DIR_ENV_VAR);
-    std::env::remove_var(OMP_CONFIG_DIR_ENV_VAR);
+    std::env::remove_var(super::retired::OMP_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(CLAUDE_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(CODEX_HOME_ENV_VAR);
     std::env::remove_var(COPILOT_HOME_ENV_VAR);
-    std::env::remove_var(KIMI_CODE_HOME_ENV_VAR);
+    std::env::remove_var(super::retired::KIMI_CODE_HOME_ENV_VAR);
     std::env::remove_var("OPENCODE_CONFIG_DIR");
     std::env::remove_var("XDG_CONFIG_HOME");
     std::env::remove_var("XDG_STATE_HOME");
     #[cfg(windows)]
     std::env::remove_var("APPDATA");
-    std::env::remove_var(QODERCLI_CONFIG_DIR_ENV_VAR);
+    std::env::remove_var(super::retired::QODERCLI_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(QWEN_HOME_ENV_VAR);
     std::env::remove_var(CURSOR_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(GROK_CONFIG_DIR_ENV_VAR);
     std::env::remove_var(GROK_HOME_ENV_VAR);
-}
-
-fn kimi_hook_command(hook_path: &Path, action: &str) -> String {
-    hook_command(hook_path, Some(action))
-}
-
-fn kimi_config_hooks(config: &str) -> Vec<toml::Value> {
-    let parsed: toml::Value = toml::from_str(config).unwrap();
-    parsed
-        .get("hooks")
-        .and_then(toml::Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn assert_kimi_hook(
-    config: &str,
-    hook_path: &Path,
-    event: &str,
-    matcher: Option<&str>,
-    action: &str,
-) {
-    let command = kimi_hook_command(hook_path, action);
-    let hooks = kimi_config_hooks(config);
-    assert!(
-        hooks.iter().any(|hook| {
-            hook.get("event").and_then(toml::Value::as_str) == Some(event)
-                && hook.get("matcher").and_then(toml::Value::as_str) == matcher
-                && hook.get("command").and_then(toml::Value::as_str) == Some(command.as_str())
-                && hook.get("timeout").and_then(toml::Value::as_integer) == Some(10)
-        }),
-        "missing kimi hook for {event} ({matcher:?}) -> {action}"
-    );
 }
 
 fn unique_base() -> PathBuf {
@@ -221,56 +108,25 @@ fn home_dir_uses_userprofile_when_home_is_missing() {
 
 #[cfg(windows)]
 #[test]
-fn windows_devin_dir_uses_appdata_without_xdg_override() {
-    let previous_appdata;
-    {
-        let _lock = integration_env_lock();
-        previous_appdata = std::env::var_os("APPDATA");
-        let previous_xdg = std::env::var_os("XDG_CONFIG_HOME");
-        let base = unique_base();
-        let appdata = base.join("appdata");
-        let xdg = base.join("xdg");
-        std::env::set_var("APPDATA", &appdata);
-
-        assert_eq!(devin_dir().unwrap(), appdata.join("devin"));
-
-        std::env::set_var("XDG_CONFIG_HOME", &xdg);
-        assert_eq!(devin_dir().unwrap(), xdg.join("devin"));
-
-        if let Some(value) = previous_xdg {
-            std::env::set_var("XDG_CONFIG_HOME", value);
-        } else {
-            std::env::remove_var("XDG_CONFIG_HOME");
-        }
-    }
-    {
-        let _lock = integration_env_lock();
-        assert_eq!(std::env::var_os("APPDATA"), previous_appdata);
-    }
-}
-
-#[cfg(windows)]
-#[test]
 fn windows_supports_portable_integrations() {
     use crate::api::schema::IntegrationTarget;
 
     assert!(integration_target_supported(IntegrationTarget::Hermes));
     assert!(integration_target_supported(IntegrationTarget::Cursor));
-    assert!(integration_target_supported(IntegrationTarget::Devin));
-    assert!(integration_target_supported(IntegrationTarget::Mastracode));
     assert!(integration_target_supported(IntegrationTarget::Grok));
 
     assert!(integration_target_supported(IntegrationTarget::Pi));
-    assert!(integration_target_supported(IntegrationTarget::Omp));
     assert!(integration_target_supported(IntegrationTarget::Claude));
     assert!(integration_target_supported(IntegrationTarget::Codex));
     assert!(integration_target_supported(IntegrationTarget::Copilot));
     assert!(integration_target_supported(IntegrationTarget::Opencode));
-    assert!(integration_target_supported(IntegrationTarget::Kilo));
-    assert!(integration_target_supported(IntegrationTarget::Droid));
-    assert!(integration_target_supported(IntegrationTarget::Kimi));
-    assert!(integration_target_supported(IntegrationTarget::Qodercli));
     assert!(integration_target_supported(IntegrationTarget::Qwen));
+    assert!(integration_target_supported(
+        IntegrationTarget::AntigravityCli
+    ));
+    for target in IntegrationTarget::RETIRED {
+        assert!(!integration_target_supported(target), "{target:?}");
+    }
 }
 
 #[cfg(windows)]
@@ -286,23 +142,15 @@ fn windows_availability_includes_native_integrations() {
     std::env::set_var("PATH", &bin);
 
     fs::write(bin.join("pi.cmd"), "@echo off\r\n").unwrap();
-    fs::write(bin.join("omp.cmd"), "@echo off\r\n").unwrap();
     fs::write(bin.join("opencode.cmd"), "@echo off\r\n").unwrap();
-    fs::write(bin.join("kilo.cmd"), "@echo off\r\n").unwrap();
     fs::write(bin.join("hermes.exe"), "").unwrap();
     fs::write(bin.join("cursor-agent.cmd"), "@echo off\r\n").unwrap();
-    fs::write(bin.join("devin.cmd"), "@echo off\r\n").unwrap();
-    fs::write(bin.join("mastracode.cmd"), "@echo off\r\n").unwrap();
     fs::write(bin.join("grok.cmd"), "@echo off\r\n").unwrap();
 
     assert!(integration_target_available(IntegrationTarget::Pi));
-    assert!(integration_target_available(IntegrationTarget::Omp));
     assert!(integration_target_available(IntegrationTarget::Opencode));
-    assert!(integration_target_available(IntegrationTarget::Kilo));
     assert!(integration_target_available(IntegrationTarget::Hermes));
     assert!(integration_target_available(IntegrationTarget::Cursor));
-    assert!(integration_target_available(IntegrationTarget::Devin));
-    assert!(integration_target_available(IntegrationTarget::Mastracode));
     assert!(integration_target_available(IntegrationTarget::Grok));
 
     if let Some(path) = original_path {
@@ -358,30 +206,6 @@ fn command_available_finds_windows_command_shims_on_path() {
     assert!(command_available("codex"));
 
     assert!(!command_available("missing-agent"));
-
-    if let Some(path) = original_path {
-        std::env::set_var("PATH", path);
-    } else {
-        std::env::remove_var("PATH");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-#[cfg(windows)]
-fn qodercli_availability_checks_windows_aliases() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let bin = base.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let original_path = std::env::var_os("PATH");
-    std::env::set_var("PATH", &bin);
-
-    fs::write(bin.join("qoder.cmd"), "@echo off\r\n").unwrap();
-
-    assert!(integration_target_available(
-        crate::api::schema::IntegrationTarget::Qodercli
-    ));
 
     if let Some(path) = original_path {
         std::env::set_var("PATH", path);
@@ -613,192 +437,6 @@ fn install_pi_expands_tilde_in_pi_coding_agent_dir_env() {
 }
 
 #[test]
-fn install_omp_writes_embedded_asset_to_omp_extensions_dir() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let ext_dir = home.join(".omp/agent/extensions");
-    fs::create_dir_all(&ext_dir).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_omp().unwrap();
-    let content = fs::read_to_string(&installed.extension_path).unwrap();
-
-    assert_eq!(
-        installed.extension_path,
-        ext_dir.join(OMP_EXTENSION_INSTALL_NAME)
-    );
-    assert!(!installed.removed_legacy_pi_extension);
-    assert_eq!(content, OMP_EXTENSION_ASSET);
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_omp_removes_legacy_pi_integration_from_omp_extensions_dir() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let ext_dir = home.join(".omp/agent/extensions");
-    fs::create_dir_all(&ext_dir).unwrap();
-    let legacy_path = ext_dir.join(PI_EXTENSION_INSTALL_NAME);
-    fs::write(&legacy_path, PI_EXTENSION_ASSET).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_omp().unwrap();
-
-    assert_eq!(
-        installed.extension_path,
-        ext_dir.join(OMP_EXTENSION_INSTALL_NAME)
-    );
-    assert!(installed.removed_legacy_pi_extension);
-    assert!(!legacy_path.exists());
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_omp_preserves_non_kelpie_file_with_pi_install_name() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let ext_dir = home.join(".omp/agent/extensions");
-    fs::create_dir_all(&ext_dir).unwrap();
-    let user_path = ext_dir.join(PI_EXTENSION_INSTALL_NAME);
-    fs::write(&user_path, "// user extension\n").unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_omp().unwrap();
-
-    assert_eq!(
-        installed.extension_path,
-        ext_dir.join(OMP_EXTENSION_INSTALL_NAME)
-    );
-    assert!(!installed.removed_legacy_pi_extension);
-    assert_eq!(
-        fs::read_to_string(user_path).unwrap(),
-        "// user extension\n"
-    );
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_omp_uses_pi_config_dir_env() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let ext_dir = home.join("custom-omp/agent/extensions");
-    fs::create_dir_all(&ext_dir).unwrap();
-    std::env::set_var("HOME", &home);
-    std::env::set_var(OMP_CONFIG_DIR_ENV_VAR, "custom-omp");
-
-    let installed = install_omp().unwrap();
-
-    assert_eq!(
-        installed.extension_path,
-        ext_dir.join(OMP_EXTENSION_INSTALL_NAME)
-    );
-    assert!(!installed.removed_legacy_pi_extension);
-
-    std::env::remove_var("HOME");
-    clear_integration_path_env();
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_omp_refuses_shared_pi_extension_directory() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let agent_dir = base.join("shared-agent");
-    let ext_dir = agent_dir.join("extensions");
-    let pi_extension = ext_dir.join(PI_EXTENSION_INSTALL_NAME);
-    fs::create_dir_all(&ext_dir).unwrap();
-    fs::write(&pi_extension, PI_EXTENSION_ASSET).unwrap();
-    std::env::set_var(PI_CODING_AGENT_DIR_ENV_VAR, &agent_dir);
-    std::env::set_var(OMP_CONFIG_DIR_ENV_VAR, "ignored-omp-config");
-
-    let err = install_omp().unwrap_err().to_string();
-
-    assert!(err.contains("Pi and OMP resolve to the same extension directory"));
-    assert!(err.contains(&ext_dir.display().to_string()));
-    assert!(pi_extension.is_file());
-    assert!(!ext_dir.join(OMP_EXTENSION_INSTALL_NAME).exists());
-
-    clear_integration_path_env();
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_omp_creates_extensions_dir_when_agent_dir_exists() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let agent_dir = home.join(".omp/agent");
-    let ext_dir = agent_dir.join("extensions");
-    fs::create_dir_all(&agent_dir).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_omp().unwrap();
-
-    assert_eq!(
-        installed.extension_path,
-        ext_dir.join(OMP_EXTENSION_INSTALL_NAME)
-    );
-    assert!(ext_dir.is_dir());
-    assert!(!installed.removed_legacy_pi_extension);
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_omp_removes_embedded_extension_when_present() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let ext_dir = home.join(".omp/agent/extensions");
-    fs::create_dir_all(&ext_dir).unwrap();
-    fs::write(
-        ext_dir.join(OMP_EXTENSION_INSTALL_NAME),
-        OMP_EXTENSION_ASSET,
-    )
-    .unwrap();
-    std::env::set_var("HOME", &home);
-
-    let result = uninstall_omp().unwrap();
-
-    assert_eq!(
-        result.extension_path,
-        ext_dir.join(OMP_EXTENSION_INSTALL_NAME)
-    );
-    assert!(result.removed_extension);
-    assert!(!result.extension_path.exists());
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_omp_errors_when_extension_dir_missing() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(&home).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let err = install_omp().unwrap_err().to_string();
-
-    assert!(err.contains("omp extension directory not found"));
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
 fn uninstall_pi_removes_embedded_extension_when_present() {
     let _lock = integration_env_lock();
     let base = unique_base();
@@ -872,36 +510,6 @@ fn outdated_integrations_detect_previous_pi_version() {
     assert_eq!(outdated[0].path, extension_path);
     assert_eq!(outdated[0].installed_version, Some(4));
     assert_eq!(outdated[0].expected_version, PI_INTEGRATION_VERSION);
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn outdated_integrations_detect_previous_omp_version() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let ext_dir = home.join(".omp/agent/extensions");
-    fs::create_dir_all(&ext_dir).unwrap();
-    let extension_path = ext_dir.join(OMP_EXTENSION_INSTALL_NAME);
-    fs::write(
-        &extension_path,
-        "// KELPIE_INTEGRATION_ID=omp\n// KELPIE_INTEGRATION_VERSION=4\n",
-    )
-    .unwrap();
-    std::env::set_var("HOME", &home);
-
-    let outdated = outdated_installed_integrations();
-
-    assert_eq!(outdated.len(), 1);
-    assert_eq!(
-        outdated[0].target,
-        crate::api::schema::IntegrationTarget::Omp
-    );
-    assert_eq!(outdated[0].path, extension_path);
-    assert_eq!(outdated[0].installed_version, Some(4));
-    assert_eq!(outdated[0].expected_version, OMP_INTEGRATION_VERSION);
 
     std::env::remove_var("HOME");
     let _ = fs::remove_dir_all(base);
@@ -1219,22 +827,7 @@ fn windows_hooks_decode_stdin_as_utf8() {
             "cursor",
             include_str!("assets/cursor/kelpie-agent-state.ps1"),
         ),
-        ("devin", include_str!("assets/devin/kelpie-agent-state.ps1")),
-        ("droid", include_str!("assets/droid/kelpie-agent-state.ps1")),
         ("grok", include_str!("assets/grok/kelpie-agent-state.ps1")),
-        ("kimi", include_str!("assets/kimi/kelpie-agent-state.ps1")),
-        (
-            "letta",
-            include_str!("assets/letta/kelpie-agent-session.ps1"),
-        ),
-        (
-            "mastracode",
-            include_str!("assets/mastracode/kelpie-agent-state.ps1"),
-        ),
-        (
-            "qodercli",
-            include_str!("assets/qodercli/kelpie-agent-state.ps1"),
-        ),
         ("qwen", include_str!("assets/qwen/kelpie-agent-session.ps1")),
     ] {
         assert!(
@@ -1746,163 +1339,6 @@ fn install_codex_errors_when_config_dir_missing() {
 }
 
 #[test]
-fn install_kimi_writes_hook_and_updates_config() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let kimi_dir = home.join(".kimi-code");
-    fs::create_dir_all(&kimi_dir).unwrap();
-    fs::write(
-            kimi_dir.join("config.toml"),
-            "default_model = \"moonshot\"\n\n[[hooks]]\nevent = \"Notification\"\nmatcher = \"task.completed\"\ncommand = \"echo keep\"\ntimeout = 3\n",
-        )
-        .unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_kimi().unwrap();
-    let hook_content = fs::read_to_string(&installed.hook_path).unwrap();
-    let config = fs::read_to_string(&installed.config_path).unwrap();
-    let hooks = kimi_config_hooks(&config);
-
-    assert_eq!(
-        installed.hook_path,
-        kimi_dir.join("hooks").join(KIMI_HOOK_INSTALL_NAME)
-    );
-    assert_eq!(installed.config_path, kimi_dir.join("config.toml"));
-    assert_eq!(hook_content, KIMI_HOOK_ASSET);
-    assert_eq!(hooks.len(), KIMI_HOOK_EVENTS.len() + 1);
-    assert!(config.contains("default_model = \"moonshot\""));
-    assert!(config.contains("command = \"echo keep\""));
-    assert!(config.contains(KIMI_CONFIG_BLOCK_BEGIN));
-    assert!(config.contains(KIMI_CONFIG_BLOCK_END));
-    for (event, matcher, action) in KIMI_HOOK_EVENTS {
-        assert_kimi_hook(&config, &installed.hook_path, event, matcher, action);
-    }
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn kimi_question_hooks_report_blocked_until_the_question_finishes() {
-    assert!(KIMI_HOOK_EVENTS.contains(&(
-        "PreToolUse",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "blocked",
-    )));
-    assert!(KIMI_HOOK_EVENTS.contains(&(
-        "PostToolUse",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "working",
-    )));
-    assert!(KIMI_HOOK_EVENTS.contains(&(
-        "PostToolUseFailure",
-        Some(KIMI_ASK_USER_QUESTION_MATCHER),
-        "working",
-    )));
-    assert!(KIMI_HOOK_EVENTS.contains(&("PreToolUse", Some(KIMI_OTHER_TOOL_MATCHER), "working",)));
-}
-
-#[test]
-fn install_kimi_uses_kimi_code_home_env() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let kimi_dir = base.join("custom-kimi");
-    fs::create_dir_all(&kimi_dir).unwrap();
-    std::env::set_var(KIMI_CODE_HOME_ENV_VAR, &kimi_dir);
-
-    let installed = install_kimi().unwrap();
-
-    assert_eq!(
-        installed.hook_path,
-        kimi_dir.join("hooks").join(KIMI_HOOK_INSTALL_NAME)
-    );
-    assert_eq!(installed.config_path, kimi_dir.join("config.toml"));
-
-    clear_integration_path_env();
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_kimi_is_idempotent_for_config_block() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let kimi_dir = home.join(".kimi-code");
-    fs::create_dir_all(&kimi_dir).unwrap();
-    std::env::set_var("HOME", &home);
-
-    install_kimi().unwrap();
-    install_kimi().unwrap();
-
-    let config = fs::read_to_string(kimi_dir.join("config.toml")).unwrap();
-    let hooks = kimi_config_hooks(&config);
-
-    assert_eq!(config.matches(KIMI_CONFIG_BLOCK_BEGIN).count(), 1);
-    assert_eq!(config.matches(KIMI_CONFIG_BLOCK_END).count(), 1);
-    assert_eq!(hooks.len(), KIMI_HOOK_EVENTS.len());
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_kimi_removes_hook_and_config_block_preserves_other_hooks() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let kimi_dir = home.join(".kimi-code");
-    fs::create_dir_all(&kimi_dir).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_kimi().unwrap();
-    fs::write(
-            &installed.config_path,
-            format!(
-                "default_model = \"moonshot\"\n\n[[hooks]]\nevent = \"Notification\"\ncommand = \"echo keep\"\n\n{}",
-                fs::read_to_string(&installed.config_path).unwrap()
-            ),
-        )
-        .unwrap();
-
-    let result = uninstall_kimi().unwrap();
-    let config = fs::read_to_string(kimi_dir.join("config.toml")).unwrap();
-    let hooks = kimi_config_hooks(&config);
-
-    assert!(result.removed_hook_file);
-    assert!(result.updated_config);
-    assert!(!result.hook_path.exists());
-    assert!(config.contains("default_model = \"moonshot\""));
-    assert!(config.contains("command = \"echo keep\""));
-    assert!(!config.contains(KIMI_CONFIG_BLOCK_BEGIN));
-    assert!(!config.contains(KIMI_CONFIG_BLOCK_END));
-    assert_eq!(hooks.len(), 1);
-    assert_eq!(
-        hooks[0].get("event").and_then(toml::Value::as_str),
-        Some("Notification")
-    );
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_kimi_errors_when_config_dir_missing() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(&home).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let err = install_kimi().unwrap_err().to_string();
-
-    assert!(err.contains("kimi code config directory not found"));
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
 fn install_copilot_writes_hook_and_updates_settings() {
     let _lock = integration_env_lock();
     let base = unique_base();
@@ -2090,439 +1526,6 @@ fn install_copilot_errors_when_config_dir_missing() {
     let _ = fs::remove_dir_all(base);
 }
 
-#[test]
-fn install_devin_writes_hook_and_updates_settings() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let xdg_config = base.join("xdg");
-    let devin_dir = xdg_config.join("devin");
-    fs::create_dir_all(&devin_dir).unwrap();
-    fs::write(
-        devin_dir.join("config.json"),
-        r#"{"theme_mode":"dark","hooks":{}}"#,
-    )
-    .unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", &xdg_config);
-    std::env::set_var("HOME", base.join("home"));
-
-    let installed = install_devin().unwrap();
-    let hook_content = fs::read_to_string(&installed.hook_path).unwrap();
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
-
-    assert_eq!(installed.hook_path, devin_dir.join(DEVIN_HOOK_INSTALL_NAME));
-    assert_eq!(installed.settings_path, devin_dir.join("config.json"));
-    assert_eq!(hook_content, DEVIN_HOOK_ASSET);
-    assert_eq!(settings["theme_mode"], "dark");
-    for (event, action) in DEVIN_HOOK_EVENTS {
-        let command = settings["hooks"][event][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
-        assert!(
-            command.contains(DEVIN_HOOK_INSTALL_NAME) && command.ends_with(action),
-            "expected devin {event} hook command to end with {action}, got {command}"
-        );
-    }
-
-    clear_integration_path_env();
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_devin_is_idempotent_for_hook_entries() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let xdg_config = base.join("xdg");
-    let devin_dir = xdg_config.join("devin");
-    fs::create_dir_all(&devin_dir).unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", &xdg_config);
-    std::env::set_var("HOME", base.join("home"));
-
-    install_devin().unwrap();
-    install_devin().unwrap();
-
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(devin_dir.join("config.json")).unwrap()).unwrap();
-    for (event, _) in DEVIN_HOOK_EVENTS {
-        assert_eq!(
-            settings["hooks"][event].as_array().unwrap().len(),
-            1,
-            "expected hooks.{event} to be idempotent"
-        );
-    }
-
-    clear_integration_path_env();
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_devin_removes_legacy_lifecycle_hook_entries() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let xdg_config = base.join("xdg");
-    let devin_dir = xdg_config.join("devin");
-    fs::create_dir_all(&devin_dir).unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", &xdg_config);
-    std::env::set_var("HOME", base.join("home"));
-
-    let hook_path = devin_dir.join(DEVIN_HOOK_INSTALL_NAME);
-    let mut hooks = Map::new();
-    for (event, action) in DEVIN_REMOVED_LIFECYCLE_HOOK_EVENTS {
-        hooks.insert(
-            event.to_string(),
-            json!([
-                {
-                    "hooks": [{
-                        "type": "command",
-                        "command": hook_command(&hook_path, Some(action)),
-                        "timeout": 10
-                    }]
-                }
-            ]),
-        );
-    }
-    fs::write(
-        devin_dir.join("config.json"),
-        serde_json::to_string_pretty(&json!({ "hooks": hooks })).unwrap(),
-    )
-    .unwrap();
-
-    install_devin().unwrap();
-
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(devin_dir.join("config.json")).unwrap()).unwrap();
-    for (event, action) in DEVIN_REMOVED_LIFECYCLE_HOOK_EVENTS {
-        let legacy_command = hook_command(&hook_path, Some(action));
-        let entries = settings["hooks"][event].as_array();
-        assert!(
-            entries.is_none_or(|entries| {
-                entries.iter().all(|entry| {
-                    entry
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_none_or(|hooks| {
-                            hooks.iter().all(|hook| {
-                                hook.get("command").and_then(Value::as_str)
-                                    != Some(legacy_command.as_str())
-                            })
-                        })
-                })
-            }),
-            "expected legacy devin {event} -> {action} hook to be removed"
-        );
-
-        if !DEVIN_HOOK_EVENTS
-            .iter()
-            .any(|(installed_event, _)| installed_event == &event)
-        {
-            continue;
-        }
-
-        let session_command = hook_command(&hook_path, Some("session"));
-        let entries = entries.unwrap();
-        assert!(
-            entries.iter().any(|entry| {
-                entry
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .is_some_and(|hooks| {
-                        hooks.iter().any(|hook| {
-                            hook.get("command").and_then(Value::as_str)
-                                == Some(session_command.as_str())
-                        })
-                    })
-            }),
-            "expected devin {event} session hook to be installed"
-        );
-    }
-
-    clear_integration_path_env();
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_devin_removes_kelpie_hooks_and_preserves_others() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let xdg_config = base.join("xdg");
-    let devin_dir = xdg_config.join("devin");
-    fs::create_dir_all(&devin_dir).unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", &xdg_config);
-    std::env::set_var("HOME", base.join("home"));
-
-    install_devin().unwrap();
-
-    let hook_path = devin_dir.join(DEVIN_HOOK_INSTALL_NAME);
-    let mut settings: Value =
-        serde_json::from_str(&fs::read_to_string(devin_dir.join("config.json")).unwrap()).unwrap();
-    settings["hooks"]["UserPromptSubmit"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "matcher": "*",
-            "hooks": [{
-                "type": "command",
-                "command": "echo keep",
-                "timeout": 10
-            }]
-        }));
-    fs::write(
-        devin_dir.join("config.json"),
-        serde_json::to_string_pretty(&settings).unwrap(),
-    )
-    .unwrap();
-
-    let result = uninstall_devin().unwrap();
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(devin_dir.join("config.json")).unwrap()).unwrap();
-
-    assert!(result.removed_hook_file);
-    assert!(result.updated_settings);
-    assert!(!hook_path.exists());
-    assert_eq!(
-        settings["hooks"]["UserPromptSubmit"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
-        "echo keep"
-    );
-    assert!(settings["hooks"].get("SessionStart").is_none());
-    assert!(settings["hooks"].get("PreToolUse").is_none());
-    assert!(settings["hooks"].get("PermissionRequest").is_none());
-    assert!(settings["hooks"].get("Stop").is_none());
-    assert!(settings["hooks"].get("SessionEnd").is_none());
-
-    clear_integration_path_env();
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_devin_errors_when_config_dir_missing() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let xdg_config = base.join("xdg");
-    fs::create_dir_all(&xdg_config).unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", &xdg_config);
-    std::env::set_var("HOME", base.join("home"));
-
-    let err = install_devin().unwrap_err().to_string();
-    assert!(err.contains("devin config directory not found"));
-
-    clear_integration_path_env();
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_droid_writes_hook_to_settings_and_cleans_legacy_hooks_json() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let droid_dir = home.join(".factory");
-    let legacy_hook_path = droid_dir.join("hooks").join(DROID_HOOK_INSTALL_NAME);
-    fs::create_dir_all(legacy_hook_path.parent().unwrap()).unwrap();
-    fs::create_dir_all(&droid_dir).unwrap();
-    let legacy_command = format!(
-        "bash {}",
-        shell_single_quote(&legacy_hook_path.display().to_string())
-    );
-    fs::write(
-            droid_dir.join("hooks.json"),
-            format!(
-                r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":{},"timeout":10}}]}}],"PreToolUse":[{{"matcher":"Read","hooks":[{{"type":"command","command":"echo keep","timeout":10}}]}}]}}}}"#,
-                serde_json::to_string(&legacy_command).unwrap(),
-            ),
-        )
-        .unwrap();
-    fs::write(
-        droid_dir.join("settings.json"),
-        r#"{"theme":"factory-dark"}"#,
-    )
-    .unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_droid().unwrap();
-    let hook_content = fs::read_to_string(&installed.hook_path).unwrap();
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
-    let legacy_hooks: Value =
-        serde_json::from_str(&fs::read_to_string(&installed.hooks_path).unwrap()).unwrap();
-
-    assert_eq!(
-        installed.hook_path,
-        droid_dir.join("hooks").join(DROID_HOOK_INSTALL_NAME)
-    );
-    assert_eq!(installed.hooks_path, droid_dir.join("hooks.json"));
-    assert_eq!(installed.settings_path, droid_dir.join("settings.json"));
-    assert!(installed.updated_legacy_hooks);
-    assert_eq!(hook_content, DROID_HOOK_ASSET);
-    assert_eq!(settings["theme"], "factory-dark");
-    assert!(settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .contains(DROID_HOOK_INSTALL_NAME));
-    assert!(settings["hooks"]["SessionStart"][0]
-        .get("matcher")
-        .is_none());
-    for (event, action) in DROID_HOOK_EVENTS {
-        let command = settings["hooks"][event][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap();
-        assert!(
-            command.contains(DROID_HOOK_INSTALL_NAME) && command.ends_with(action),
-            "expected droid {event} hook command to end with {action}, got {command}"
-        );
-    }
-    assert_eq!(legacy_hooks["hooks"]["PreToolUse"][0]["matcher"], "Read");
-    assert!(legacy_hooks["hooks"].get("SessionStart").is_none());
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_droid_is_idempotent_for_hook_entries() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let droid_dir = home.join(".factory");
-    fs::create_dir_all(&droid_dir).unwrap();
-    std::env::set_var("HOME", &home);
-
-    install_droid().unwrap();
-    install_droid().unwrap();
-
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(droid_dir.join("settings.json")).unwrap())
-            .unwrap();
-    for (event, _) in DROID_HOOK_EVENTS {
-        assert_eq!(
-            settings["hooks"][event].as_array().unwrap().len(),
-            1,
-            "expected hooks.{event} to be idempotent"
-        );
-    }
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn droid_v1_integration_status_is_outdated() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let droid_hooks_dir = home.join(".factory").join("hooks");
-    fs::create_dir_all(&droid_hooks_dir).unwrap();
-    let hook_path = droid_hooks_dir.join(DROID_HOOK_INSTALL_NAME);
-    fs::write(
-        &hook_path,
-        "#!/bin/sh\n# KELPIE_INTEGRATION_ID=droid\n# KELPIE_INTEGRATION_VERSION=1\n",
-    )
-    .unwrap();
-    std::env::set_var("HOME", &home);
-
-    let statuses = installed_integration_statuses();
-    let droid = statuses
-        .iter()
-        .find(|status| status.target == crate::api::schema::IntegrationTarget::Droid)
-        .unwrap();
-
-    assert_eq!(droid.path, hook_path);
-    assert_eq!(droid.installed_version, Some(1));
-    assert_eq!(droid.expected_version, DROID_INTEGRATION_VERSION);
-    assert_eq!(droid.state, IntegrationStatusKind::Outdated);
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_droid_removes_kelpie_hooks_and_preserves_others() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let droid_dir = home.join(".factory");
-    let hooks_dir = droid_dir.join("hooks");
-    fs::create_dir_all(&hooks_dir).unwrap();
-    let hook_path = hooks_dir.join(DROID_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, DROID_HOOK_ASSET).unwrap();
-    let command = format!(
-        "bash {}",
-        shell_single_quote(&hook_path.display().to_string())
-    );
-    fs::write(
-            droid_dir.join("hooks.json"),
-            format!(
-                r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":{},"timeout":10}},{{"type":"command","command":"echo keep","timeout":10}}]}}],"PreToolUse":[{{"matcher":"Read","hooks":[{{"type":"command","command":"echo read","timeout":10}}]}}]}}}}"#,
-                serde_json::to_string(&command).unwrap(),
-            ),
-        )
-        .unwrap();
-    fs::write(
-            droid_dir.join("settings.json"),
-            format!(
-                r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":{},"timeout":10}}]}}],"PostToolUse":[{{"matcher":"Edit","hooks":[{{"type":"command","command":"echo post","timeout":10}}]}}]}}}}"#,
-                serde_json::to_string(&command).unwrap(),
-            ),
-        )
-        .unwrap();
-    std::env::set_var("HOME", &home);
-
-    let result = uninstall_droid().unwrap();
-    let hooks: Value =
-        serde_json::from_str(&fs::read_to_string(droid_dir.join("hooks.json")).unwrap()).unwrap();
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(droid_dir.join("settings.json")).unwrap())
-            .unwrap();
-
-    assert!(result.removed_hook_file);
-    assert!(result.updated_hooks);
-    assert!(result.updated_settings);
-    assert!(!result.hook_path.exists());
-    assert_eq!(
-        hooks["hooks"]["SessionStart"][0]["hooks"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"],
-        "echo keep"
-    );
-    assert_eq!(hooks["hooks"]["PreToolUse"][0]["matcher"], "Read");
-    assert!(settings["hooks"].get("SessionStart").is_none());
-    assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Edit");
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_droid_errors_when_config_dir_missing() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(&home).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let err = install_droid().unwrap_err().to_string();
-
-    assert!(err.contains("droid config directory not found"));
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
 struct ConfigPathEnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
 impl ConfigPathEnvGuard {
@@ -2565,20 +1568,16 @@ fn config_dirs_follow_xdg_and_opencode_override_precedence() {
     std::env::set_var("HOME", &home);
 
     assert_eq!(opencode_dir().unwrap(), home.join(".config/opencode"));
-    assert_eq!(kilo_dir().unwrap(), home.join(".config/kilo"));
 
     std::env::set_var("XDG_CONFIG_HOME", "");
     std::env::set_var("OPENCODE_CONFIG_DIR", "");
     assert_eq!(opencode_dir().unwrap(), home.join(".config/opencode"));
-    assert_eq!(kilo_dir().unwrap(), home.join(".config/kilo"));
 
     std::env::set_var("XDG_CONFIG_HOME", &xdg);
     assert_eq!(opencode_dir().unwrap(), xdg.join("opencode"));
-    assert_eq!(kilo_dir().unwrap(), xdg.join("kilo"));
 
     std::env::set_var("OPENCODE_CONFIG_DIR", &custom);
     assert_eq!(opencode_dir().unwrap(), custom);
-    assert_eq!(kilo_dir().unwrap(), xdg.join("kilo"));
 
     std::env::remove_var("XDG_CONFIG_HOME");
     assert_eq!(opencode_dir().unwrap(), custom);
@@ -2592,11 +1591,10 @@ fn config_dirs_follow_xdg_and_opencode_override_precedence() {
         opencode_dir().unwrap(),
         PathBuf::from("~/literal-xdg/opencode")
     );
-    assert_eq!(kilo_dir().unwrap(), PathBuf::from("~/literal-xdg/kilo"));
 }
 
 #[test]
-fn install_opencode_and_kilo_use_xdg_config_home() {
+fn install_opencode_uses_xdg_config_home() {
     let _lock = integration_env_lock();
     let _env = ConfigPathEnvGuard::new();
     let base = unique_base_without_clearing_env();
@@ -2604,52 +1602,31 @@ fn install_opencode_and_kilo_use_xdg_config_home() {
     let home = base.join("home");
     let xdg = base.join("xdg");
     fs::create_dir_all(xdg.join("opencode")).unwrap();
-    fs::create_dir_all(xdg.join("kilo")).unwrap();
     std::env::set_var("HOME", &home);
     std::env::set_var("XDG_CONFIG_HOME", &xdg);
     std::env::set_var("XDG_STATE_HOME", base.join("state"));
 
     let opencode = install_opencode().unwrap();
-    let kilo = install_kilo().unwrap();
     assert_eq!(
         opencode.plugin_path,
         xdg.join("opencode/plugins")
             .join(OPENCODE_PLUGIN_INSTALL_NAME)
     );
-    assert_eq!(
-        kilo.plugin_path,
-        xdg.join("kilo/plugin").join(KILO_PLUGIN_INSTALL_NAME)
-    );
     assert!(opencode.plugin_path.is_file());
     assert!(opencode.tui_plugin_path.is_file());
-    assert!(kilo.plugin_path.is_file());
     assert!(!home.join(".config").exists());
 
     let statuses = installed_integration_statuses();
-    for (target, path) in [
-        (
-            crate::api::schema::IntegrationTarget::Opencode,
-            &opencode.plugin_path,
-        ),
-        (
-            crate::api::schema::IntegrationTarget::Kilo,
-            &kilo.plugin_path,
-        ),
-    ] {
-        let status = statuses
-            .iter()
-            .find(|status| status.target == target)
-            .unwrap();
-        assert_eq!(&status.path, path);
-        assert_eq!(status.state, IntegrationStatusKind::Current);
-    }
+    let status = statuses
+        .iter()
+        .find(|status| status.target == crate::api::schema::IntegrationTarget::Opencode)
+        .unwrap();
+    assert_eq!(status.path, opencode.plugin_path);
+    assert_eq!(status.state, IntegrationStatusKind::Current);
 
     let removed_opencode = uninstall_opencode().unwrap();
-    let removed_kilo = uninstall_kilo().unwrap();
     assert_eq!(removed_opencode.plugin_path, opencode.plugin_path);
-    assert_eq!(removed_kilo.plugin_path, kilo.plugin_path);
     assert!(removed_opencode.removed_plugin);
-    assert!(removed_kilo.removed_plugin);
 
     let _ = fs::remove_dir_all(base);
 }
@@ -3243,67 +2220,6 @@ fn install_opencode_errors_when_config_dir_missing() {
     let err = install_opencode().unwrap_err().to_string();
 
     assert!(err.contains("opencode config directory not found"));
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_kilo_writes_plugin_to_plugin_dir() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let kilo_dir = home.join(".config/kilo");
-    fs::create_dir_all(&kilo_dir).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let installed = install_kilo().unwrap();
-    let plugin_content = fs::read_to_string(&installed.plugin_path).unwrap();
-
-    assert_eq!(
-        installed.plugin_path,
-        kilo_dir.join("plugin").join(KILO_PLUGIN_INSTALL_NAME)
-    );
-    assert_eq!(plugin_content, KILO_PLUGIN_ASSET);
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_kilo_removes_plugin_when_present() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let kilo_plugin_dir = home.join(".config/kilo/plugin");
-    fs::create_dir_all(&kilo_plugin_dir).unwrap();
-    fs::write(
-        kilo_plugin_dir.join(KILO_PLUGIN_INSTALL_NAME),
-        KILO_PLUGIN_ASSET,
-    )
-    .unwrap();
-    std::env::set_var("HOME", &home);
-
-    let result = uninstall_kilo().unwrap();
-
-    assert!(result.removed_plugin);
-    assert!(!result.plugin_path.exists());
-
-    std::env::remove_var("HOME");
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_kilo_errors_when_config_dir_missing() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(&home).unwrap();
-    std::env::set_var("HOME", &home);
-
-    let err = install_kilo().unwrap_err().to_string();
-
-    assert!(err.contains("kilo config directory not found"));
 
     std::env::remove_var("HOME");
     let _ = fs::remove_dir_all(base);
@@ -3944,7 +2860,6 @@ fn install_hermes_errors_when_config_dir_missing() {
 fn bundled_integration_asset_versions_match_expected_versions() {
     for (name, asset, expected_version) in [
         ("pi", PI_EXTENSION_ASSET, PI_INTEGRATION_VERSION),
-        ("omp", OMP_EXTENSION_ASSET, OMP_INTEGRATION_VERSION),
         ("claude", CLAUDE_HOOK_ASSET, CLAUDE_INTEGRATION_VERSION),
         (
             "codex shell",
@@ -3956,25 +2871,16 @@ fn bundled_integration_asset_versions_match_expected_versions() {
             include_str!("assets/codex/kelpie-agent-state.ps1"),
             CODEX_INTEGRATION_VERSION,
         ),
-        ("kimi", KIMI_HOOK_ASSET, KIMI_INTEGRATION_VERSION),
         ("copilot", COPILOT_HOOK_ASSET, COPILOT_INTEGRATION_VERSION),
-        ("devin", DEVIN_HOOK_ASSET, DEVIN_INTEGRATION_VERSION),
-        ("droid", DROID_HOOK_ASSET, DROID_INTEGRATION_VERSION),
         (
             "opencode",
             OPENCODE_PLUGIN_ASSET,
             OPENCODE_INTEGRATION_VERSION,
         ),
-        ("kilo", KILO_PLUGIN_ASSET, KILO_INTEGRATION_VERSION),
         (
             "hermes",
             HERMES_PLUGIN_INIT_ASSET,
             HERMES_INTEGRATION_VERSION,
-        ),
-        (
-            "qodercli",
-            QODERCLI_HOOK_ASSET,
-            QODERCLI_INTEGRATION_VERSION,
         ),
         (
             "cursor shell",
@@ -3990,11 +2896,6 @@ fn bundled_integration_asset_versions_match_expected_versions() {
             "antigravity_cli",
             ANTIGRAVITY_CLI_HOOK_ASSET,
             ANTIGRAVITY_CLI_INTEGRATION_VERSION,
-        ),
-        (
-            "mastracode",
-            MASTRACODE_HOOK_ASSET,
-            MASTRACODE_INTEGRATION_VERSION,
         ),
         ("grok", GROK_HOOK_ASSET, GROK_INTEGRATION_VERSION),
     ] {
@@ -4039,17 +2940,13 @@ fn hook_assets_run_python_in_isolated_mode() {
             }
         }
     }
-    assert!(invocations >= 14, "found {invocations} python3 invocations");
+    assert!(invocations >= 8, "found {invocations} python3 invocations");
 }
 
 #[test]
 fn process_owned_integration_assets_do_not_report_release() {
     for (name, asset) in [
         ("pi", PI_EXTENSION_ASSET),
-        ("omp", OMP_EXTENSION_ASSET),
-        ("mastracode", MASTRACODE_HOOK_ASSET),
-        ("kimi", KIMI_HOOK_ASSET),
-        ("kilo", KILO_PLUGIN_ASSET),
         ("hermes", HERMES_PLUGIN_INIT_ASSET),
     ] {
         assert!(
@@ -4077,290 +2974,6 @@ fn pi_extension_refreshes_session_ref_before_agent_start_state() {
 
     assert!(update_session < report_session);
     assert!(report_session < publish_state);
-}
-
-#[test]
-fn omp_extension_refreshes_session_ref_before_agent_start_state() {
-    let agent_start = OMP_EXTENSION_ASSET
-        .find("pi.on(\"agent_start\", (_event, ctx)")
-        .expect("omp extension should receive agent_start context");
-    let handler = &OMP_EXTENSION_ASSET[agent_start..];
-    let update_session = handler
-        .find("updateSessionRef(ctx);")
-        .expect("omp extension should refresh the active session on agent_start");
-    let report_session = handler
-        .find("void reportSession();")
-        .expect("omp extension should report the refreshed session before state");
-    let publish_state = handler
-        .find("publishState();")
-        .expect("omp extension should publish working state after refreshing session");
-
-    assert!(update_session < report_session);
-    assert!(report_session < publish_state);
-}
-
-fn omp_handler(event: &str) -> &'static str {
-    let start = OMP_EXTENSION_ASSET
-        .find(&format!("pi.on(\"{event}\""))
-        .unwrap_or_else(|| panic!("omp extension registers {event} handler"));
-    let rest = &OMP_EXTENSION_ASSET[start..];
-    let end = rest[1..]
-        .find("\n\n  pi.")
-        .map(|offset| offset + 1)
-        .unwrap_or(rest.len());
-    &rest[..end]
-}
-
-#[test]
-fn omp_root_activation_requires_ui_context() {
-    let activator = OMP_EXTENSION_ASSET
-        .find("function activateRootSession(ctx: any, sessionStartSource = \"startup\"): boolean")
-        .expect("omp extension should centralize root session activation");
-    let helper = &OMP_EXTENSION_ASSET[activator..];
-    let non_ui_guard = helper
-        .find("ctx?.hasUI !== true")
-        .expect("omp extension checks UI context before activating");
-    let root_session = helper
-        .find("rootSession = true;")
-        .expect("omp extension activates root session after UI guard");
-    let session_report = helper
-        .find("void reportSession(sessionStartSource);")
-        .expect("omp extension reports root session");
-
-    assert!(non_ui_guard < root_session);
-    assert!(root_session < session_report);
-}
-
-#[test]
-fn omp_session_start_and_switch_use_root_activation() {
-    let session_start = OMP_EXTENSION_ASSET
-        .find("pi.on(\"session_start\", (_event, ctx)")
-        .expect("omp extension registers session_start handler");
-    let session_start_handler = &OMP_EXTENSION_ASSET[session_start..];
-    session_start_handler
-        .find("if (!activateRootSession(ctx))")
-        .expect("omp session_start handler should activate root session");
-
-    let session_switch = OMP_EXTENSION_ASSET
-        .find("pi.on(\"session_switch\", (event, ctx)")
-        .expect("omp extension registers session_switch handler");
-    let session_switch_handler = &OMP_EXTENSION_ASSET[session_switch..];
-    session_switch_handler
-        .find("if (!activateRootSession(ctx, event?.reason || \"resume\"))")
-        .expect("omp session_switch handler should activate root session with switch reason");
-}
-
-#[test]
-fn omp_session_reports_include_start_source() {
-    let report_session = OMP_EXTENSION_ASSET
-        .find("function reportSession(sessionStartSource = \"startup\"): Promise<void>")
-        .expect("omp extension should label session reports with a lifecycle source");
-    let helper = &OMP_EXTENSION_ASSET[report_session..];
-    let session_source = helper
-        .find("session_start_source: sessionStartSource")
-        .expect("omp session reports should include the lifecycle source");
-    let session_ref = helper
-        .find("...sessionRef")
-        .expect("omp session reports should include the native session ref");
-
-    assert!(session_source < session_ref);
-}
-
-#[test]
-fn omp_socket_requests_are_serialized() {
-    let queue = OMP_EXTENSION_ASSET
-        .find("let requestQueue = Promise.resolve();")
-        .expect("omp extension should keep socket reports ordered");
-    let send_request = OMP_EXTENSION_ASSET[queue..]
-        .find("function sendRequest(request: unknown): Promise<void>")
-        .expect("omp extension should wrap socket sends in an ordered queue");
-    let queued_send = OMP_EXTENSION_ASSET[queue + send_request..]
-        .find("requestQueue = requestQueue.then(")
-        .expect("omp extension should serialize socket requests through the queue");
-    let raw_send = OMP_EXTENSION_ASSET[queue + send_request..]
-        .find("sendRequestNow(request)")
-        .expect("omp extension should enqueue the raw socket send");
-
-    assert!(queued_send < raw_send);
-}
-
-#[test]
-fn omp_runtime_events_can_activate_root_session_after_resume() {
-    for event in [
-        "agent_start",
-        "tool_approval_requested",
-        "tool_approval_resolved",
-        "tool_execution_start",
-        "tool_execution_end",
-    ] {
-        let handler = omp_handler(event);
-        handler
-            .find("!rootSession && !activateRootSession(ctx)")
-            .unwrap_or_else(|| panic!("omp {event} handler should recover missing root session"));
-    }
-}
-
-#[test]
-fn omp_ask_and_approval_events_report_blocked_state() {
-    let approval_handler = omp_handler("tool_approval_requested");
-    approval_handler
-        .find("activateBlocked(label);")
-        .expect("approval requests should block the pane");
-
-    let approval_resolved = omp_handler("tool_approval_resolved");
-    approval_resolved
-        .find("deactivateBlocked();")
-        .expect("approval resolution should unblock the pane");
-
-    let ask_handler = omp_handler("tool_execution_start");
-    ask_handler
-        .find("event?.toolName !== \"ask\"")
-        .expect("tool execution handler should only treat Ask as blocked");
-    ask_handler
-        .find("activateBlocked(askBlockedMessage(event.args));")
-        .expect("Ask start should block the pane");
-
-    let ask_end_handler = omp_handler("tool_execution_end");
-    ask_end_handler
-        .find("event?.toolName !== \"ask\"")
-        .expect("tool execution end should only treat Ask as blocked");
-    ask_end_handler
-        .find("deactivateBlocked();")
-        .expect("Ask end should unblock the pane");
-}
-
-#[test]
-fn install_qodercli_writes_hook_and_updates_settings() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let qoder_dir = base.join(".qoder");
-    fs::create_dir_all(&qoder_dir).unwrap();
-    fs::write(
-        qoder_dir.join("settings.json"),
-        r#"{"permissions":{"allow":["Read"]},"hooks":{}}"#,
-    )
-    .unwrap();
-    std::env::set_var(QODERCLI_CONFIG_DIR_ENV_VAR, &qoder_dir);
-
-    let installed = install_qodercli().unwrap();
-
-    assert_eq!(
-        installed.hook_path,
-        qoder_dir.join("hooks").join(QODERCLI_HOOK_INSTALL_NAME)
-    );
-    assert_eq!(installed.settings_path, qoder_dir.join("settings.json"));
-    assert!(installed.hook_path.is_file());
-
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
-    let hooks = settings
-        .get("hooks")
-        .and_then(Value::as_object)
-        .expect("hooks should be present");
-    for (event, action) in QODERCLI_HOOK_EVENTS {
-        assert!(
-            hooks.contains_key(event),
-            "expected hooks.{event} to be registered"
-        );
-        let command = hooks[event][0]["hooks"][0]["command"].as_str().unwrap();
-        assert!(
-            command.contains(QODERCLI_HOOK_INSTALL_NAME) && command.ends_with(action),
-            "expected qodercli {event} hook command to end with {action}, got {command}"
-        );
-    }
-    // Pre-existing settings keys must be preserved.
-    assert!(settings.get("permissions").is_some());
-
-    std::env::remove_var(QODERCLI_CONFIG_DIR_ENV_VAR);
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_qodercli_is_idempotent_for_hook_entries() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let qoder_dir = base.join(".qoder");
-    fs::create_dir_all(&qoder_dir).unwrap();
-    std::env::set_var(QODERCLI_CONFIG_DIR_ENV_VAR, &qoder_dir);
-
-    install_qodercli().unwrap();
-    install_qodercli().unwrap();
-
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(qoder_dir.join("settings.json")).unwrap())
-            .unwrap();
-    let hooks = settings.get("hooks").and_then(Value::as_object).unwrap();
-    for (event, _) in QODERCLI_HOOK_EVENTS {
-        let entries = hooks.get(event).and_then(Value::as_array).unwrap();
-        assert_eq!(
-            entries.len(),
-            1,
-            "expected hooks.{event} to contain exactly one entry, got {entries:?}"
-        );
-    }
-
-    std::env::remove_var(QODERCLI_CONFIG_DIR_ENV_VAR);
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_qodercli_removes_kelpie_hooks_and_preserves_others() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let qoder_dir = base.join(".qoder");
-    fs::create_dir_all(&qoder_dir).unwrap();
-    std::env::set_var(QODERCLI_CONFIG_DIR_ENV_VAR, &qoder_dir);
-
-    install_qodercli().unwrap();
-    // Inject a foreign hook entry the user might have configured by hand.
-    let mut settings: Value =
-        serde_json::from_str(&fs::read_to_string(qoder_dir.join("settings.json")).unwrap())
-            .unwrap();
-    settings["hooks"]["SessionStart"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "matcher": "*",
-            "hooks": [{"type": "command", "command": "echo user-defined"}],
-        }));
-    fs::write(
-        qoder_dir.join("settings.json"),
-        serde_json::to_string_pretty(&settings).unwrap(),
-    )
-    .unwrap();
-
-    let result = uninstall_qodercli().unwrap();
-    assert!(result.removed_hook_file);
-    assert!(result.updated_settings);
-
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(qoder_dir.join("settings.json")).unwrap())
-            .unwrap();
-    let hooks = settings.get("hooks").and_then(Value::as_object).unwrap();
-    let remaining = hooks.get("SessionStart").and_then(Value::as_array).unwrap();
-    assert_eq!(remaining.len(), 1);
-    let cmd = remaining[0]["hooks"][0]["command"].as_str().unwrap();
-    assert_eq!(cmd, "echo user-defined");
-
-    std::env::remove_var(QODERCLI_CONFIG_DIR_ENV_VAR);
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_qodercli_errors_when_config_dir_missing() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let missing = base.join(".qoder");
-    std::env::set_var(QODERCLI_CONFIG_DIR_ENV_VAR, &missing);
-
-    let err = install_qodercli().unwrap_err().to_string();
-    assert!(
-        err.contains("qodercli config directory not found"),
-        "unexpected error: {err}"
-    );
-
-    std::env::remove_var(QODERCLI_CONFIG_DIR_ENV_VAR);
-    let _ = fs::remove_dir_all(base);
 }
 
 #[test]
@@ -4462,194 +3075,6 @@ fn install_qwen_errors_when_config_dir_missing() {
     assert!(err.contains("qwen code config directory not found"));
 
     std::env::remove_var(QWEN_HOME_ENV_VAR);
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_and_uninstall_letta_preserve_unrelated_settings_and_hooks() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let letta_dir = home.join(".letta");
-    fs::create_dir_all(&letta_dir).unwrap();
-    let settings_path = letta_dir.join("settings.json");
-    fs::write(
-        &settings_path,
-        r#"{"theme":"dark","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo user"}]}]}}"#,
-    )
-    .unwrap();
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-
-    let installed = install_letta().unwrap();
-    assert_eq!(
-        installed.hook_path,
-        letta_dir.join("hooks").join(LETTA_HOOK_INSTALL_NAME)
-    );
-    let first_install = fs::read_to_string(&settings_path).unwrap();
-    let settings: Value = serde_json::from_str(&first_install).unwrap();
-    let entries = settings["hooks"]["SessionStart"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["hooks"][0]["command"], "echo user");
-    assert!(entries[1].get("matcher").is_none());
-    assert_eq!(entries[1]["hooks"][0]["timeout"], LETTA_HOOK_TIMEOUT_MS);
-    assert_eq!(entries[1]["hooks"][0]["quiet"], true);
-    assert!(entries[1]["hooks"][0]["command"]
-        .as_str()
-        .unwrap()
-        .ends_with("session"));
-    assert_eq!(settings["theme"], "dark");
-
-    install_letta().unwrap();
-    assert_eq!(fs::read_to_string(&settings_path).unwrap(), first_install);
-
-    let result = uninstall_letta().unwrap();
-    assert!(result.removed_hook_file);
-    assert!(result.updated_settings);
-    assert!(!installed.hook_path.exists());
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
-    assert_eq!(settings["theme"], "dark");
-    let remaining = settings["hooks"]["SessionStart"].as_array().unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0]["hooks"][0]["command"], "echo user");
-
-    if let Some(home) = previous_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[cfg(unix)]
-#[test]
-fn letta_session_hook_is_silent_and_encodes_default_conversation() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
-
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(home.join(".letta")).unwrap();
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-    let installed = install_letta().unwrap();
-
-    let capture = base.join("args.txt");
-    let fake_kelpie = base.join("kelpie");
-    fs::write(
-        &fake_kelpie,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n",
-            capture.display()
-        ),
-    )
-    .unwrap();
-    let mut permissions = fs::metadata(&fake_kelpie).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fake_kelpie, permissions).unwrap();
-
-    let mut child = Command::new("sh")
-        .arg(&installed.hook_path)
-        .arg("session")
-        .env("KELPIE_ENV", "1")
-        .env("KELPIE_PANE_ID", "w1:p2")
-        .env("KELPIE_SOCKET_PATH", "/tmp/kelpie.sock")
-        .env("KELPIE_BIN_PATH", &fake_kelpie)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(
-            br#"{"event_type":"SessionStart","conversation_id":"default","agent_id":"agent-123","is_new_session":false}"#,
-        )
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
-    let args = fs::read_to_string(capture).unwrap();
-    assert!(args.contains("report-agent-session w1:p2"));
-    assert!(args.contains("--source kelpie:letta --agent letta"));
-    assert!(args.contains("--agent-session-id default:agent-123"));
-    assert!(args.contains("--session-start-source resume"));
-
-    if let Some(home) = previous_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_letta_errors_when_config_dir_missing() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    fs::create_dir_all(&home).unwrap();
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-
-    let err = install_letta().unwrap_err().to_string();
-    assert!(err.contains("letta code config directory not found"));
-
-    if let Some(home) = previous_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_letta_does_not_publish_hook_when_settings_are_invalid() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let home = base.join("home");
-    let letta_dir = home.join(".letta");
-    fs::create_dir_all(&letta_dir).unwrap();
-    fs::write(letta_dir.join("settings.json"), "not json").unwrap();
-    let previous_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
-
-    assert!(install_letta().is_err());
-    assert!(!letta_dir
-        .join("hooks")
-        .join(LETTA_HOOK_INSTALL_NAME)
-        .exists());
-
-    if let Some(home) = previous_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn letta_staged_install_can_restore_the_prior_file() {
-    let base = unique_base();
-    fs::create_dir_all(&base).unwrap();
-    let target = base.join("settings.json");
-    fs::write(&target, "old").unwrap();
-
-    let (staged, backup) = prepare_letta_install_file(&target, b"new", false, true).unwrap();
-    let had_original = publish_letta_install_file(&target, &staged, &backup).unwrap();
-    assert!(had_original);
-    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
-
-    rollback_letta_install_file(&target, &backup, had_original).unwrap();
-    assert_eq!(fs::read_to_string(&target).unwrap(), "old");
-    assert!(!backup.exists());
-
     let _ = fs::remove_dir_all(base);
 }
 
@@ -4858,70 +3283,6 @@ fn install_cursor_errors_when_config_dir_missing() {
     let _ = fs::remove_dir_all(base);
 }
 
-#[test]
-fn install_mastracode_writes_hook_and_updates_hooks_json() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let original_home = std::env::var_os("HOME");
-    let mastracode_dir = base.join(".mastracode");
-    fs::create_dir_all(&mastracode_dir).unwrap();
-    fs::write(
-        mastracode_dir.join("hooks.json"),
-        r#"{"PostToolUse":[{"type":"command","command":"echo keep-me"}]}"#,
-    )
-    .unwrap();
-    std::env::set_var("HOME", &base);
-
-    let installed = install_mastracode().unwrap();
-
-    assert_eq!(
-        installed.hook_path,
-        mastracode_dir
-            .join("hooks")
-            .join(MASTRACODE_HOOK_INSTALL_NAME)
-    );
-    assert_eq!(installed.hooks_path, mastracode_dir.join("hooks.json"));
-    assert_eq!(
-        fs::read_to_string(&installed.hook_path).unwrap(),
-        MASTRACODE_HOOK_ASSET
-    );
-
-    let hooks_file: Value =
-        serde_json::from_str(&fs::read_to_string(mastracode_dir.join("hooks.json")).unwrap())
-            .unwrap();
-    let hooks = hooks_file.as_object().unwrap();
-    for (event, action) in MASTRACODE_HOOK_EVENTS {
-        let entries = hooks.get(event).and_then(Value::as_array).unwrap();
-        assert_eq!(entries.len(), 1, "{event} should have one Kelpie hook");
-        let command = entries[0].get("command").and_then(Value::as_str).unwrap();
-        assert_eq!(
-            command,
-            mastracode_hook_command(&installed.hook_path, action)
-        );
-        assert_eq!(
-            entries[0].get("type").and_then(Value::as_str),
-            Some("command")
-        );
-        assert_eq!(
-            entries[0].get("timeout").and_then(Value::as_u64),
-            Some(MASTRACODE_HOOK_TIMEOUT_MS)
-        );
-    }
-    assert_eq!(
-        hooks["PostToolUse"][0]
-            .get("command")
-            .and_then(Value::as_str),
-        Some("echo keep-me")
-    );
-
-    if let Some(home) = original_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
 fn grok_session_command(config: &Value) -> String {
     config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         .as_str()
@@ -4970,84 +3331,6 @@ fn install_grok_writes_hook_and_config() {
 }
 
 #[test]
-fn install_mastracode_removes_v1_lifecycle_hooks() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let original_home = std::env::var_os("HOME");
-    let mastracode_dir = base.join(".mastracode");
-    let hook_path = mastracode_dir
-        .join("hooks")
-        .join(MASTRACODE_HOOK_INSTALL_NAME);
-    fs::create_dir_all(&mastracode_dir).unwrap();
-    fs::write(
-        mastracode_dir.join("hooks.json"),
-        serde_json::to_string(&json!({
-            "SessionStart": [{
-                "type": "command",
-                "command": hook_command(&hook_path, Some("idle")),
-                "timeout": MASTRACODE_HOOK_TIMEOUT_MS
-            }],
-            "SessionEnd": [{
-                "type": "command",
-                "command": hook_command(&hook_path, Some("release")),
-                "timeout": MASTRACODE_HOOK_TIMEOUT_MS
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::env::set_var("HOME", &base);
-
-    install_mastracode().unwrap();
-
-    let hooks_file: Value =
-        serde_json::from_str(&fs::read_to_string(mastracode_dir.join("hooks.json")).unwrap())
-            .unwrap();
-    let hooks = hooks_file.as_object().unwrap();
-    assert!(!hooks.contains_key("SessionEnd"));
-    let session_start = hooks["SessionStart"].as_array().unwrap();
-    assert_eq!(session_start.len(), 1);
-    assert_eq!(
-        session_start[0]["command"].as_str().unwrap(),
-        mastracode_hook_command(&hook_path, "session")
-    );
-
-    if let Some(home) = original_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_mastracode_is_idempotent_for_hook_entries() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let original_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &base);
-
-    install_mastracode().unwrap();
-    install_mastracode().unwrap();
-
-    let hooks_file: Value = serde_json::from_str(
-        &fs::read_to_string(base.join(".mastracode").join("hooks.json")).unwrap(),
-    )
-    .unwrap();
-    let hooks = hooks_file.as_object().unwrap();
-    for (event, _) in MASTRACODE_HOOK_EVENTS {
-        assert_eq!(hooks.get(event).and_then(Value::as_array).unwrap().len(), 1);
-    }
-
-    if let Some(home) = original_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
 fn install_grok_is_idempotent() {
     let _lock = integration_env_lock();
     let base = unique_base();
@@ -5064,63 +3347,6 @@ fn install_grok_is_idempotent() {
     assert_eq!(first, second);
 
     std::env::remove_var(GROK_CONFIG_DIR_ENV_VAR);
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_mastracode_removes_kelpie_hooks_and_preserves_others() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let original_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &base);
-
-    install_mastracode().unwrap();
-    let hooks_path = base.join(".mastracode").join("hooks.json");
-    let mut hooks_file: Value =
-        serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
-    hooks_file["UserPromptSubmit"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({ "type": "command", "command": "echo user-defined" }));
-    fs::write(
-        &hooks_path,
-        serde_json::to_string_pretty(&hooks_file).unwrap(),
-    )
-    .unwrap();
-
-    let result = uninstall_mastracode().unwrap();
-    assert!(result.removed_hook_file);
-    assert!(result.updated_hooks);
-    assert!(!base
-        .join(".mastracode")
-        .join("hooks")
-        .join(MASTRACODE_HOOK_INSTALL_NAME)
-        .is_file());
-
-    let hooks_file: Value =
-        serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
-    let hooks = hooks_file.as_object().unwrap();
-    for (event, _) in MASTRACODE_HOOK_EVENTS {
-        if event == "UserPromptSubmit" {
-            continue;
-        }
-        assert!(!hooks.contains_key(event), "{event} should be removed");
-    }
-    let user_prompt_submit = hooks
-        .get("UserPromptSubmit")
-        .and_then(Value::as_array)
-        .unwrap();
-    assert_eq!(user_prompt_submit.len(), 1);
-    assert_eq!(
-        user_prompt_submit[0].get("command").and_then(Value::as_str),
-        Some("echo user-defined")
-    );
-
-    if let Some(home) = original_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
     let _ = fs::remove_dir_all(base);
 }
 
@@ -5186,54 +3412,6 @@ fn install_grok_uses_grok_config_dir_env() {
     );
 
     clear_integration_path_env();
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn install_mastracode_errors_when_event_value_not_array() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let original_home = std::env::var_os("HOME");
-    let mastracode_dir = base.join(".mastracode");
-    fs::create_dir_all(&mastracode_dir).unwrap();
-    fs::write(mastracode_dir.join("hooks.json"), r#"{"SessionStart":{}}"#).unwrap();
-    std::env::set_var("HOME", &base);
-
-    let err = install_mastracode().unwrap_err().to_string();
-    assert!(
-        err.contains("hook entries for SessionStart must be an array"),
-        "unexpected error: {err}"
-    );
-
-    if let Some(home) = original_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
-    let _ = fs::remove_dir_all(base);
-}
-
-#[test]
-fn uninstall_mastracode_errors_when_event_value_not_array() {
-    let _lock = integration_env_lock();
-    let base = unique_base();
-    let original_home = std::env::var_os("HOME");
-    let mastracode_dir = base.join(".mastracode");
-    fs::create_dir_all(&mastracode_dir).unwrap();
-    fs::write(mastracode_dir.join("hooks.json"), r#"{"SessionStart":{}}"#).unwrap();
-    std::env::set_var("HOME", &base);
-
-    let err = uninstall_mastracode().unwrap_err().to_string();
-    assert!(
-        err.contains("hook entries for SessionStart must be an array"),
-        "unexpected error: {err}"
-    );
-
-    if let Some(home) = original_home {
-        std::env::set_var("HOME", home);
-    } else {
-        std::env::remove_var("HOME");
-    }
     let _ = fs::remove_dir_all(base);
 }
 

@@ -30,23 +30,32 @@ pub struct AgentSoundOverrides {
     pub codex: AgentSoundSetting,
     pub gemini: AgentSoundSetting,
     pub cursor: AgentSoundSetting,
-    pub devin: AgentSoundSetting,
     pub agy: AgentSoundSetting,
     pub cline: AgentSoundSetting,
     pub open_code: AgentSoundSetting,
     pub github_copilot: AgentSoundSetting,
-    pub kimi: AgentSoundSetting,
     pub kiro: AgentSoundSetting,
-    pub droid: AgentSoundSetting,
     pub amp: AgentSoundSetting,
     pub grok: AgentSoundSetting,
     pub hermes: AgentSoundSetting,
-    pub kilo: AgentSoundSetting,
-    pub qodercli: AgentSoundSetting,
     pub qwen: AgentSoundSetting,
-    pub letta: AgentSoundSetting,
-    pub maki: AgentSoundSetting,
     pub muse: AgentSoundSetting,
+    /// Agents removed in Kelpie 0.3.5. Their keys are still accepted so an
+    /// existing config does not warn, but they have no effect. Remove in 0.3.6.
+    #[serde(default)]
+    devin: AgentSoundSetting,
+    #[serde(default)]
+    kimi: AgentSoundSetting,
+    #[serde(default)]
+    droid: AgentSoundSetting,
+    #[serde(default)]
+    kilo: AgentSoundSetting,
+    #[serde(default)]
+    qodercli: AgentSoundSetting,
+    #[serde(default)]
+    letta: AgentSoundSetting,
+    #[serde(default)]
+    maki: AgentSoundSetting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -127,24 +136,15 @@ impl AgentSoundOverrides {
             Some(Agent::Codex) => self.codex,
             Some(Agent::Gemini) => self.gemini,
             Some(Agent::Cursor) => self.cursor,
-            Some(Agent::Devin) => self.devin,
             Some(Agent::Antigravity) => self.agy,
             Some(Agent::Cline) => self.cline,
-            Some(Agent::Omp) => AgentSoundSetting::Default,
-            Some(Agent::Mastracode) => AgentSoundSetting::Default,
             Some(Agent::OpenCode) => self.open_code,
             Some(Agent::GithubCopilot) => self.github_copilot,
-            Some(Agent::Kimi) => self.kimi,
             Some(Agent::Kiro) => self.kiro,
-            Some(Agent::Droid) => self.droid,
             Some(Agent::Amp) => self.amp,
             Some(Agent::Grok) => self.grok,
             Some(Agent::Hermes) => self.hermes,
-            Some(Agent::Kilo) => self.kilo,
-            Some(Agent::Qodercli) => self.qodercli,
             Some(Agent::Qwen) => self.qwen,
-            Some(Agent::Letta) => self.letta,
-            Some(Agent::Maki) => self.maki,
             Some(Agent::Muse) => self.muse,
             None => AgentSoundSetting::Default,
         }
@@ -171,23 +171,23 @@ impl Default for AgentSoundOverrides {
             codex: AgentSoundSetting::Default,
             gemini: AgentSoundSetting::Default,
             cursor: AgentSoundSetting::Default,
-            devin: AgentSoundSetting::Default,
             agy: AgentSoundSetting::Default,
             cline: AgentSoundSetting::Default,
             open_code: AgentSoundSetting::Default,
             github_copilot: AgentSoundSetting::Default,
-            kimi: AgentSoundSetting::Default,
             kiro: AgentSoundSetting::Default,
-            droid: AgentSoundSetting::Off,
             amp: AgentSoundSetting::Default,
             grok: AgentSoundSetting::Default,
             hermes: AgentSoundSetting::Default,
+            qwen: AgentSoundSetting::Default,
+            muse: AgentSoundSetting::Default,
+            devin: AgentSoundSetting::Default,
+            kimi: AgentSoundSetting::Default,
+            droid: AgentSoundSetting::Default,
             kilo: AgentSoundSetting::Default,
             qodercli: AgentSoundSetting::Default,
-            qwen: AgentSoundSetting::Default,
             letta: AgentSoundSetting::Default,
             maki: AgentSoundSetting::Default,
-            muse: AgentSoundSetting::Default,
         }
     }
 }
@@ -209,7 +209,7 @@ done_path = "sounds/done.mp3"
 request_path = "/tmp/request.mp3"
 
 [ui.sound.agents]
-droid = "off"
+codex = "off"
 claude = "on"
 "#;
         let config: Config = toml::from_str(toml).unwrap();
@@ -223,20 +223,36 @@ claude = "on"
             config.ui.sound.request_path,
             Some(PathBuf::from("/tmp/request.mp3"))
         );
-        assert_eq!(config.ui.sound.agents.droid, AgentSoundSetting::Off);
+        assert_eq!(config.ui.sound.agents.codex, AgentSoundSetting::Off);
         assert_eq!(config.ui.sound.agents.claude, AgentSoundSetting::On);
         assert_eq!(config.ui.sound.agents.pi, AgentSoundSetting::Default);
-        assert_eq!(config.ui.sound.agents.letta, AgentSoundSetting::Default);
     }
 
     #[test]
-    fn letta_sound_override_is_used() {
-        let overrides: AgentSoundOverrides = toml::from_str("letta = \"on\"").unwrap();
-        assert_eq!(overrides.letta, AgentSoundSetting::On);
+    fn qwen_sound_override_is_used() {
+        let overrides: AgentSoundOverrides = toml::from_str("qwen = \"on\"").unwrap();
+        assert_eq!(overrides.qwen, AgentSoundSetting::On);
         assert_eq!(
-            overrides.for_agent(Some(Agent::Letta)),
+            overrides.for_agent(Some(Agent::Qwen)),
             AgentSoundSetting::On
         );
+    }
+
+    #[test]
+    fn sound_keys_of_agents_cut_in_0_3_5_are_accepted_and_ignored() {
+        let overrides: AgentSoundOverrides = toml::from_str(
+            "devin = \"off\"
+kimi = \"off\"
+droid = \"off\"
+kilo = \"off\"
+qodercli = \"off\"
+letta = \"off\"
+maki = \"off\"",
+        )
+        .unwrap();
+        for agent in Agent::ALL {
+            assert_eq!(overrides.for_agent(Some(agent)), AgentSoundSetting::Default);
+        }
     }
 
     #[test]

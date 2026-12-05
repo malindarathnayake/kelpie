@@ -46,20 +46,23 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
         println!("{target}: {state} ({})", status.path.display());
     }
 
-    if let Some(status) = crate::integration::experimental_letta_integration_status() {
-        let state = describe_integration_state(
-            status.state,
-            status.installed_version,
-            status.expected_version,
-        );
-        println!(
-            "{} (experimental): {state} ({})",
-            status.label,
-            status.path.display()
-        );
+    for status in crate::integration::installed_retired_integrations() {
+        println!("{}", describe_retired_integration(&status));
     }
 
     Ok(0)
+}
+
+fn describe_retired_integration(status: &crate::integration::RetiredIntegrationStatus) -> String {
+    let version = match status.installed_version {
+        Some(version) => format!("v{version}"),
+        None => "legacy".to_string(),
+    };
+    format!(
+        "{label}: retired (installed {version}, {}) — run kelpie integration uninstall {label}",
+        status.path.display(),
+        label = status.label,
+    )
 }
 
 fn describe_integration_state(
@@ -92,7 +95,9 @@ fn integration_install(args: &[String]) -> std::io::Result<i32> {
 
     let installed = match target {
         IntegrationCommandTarget::Builtin(target) => crate::integration::install_target(target),
-        IntegrationCommandTarget::Letta => crate::integration::install_experimental_letta(),
+        IntegrationCommandTarget::Letta => Err(crate::integration::retired_install_error(
+            crate::integration::RETIRED_LETTA_LABEL,
+        )),
     };
     match installed {
         Ok(messages) => {
@@ -113,7 +118,7 @@ fn integration_uninstall(args: &[String]) -> std::io::Result<i32> {
 
     let removed = match target {
         IntegrationCommandTarget::Builtin(target) => crate::integration::uninstall_target(target),
-        IntegrationCommandTarget::Letta => crate::integration::uninstall_experimental_letta(),
+        IntegrationCommandTarget::Letta => crate::integration::uninstall_retired_letta(),
     };
     match removed {
         Ok(messages) => {
@@ -133,59 +138,72 @@ fn print_integration_messages(messages: Vec<String>) {
     }
 }
 
-/// Integration target accepted by the CLI. Letta is deliberately kept out of
-/// the frozen client endpoint `IntegrationTarget` enum and is handled as an
-/// experimental CLI-only target until the agent registry replaces it.
+/// Integration target accepted by the CLI. Letta was never part of the frozen
+/// client endpoint `IntegrationTarget` enum; it was retired in 0.3.5 and is
+/// accepted by name only so that an earlier install can be removed.
+#[derive(Debug)]
 enum IntegrationCommandTarget {
     Builtin(IntegrationTarget),
     Letta,
+}
+
+fn supported_target_labels() -> Vec<&'static str> {
+    IntegrationTarget::SUPPORTED
+        .into_iter()
+        .map(crate::integration::integration_target_label)
+        .collect()
+}
+
+/// Targets an earlier release could install; `uninstall` accepts these too.
+fn retired_target_labels() -> Vec<&'static str> {
+    IntegrationTarget::RETIRED
+        .into_iter()
+        .map(crate::integration::integration_target_label)
+        .chain([crate::integration::RETIRED_LETTA_LABEL])
+        .collect()
+}
+
+fn integration_usage(action: &str) -> String {
+    let mut labels = supported_target_labels();
+    if action == "uninstall" {
+        labels.extend(retired_target_labels());
+    }
+    format!("usage: kelpie integration {action} <{}>", labels.join("|"))
 }
 
 fn parse_integration_target(
     args: &[String],
     action: &str,
 ) -> std::io::Result<Option<IntegrationCommandTarget>> {
-    let Some(target) = args.first().map(|arg| arg.as_str()) else {
-        eprintln!(
-            "usage: kelpie integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|antigravity-cli|grok>"
-        );
+    let [target] = args else {
+        eprintln!("{}", integration_usage(action));
         return Ok(None);
     };
-    if args.len() != 1 {
-        eprintln!(
-            "usage: kelpie integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|antigravity-cli|grok>"
-        );
-        return Ok(None);
-    }
+    let target = target.as_str();
 
+    // A retired label is accepted for install too, so that install reports
+    // that the integration is no longer supported instead of "unknown".
     let parsed = match target {
-        "pi" => IntegrationCommandTarget::Builtin(IntegrationTarget::Pi),
-        "omp" => IntegrationCommandTarget::Builtin(IntegrationTarget::Omp),
-        "claude" => IntegrationCommandTarget::Builtin(IntegrationTarget::Claude),
-        "codex" => IntegrationCommandTarget::Builtin(IntegrationTarget::Codex),
-        "copilot" => IntegrationCommandTarget::Builtin(IntegrationTarget::Copilot),
-        "devin" => IntegrationCommandTarget::Builtin(IntegrationTarget::Devin),
-        "droid" => IntegrationCommandTarget::Builtin(IntegrationTarget::Droid),
-        "kimi" => IntegrationCommandTarget::Builtin(IntegrationTarget::Kimi),
-        "opencode" => IntegrationCommandTarget::Builtin(IntegrationTarget::Opencode),
-        "kilo" => IntegrationCommandTarget::Builtin(IntegrationTarget::Kilo),
-        "hermes" => IntegrationCommandTarget::Builtin(IntegrationTarget::Hermes),
-        "qodercli" => IntegrationCommandTarget::Builtin(IntegrationTarget::Qodercli),
-        "qwen" => IntegrationCommandTarget::Builtin(IntegrationTarget::Qwen),
-        "letta" => IntegrationCommandTarget::Letta,
-        "cursor" => IntegrationCommandTarget::Builtin(IntegrationTarget::Cursor),
-        "mastracode" => IntegrationCommandTarget::Builtin(IntegrationTarget::Mastracode),
-        "antigravity-cli" | "antigravity_cli" | "agy" => {
+        "antigravity_cli" | "agy" => {
             IntegrationCommandTarget::Builtin(IntegrationTarget::AntigravityCli)
         }
-        "grok" => IntegrationCommandTarget::Builtin(IntegrationTarget::Grok),
-        _ => {
-            eprintln!("unknown integration target: {target}");
-            eprintln!(
-                "currently supported: pi, omp, claude, codex, copilot, devin, droid, kimi, opencode, kilo, hermes, qodercli, qwen, letta, cursor, mastracode, antigravity-cli, grok"
-            );
-            return Ok(None);
+        label if label == crate::integration::RETIRED_LETTA_LABEL => {
+            IntegrationCommandTarget::Letta
         }
+        label => match IntegrationTarget::ALL
+            .into_iter()
+            .find(|target| crate::integration::integration_target_label(*target) == label)
+        {
+            Some(target) => IntegrationCommandTarget::Builtin(target),
+            None => {
+                eprintln!("unknown integration target: {target}");
+                eprintln!(
+                    "currently supported: {}",
+                    supported_target_labels().join(", ")
+                );
+                return Ok(None);
+            }
+        },
     };
 
     Ok(Some(parsed))
@@ -193,43 +211,17 @@ fn parse_integration_target(
 
 fn print_integration_help() {
     eprintln!("kelpie integration commands:");
-    eprintln!("  kelpie integration install pi");
-    eprintln!("  kelpie integration install omp");
-    eprintln!("  kelpie integration install claude");
-    eprintln!("  kelpie integration install codex");
-    eprintln!("  kelpie integration install copilot");
-    eprintln!("  kelpie integration install devin");
-    eprintln!("  kelpie integration install droid");
-    eprintln!("  kelpie integration install kimi");
-    eprintln!("  kelpie integration install opencode");
-    eprintln!("  kelpie integration install kilo");
-    eprintln!("  kelpie integration install hermes");
-    eprintln!("  kelpie integration install qodercli");
-    eprintln!("  kelpie integration install qwen");
-    eprintln!("  kelpie integration install letta");
-    eprintln!("  kelpie integration install cursor");
-    eprintln!("  kelpie integration install mastracode");
-    eprintln!("  kelpie integration install antigravity-cli");
-    eprintln!("  kelpie integration install grok");
-    eprintln!("  kelpie integration uninstall pi");
-    eprintln!("  kelpie integration uninstall omp");
-    eprintln!("  kelpie integration uninstall claude");
-    eprintln!("  kelpie integration uninstall codex");
-    eprintln!("  kelpie integration uninstall copilot");
-    eprintln!("  kelpie integration uninstall devin");
-    eprintln!("  kelpie integration uninstall droid");
-    eprintln!("  kelpie integration uninstall kimi");
-    eprintln!("  kelpie integration uninstall opencode");
-    eprintln!("  kelpie integration uninstall kilo");
-    eprintln!("  kelpie integration uninstall hermes");
-    eprintln!("  kelpie integration uninstall qodercli");
-    eprintln!("  kelpie integration uninstall qwen");
-    eprintln!("  kelpie integration uninstall letta");
-    eprintln!("  kelpie integration uninstall cursor");
-    eprintln!("  kelpie integration uninstall mastracode");
-    eprintln!("  kelpie integration uninstall antigravity-cli");
-    eprintln!("  kelpie integration uninstall grok");
+    for label in supported_target_labels() {
+        eprintln!("  kelpie integration install {label}");
+    }
+    for label in supported_target_labels() {
+        eprintln!("  kelpie integration uninstall {label}");
+    }
     eprintln!("  kelpie integration status [--outdated-only]");
+    eprintln!(
+        "  retired in 0.3.5, uninstall only: {}",
+        retired_target_labels().join(", ")
+    );
 }
 
 #[cfg(test)]
@@ -255,5 +247,66 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn retired_targets_parse_so_install_can_refuse_them() {
+        for name in [
+            "omp",
+            "devin",
+            "droid",
+            "kimi",
+            "kilo",
+            "qodercli",
+            "mastracode",
+        ] {
+            let parsed = parse_integration_target(&[name.to_string()], "install")
+                .unwrap()
+                .unwrap_or_else(|| panic!("{name}"));
+            let IntegrationCommandTarget::Builtin(target) = parsed else {
+                panic!("{name}: {parsed:?}");
+            };
+            assert!(target.is_retired(), "{name}");
+        }
+        assert!(matches!(
+            parse_integration_target(&["letta".to_string()], "uninstall").unwrap(),
+            Some(IntegrationCommandTarget::Letta)
+        ));
+        assert!(parse_integration_target(&["maki".to_string()], "uninstall")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn install_of_retired_letta_fails_with_the_retired_message() {
+        assert_eq!(
+            integration_install(&["letta".to_string()]).unwrap(),
+            1,
+            "install letta must exit 1"
+        );
+    }
+
+    #[test]
+    fn status_line_for_a_retired_install_names_the_uninstall_command() {
+        let status = crate::integration::RetiredIntegrationStatus {
+            label: "droid",
+            path: std::path::PathBuf::from("hooks/kelpie-agent-state.sh"),
+            installed_version: Some(5),
+        };
+        assert_eq!(
+            describe_retired_integration(&status),
+            format!(
+                "droid: retired (installed v5, {}) — run kelpie integration uninstall droid",
+                status.path.display()
+            )
+        );
+    }
+
+    #[test]
+    fn usage_lists_retired_targets_for_uninstall_only() {
+        assert!(!integration_usage("install").contains("droid"));
+        assert!(integration_usage("uninstall").contains("droid"));
+        assert!(integration_usage("uninstall").contains("letta"));
+        assert!(integration_usage("install").contains("antigravity-cli"));
     }
 }

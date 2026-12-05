@@ -39,22 +39,23 @@ pub(crate) fn integration_target_command_names(
 ) -> &'static [&'static str] {
     match target {
         crate::api::schema::IntegrationTarget::Pi => &["pi"],
-        crate::api::schema::IntegrationTarget::Omp => &["omp"],
         crate::api::schema::IntegrationTarget::Claude => &["claude"],
         crate::api::schema::IntegrationTarget::Codex => &["codex"],
         crate::api::schema::IntegrationTarget::Copilot => &["copilot"],
-        crate::api::schema::IntegrationTarget::Devin => &["devin"],
-        crate::api::schema::IntegrationTarget::Droid => &["droid"],
-        crate::api::schema::IntegrationTarget::Kimi => &["kimi"],
         crate::api::schema::IntegrationTarget::Opencode => &["opencode"],
-        crate::api::schema::IntegrationTarget::Kilo => &["kilo", "kilo-code"],
         crate::api::schema::IntegrationTarget::Hermes => &["hermes"],
-        crate::api::schema::IntegrationTarget::Qodercli => qodercli_command_names(),
         crate::api::schema::IntegrationTarget::Qwen => &["qwen"],
         crate::api::schema::IntegrationTarget::Cursor => cursor_command_names(),
-        crate::api::schema::IntegrationTarget::Mastracode => &["mastracode"],
         crate::api::schema::IntegrationTarget::AntigravityCli => &["agy"],
         crate::api::schema::IntegrationTarget::Grok => &["grok"],
+        // Retired in 0.3.5: never offered, so no command is looked up.
+        crate::api::schema::IntegrationTarget::Omp
+        | crate::api::schema::IntegrationTarget::Devin
+        | crate::api::schema::IntegrationTarget::Droid
+        | crate::api::schema::IntegrationTarget::Kimi
+        | crate::api::schema::IntegrationTarget::Kilo
+        | crate::api::schema::IntegrationTarget::Qodercli
+        | crate::api::schema::IntegrationTarget::Mastracode => &[],
     }
 }
 
@@ -68,21 +69,14 @@ pub(crate) fn integration_target_supported(target: crate::api::schema::Integrati
         matches!(
             target,
             crate::api::schema::IntegrationTarget::Pi
-                | crate::api::schema::IntegrationTarget::Omp
                 | crate::api::schema::IntegrationTarget::Claude
                 | crate::api::schema::IntegrationTarget::Codex
                 | crate::api::schema::IntegrationTarget::Copilot
                 | crate::api::schema::IntegrationTarget::Opencode
-                | crate::api::schema::IntegrationTarget::Kilo
-                | crate::api::schema::IntegrationTarget::Droid
-                | crate::api::schema::IntegrationTarget::Kimi
-                | crate::api::schema::IntegrationTarget::Qodercli
                 | crate::api::schema::IntegrationTarget::Qwen
                 | crate::api::schema::IntegrationTarget::AntigravityCli
-                | crate::api::schema::IntegrationTarget::Devin
                 | crate::api::schema::IntegrationTarget::Hermes
                 | crate::api::schema::IntegrationTarget::Cursor
-                | crate::api::schema::IntegrationTarget::Mastracode
                 | crate::api::schema::IntegrationTarget::Grok
         )
     }
@@ -103,16 +97,6 @@ pub(crate) fn integration_target_available(target: crate::api::schema::Integrati
         .iter()
         .any(|command| command_available(command))
         || integration_target_install_layout_available(target)
-}
-
-#[cfg(windows)]
-pub(crate) fn qodercli_command_names() -> &'static [&'static str] {
-    &["qodercli", "qoder", "qoderclicn", "qodercn"]
-}
-
-#[cfg(not(windows))]
-pub(crate) fn qodercli_command_names() -> &'static [&'static str] {
-    &["qodercli"]
 }
 
 pub(crate) fn integration_target_install_layout_available(
@@ -280,21 +264,18 @@ fn opencode_plugin_status_path() -> io::Result<PathBuf> {
         .unwrap_or(path))
 }
 
+/// Install paths of the supported targets, in `IntegrationTarget::SUPPORTED`
+/// order. Retired targets are listed by `retired::installed_retired_integrations`.
 fn integration_specs() -> [(
     crate::api::schema::IntegrationTarget,
     io::Result<PathBuf>,
     u32,
-); 17] {
+); 10] {
     [
         (
             crate::api::schema::IntegrationTarget::Pi,
             pi_extension_dir().map(|dir| dir.join(super::PI_EXTENSION_INSTALL_NAME)),
             super::PI_INTEGRATION_VERSION,
-        ),
-        (
-            crate::api::schema::IntegrationTarget::Omp,
-            omp_extension_dir().map(|dir| dir.join(super::OMP_EXTENSION_INSTALL_NAME)),
-            super::OMP_INTEGRATION_VERSION,
         ),
         (
             crate::api::schema::IntegrationTarget::Claude,
@@ -312,39 +293,14 @@ fn integration_specs() -> [(
             super::COPILOT_INTEGRATION_VERSION,
         ),
         (
-            crate::api::schema::IntegrationTarget::Devin,
-            devin_dir().map(|dir| dir.join(super::DEVIN_HOOK_INSTALL_NAME)),
-            super::DEVIN_INTEGRATION_VERSION,
-        ),
-        (
-            crate::api::schema::IntegrationTarget::Droid,
-            droid_dir().map(|dir| dir.join("hooks").join(super::DROID_HOOK_INSTALL_NAME)),
-            super::DROID_INTEGRATION_VERSION,
-        ),
-        (
-            crate::api::schema::IntegrationTarget::Kimi,
-            kimi_dir().map(|dir| dir.join("hooks").join(super::KIMI_HOOK_INSTALL_NAME)),
-            super::KIMI_INTEGRATION_VERSION,
-        ),
-        (
             crate::api::schema::IntegrationTarget::Opencode,
             opencode_plugin_status_path(),
             super::OPENCODE_INTEGRATION_VERSION,
         ),
         (
-            crate::api::schema::IntegrationTarget::Kilo,
-            kilo_dir().map(|dir| dir.join("plugin").join(super::KILO_PLUGIN_INSTALL_NAME)),
-            super::KILO_INTEGRATION_VERSION,
-        ),
-        (
             crate::api::schema::IntegrationTarget::Hermes,
             hermes_plugin_dir().map(|dir| dir.join(super::HERMES_PLUGIN_INIT_INSTALL_NAME)),
             super::HERMES_INTEGRATION_VERSION,
-        ),
-        (
-            crate::api::schema::IntegrationTarget::Qodercli,
-            qodercli_dir().map(|dir| dir.join("hooks").join(super::QODERCLI_HOOK_INSTALL_NAME)),
-            super::QODERCLI_INTEGRATION_VERSION,
         ),
         (
             crate::api::schema::IntegrationTarget::Qwen,
@@ -355,11 +311,6 @@ fn integration_specs() -> [(
             crate::api::schema::IntegrationTarget::Cursor,
             cursor_dir().map(|dir| dir.join(super::CURSOR_HOOK_INSTALL_NAME)),
             super::CURSOR_INTEGRATION_VERSION,
-        ),
-        (
-            crate::api::schema::IntegrationTarget::Mastracode,
-            mastracode_dir().map(|dir| dir.join("hooks").join(super::MASTRACODE_HOOK_INSTALL_NAME)),
-            super::MASTRACODE_INTEGRATION_VERSION,
         ),
         (
             crate::api::schema::IntegrationTarget::AntigravityCli,
@@ -397,21 +348,25 @@ pub(crate) fn integration_update_instructions(
     }
 }
 
+/// Prints one line for outdated supported integrations and one line for
+/// installs of integrations retired in 0.3.5, which cannot be reinstalled.
 pub(crate) fn print_outdated_update_notice() -> bool {
     let outdated = outdated_installed_integrations();
-    if outdated.is_empty() {
-        return false;
+    let retired = super::retired::retired_installs_notice();
+    if !outdated.is_empty() {
+        let targets = outdated
+            .iter()
+            .map(|integration| integration.target)
+            .collect::<Vec<_>>();
+        eprintln!(
+            "installed kelpie integrations need updating; {}.",
+            integration_update_instructions(&targets).replace('`', "")
+        );
     }
-
-    let targets = outdated
-        .iter()
-        .map(|integration| integration.target)
-        .collect::<Vec<_>>();
-    eprintln!(
-        "installed kelpie integrations need updating; {}.",
-        integration_update_instructions(&targets).replace('`', "")
-    );
-    true
+    if let Some(notice) = &retired {
+        eprintln!("{notice}");
+    }
+    !outdated.is_empty() || retired.is_some()
 }
 
 /// Whether the Kelpie-owned Grok hook config exactly matches the installed
@@ -506,27 +461,6 @@ pub(crate) fn integration_status_at(
         installed_version,
         expected_version,
     }
-}
-
-/// Letta is intentionally kept out of the frozen client endpoint
-/// `IntegrationTarget` enum so published generation-1 clients never receive an
-/// unknown variant. It is installable and reportable as an experimental
-/// CLI-only target until the agent registry replaces the enum-keyed registry.
-pub(crate) fn experimental_letta_integration_status() -> Option<super::ExperimentalIntegrationStatus>
-{
-    let path = letta_dir()
-        .ok()?
-        .join("hooks")
-        .join(super::LETTA_HOOK_INSTALL_NAME);
-    let (state, installed_version) =
-        integration_state_for_path(&path, super::LETTA_INTEGRATION_VERSION);
-    Some(super::ExperimentalIntegrationStatus {
-        label: "letta",
-        path,
-        state,
-        installed_version,
-        expected_version: super::LETTA_INTEGRATION_VERSION,
-    })
 }
 
 pub(crate) fn parse_integration_version(content: &str) -> Option<u32> {

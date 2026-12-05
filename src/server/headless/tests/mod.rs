@@ -8607,6 +8607,95 @@ fn completion_guard_api_report(server: &mut HeadlessServer, method: api::schema:
     serde_json::from_str::<api::schema::SuccessResponse>(&response).expect("successful report");
 }
 
+fn api_error_response(server: &mut HeadlessServer, method: api::schema::Method) -> String {
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: "retired".into(),
+            method,
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+    response_rx
+        .recv_timeout(Duration::from_millis(100))
+        .unwrap()
+}
+
+#[test]
+fn api_reports_from_a_retired_integration_are_rejected_without_state_change() {
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, pane_id) = completion_guard_server(writer);
+    let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+    let before_session = server.app.state.terminals[&terminal_id]
+        .persisted_agent_session
+        .clone();
+    let before_state = server.app.state.terminals[&terminal_id].state;
+
+    let session = api_error_response(
+        &mut server,
+        api::schema::Method::PaneReportAgentSession(api::schema::PaneReportAgentSessionParams {
+            pane_id: public_pane_id.clone(),
+            source: "kelpie:droid".into(),
+            agent: "droid".into(),
+            seq: Some(1),
+            agent_session_id: Some("droid-session".into()),
+            agent_session_path: None,
+            session_start_source: Some("startup".into()),
+            resume_argv: None,
+        }),
+    );
+    let state = api_error_response(
+        &mut server,
+        api::schema::Method::PaneReportAgent(api::schema::PaneReportAgentParams {
+            pane_id: public_pane_id,
+            source: "kelpie:droid".into(),
+            agent: "droid".into(),
+            state: api::schema::PaneAgentState::Working,
+            message: None,
+            seq: Some(2),
+            agent_session_id: Some("droid-session".into()),
+            agent_session_path: None,
+            resume_argv: None,
+        }),
+    );
+
+    for response in [session, state] {
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            response["error"]["code"], "integration_retired",
+            "{response}"
+        );
+    }
+    let terminal = &server.app.state.terminals[&terminal_id];
+    assert!(terminal.hook_authority.is_none());
+    assert_eq!(terminal.persisted_agent_session, before_session);
+    assert_eq!(terminal.state, before_state);
+}
+
+#[test]
+fn api_install_of_a_retired_integration_fails_with_the_existing_code() {
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, _pane_id) = completion_guard_server(writer);
+    // Parsed from the wire, as an old client sends it.
+    let request: api::schema::Request = serde_json::from_str(
+        r#"{"id":"old-client","method":"integration.install","params":{"target":"droid"}}"#,
+    )
+    .unwrap();
+
+    let response = api_error_response(&mut server, request.method);
+
+    let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(response["error"]["code"], "integration_install_failed");
+    assert_eq!(
+        response["error"]["message"],
+        "droid integration is no longer supported in Kelpie 0.3.5; run `kelpie integration uninstall droid` to remove an earlier install"
+    );
+}
+
 #[test]
 fn api_report_agent_stores_valid_resume_argv_and_rejects_invalid() {
     let (writer, _control_rx, _render_rx) = test_client_writer();

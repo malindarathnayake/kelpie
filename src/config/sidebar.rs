@@ -409,6 +409,11 @@ where
 {
     let rows_by_agent = BTreeMap::<String, AgentSidebarRows>::deserialize(deserializer)?;
     for (id, rows) in &rows_by_agent {
+        // Kept until `AgentsSidebarConfig::from` drops it with a diagnostic, so a
+        // stale key does not fail the whole config.
+        if crate::detect::RETIRED_AGENT_LABELS.contains(&id.as_str()) {
+            continue;
+        }
         if crate::detect::parse_canonical_agent_label(id).is_none() {
             return Err(serde::de::Error::custom(format!(
                 "unknown canonical agent id `{id}` in sidebar rows_by_agent"
@@ -420,16 +425,65 @@ where
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, from = "AgentsSidebarConfigFile")]
 pub struct AgentsSidebarConfig {
-    #[serde(deserialize_with = "deserialize_sidebar_rows")]
     pub rows: AgentSidebarRows,
-    #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
     pub rows_by_agent: BTreeMap<String, AgentSidebarRows>,
     pub row_gap: u16,
+    /// `rows_by_agent` keys of agents removed in Kelpie 0.3.5, dropped on load.
+    #[serde(skip)]
+    pub(crate) retired_rows_by_agent: Vec<String>,
+}
+
+/// `[ui.sidebar.agents]` as written in the config file.
+#[derive(Deserialize)]
+#[serde(default)]
+struct AgentsSidebarConfigFile {
+    #[serde(deserialize_with = "deserialize_sidebar_rows")]
+    rows: AgentSidebarRows,
+    #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
+    rows_by_agent: BTreeMap<String, AgentSidebarRows>,
+    row_gap: u16,
+}
+
+impl Default for AgentsSidebarConfigFile {
+    fn default() -> Self {
+        let defaults = AgentsSidebarConfig::default();
+        Self {
+            rows: defaults.rows,
+            rows_by_agent: defaults.rows_by_agent,
+            row_gap: defaults.row_gap,
+        }
+    }
+}
+
+impl From<AgentsSidebarConfigFile> for AgentsSidebarConfig {
+    fn from(file: AgentsSidebarConfigFile) -> Self {
+        let (retired, rows_by_agent): (BTreeMap<_, _>, BTreeMap<_, _>) = file
+            .rows_by_agent
+            .into_iter()
+            .partition(|(id, _)| crate::detect::RETIRED_AGENT_LABELS.contains(&id.as_str()));
+        Self {
+            rows: file.rows,
+            rows_by_agent,
+            row_gap: file.row_gap,
+            retired_rows_by_agent: retired.into_keys().collect(),
+        }
+    }
 }
 
 impl AgentsSidebarConfig {
+    pub(crate) fn diagnostics(&self) -> Vec<String> {
+        self.retired_rows_by_agent
+            .iter()
+            .map(|id| {
+                format!(
+                    "ui.sidebar.agents.rows_by_agent.{id}: {id} is no longer supported; remove this entry"
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn rows_for_agent(&self, agent: Option<Agent>) -> &AgentSidebarRows {
         agent
             .and_then(|agent| self.rows_by_agent.get(crate::detect::agent_label(agent)))
@@ -451,6 +505,7 @@ impl Default for AgentsSidebarConfig {
             ],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
+            retired_rows_by_agent: Vec::new(),
         }
     }
 }
@@ -700,6 +755,37 @@ rows = [[{ token = "$status", rules = [{ contains = "error", bold = true }] }]]
 
         let input = format!("[ui.sidebar.agents.rows_by_agent]\nclaude = [{too_many_rows}]\n");
         assert!(toml::from_str::<crate::config::Config>(&input).is_err());
+    }
+
+    #[test]
+    fn retired_agent_override_key_is_dropped_with_one_diagnostic() {
+        let input = r#"
+[ui]
+sidebar_width = 30
+
+[ui.sidebar.agents.rows_by_agent]
+droid = [["agent"]]
+claude = [["agent"]]
+
+[ui.sound.agents]
+droid = "off"
+"#;
+        let config: crate::config::Config = toml::from_str(input).expect("retired key loads");
+        assert_eq!(config.ui.sidebar_width, 30);
+        assert_eq!(
+            config
+                .ui
+                .sidebar
+                .agents
+                .rows_by_agent
+                .keys()
+                .collect::<Vec<_>>(),
+            ["claude"]
+        );
+        assert_eq!(
+            config.collect_diagnostics(),
+            ["ui.sidebar.agents.rows_by_agent.droid: droid is no longer supported; remove this entry"]
+        );
     }
 
     #[test]

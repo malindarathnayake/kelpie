@@ -419,9 +419,8 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # request_path = "sounds/request.mp3" # overrides only needs-attention notifications
 
 # Per-agent overrides: default | on | off
-# By default, droid is muted.
 # [ui.sound.agents]
-# droid = "off"
+# codex = "off"
 
 [session]
 # Resume supported AI-agent panes into their native conversation sessions after
@@ -509,9 +508,8 @@ pane_history = false
 # Optional allow-list: only reveal for focused panes whose detected agent
 # matches one of these names. Empty means apply to any focused pane.
 # If the list contains no valid names, the reveal does not apply.
-# Accepted: pi, claude, codex, gemini, cursor, devin, cline, opencode,
-# copilot, kimi, kiro, droid, amp, grok, hermes, kilo, qodercli, qoder, qwen,
-# qwen-code, letta, letta-code, maki.
+# Accepted: pi, claude, codex, gemini, cursor, agy, cline, opencode,
+# copilot, kiro, amp, grok, hermes, qwen, qwen-code, muse.
 # cjk_ime_agents = []
 # Cursor shape rendered when reveal_hidden_cursor_for_cjk_ime is true.
 # Values: block, steady_block (default), underline, steady_underline, bar, steady_bar.

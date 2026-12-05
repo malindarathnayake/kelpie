@@ -757,16 +757,8 @@ impl TerminalState {
             return None;
         }
         let session_ref = session_ref.map(|session_ref| {
-            if self.lifecycle_hook_report_replaces_persisted_session(
-                &source,
-                &agent_label,
-                &session_ref,
-            ) {
-                session_ref
-            } else {
-                self.conflicting_same_owner_session_ref(&source, &agent_label, &session_ref, None)
-                    .unwrap_or(session_ref)
-            }
+            self.conflicting_same_owner_session_ref(&source, &agent_label, &session_ref, None)
+                .unwrap_or(session_ref)
         });
         if self.live_full_lifecycle_hook_authority_conflicts_with_session(
             &source,
@@ -1404,26 +1396,6 @@ impl TerminalState {
         )
     }
 
-    fn lifecycle_hook_report_replaces_persisted_session(
-        &self,
-        source: &str,
-        agent_label: &str,
-        session_ref: &crate::agent_resume::AgentSessionRef,
-    ) -> bool {
-        self.hook_authority.is_none()
-            && (source, agent_label) == ("kelpie:mastracode", "mastracode")
-            && self
-                .persisted_agent_session
-                .as_ref()
-                .is_some_and(|session| {
-                    session.source == source
-                        && session.agent == agent_label
-                        && session.session_ref.kind == crate::agent_resume::AgentSessionRefKind::Id
-                        && session_ref.kind == crate::agent_resume::AgentSessionRefKind::Id
-                        && session.session_ref.value != session_ref.value
-                })
-    }
-
     fn session_report_allows_session_replacement(
         source: &str,
         agent_label: &str,
@@ -1443,20 +1415,13 @@ impl TerminalState {
                 "kelpie:cursor",
                 "cursor",
                 Some("startup" | "resume" | "prompt")
-            ) | ("kelpie:mastracode", "mastracode", Some("startup"))
-                | (
-                    "kelpie:hermes",
-                    "hermes",
-                    Some("startup" | "new" | "resume")
-                )
-                | ("kelpie:opencode", "opencode", Some("select"))
+            ) | (
+                "kelpie:hermes",
+                "hermes",
+                Some("startup" | "new" | "resume")
+            ) | ("kelpie:opencode", "opencode", Some("select"))
                 | ("kelpie:pi", "pi", Some("new" | "resume" | "fork"))
                 | ("kelpie:grok", "grok", Some("new"))
-                | (
-                    "kelpie:omp",
-                    "omp",
-                    Some("startup" | "new" | "resume" | "fork")
-                )
                 | (
                     "kelpie:qwen",
                     "qwen",
@@ -2751,31 +2716,31 @@ mod tests {
     }
 
     #[test]
-    fn omp_hook_authority_overrides_detected_fallback() {
+    fn pi_hook_authority_overrides_detected_fallback() {
         let mut terminal = test_terminal();
-        terminal.set_detected_state(Some(Agent::Omp), AgentState::Idle);
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
         anchor_full_lifecycle_session(
             &mut terminal,
-            Agent::Omp,
-            "kelpie:omp",
-            "omp",
-            crate::agent_resume::AgentSessionRef::id("omp-root").unwrap(),
+            Agent::Pi,
+            "kelpie:pi",
+            "pi",
+            crate::agent_resume::AgentSessionRef::id("pi-root").unwrap(),
         );
         terminal.set_hook_authority(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Working,
             None,
             None,
         );
 
-        assert_eq!(terminal.detected_agent, Some(Agent::Omp));
-        assert_eq!(terminal.effective_agent_label(), Some("omp"));
-        assert_eq!(terminal.effective_known_agent(), Some(Agent::Omp));
+        assert_eq!(terminal.detected_agent, Some(Agent::Pi));
+        assert_eq!(terminal.effective_agent_label(), Some("pi"));
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Pi));
         assert_eq!(terminal.state, AgentState::Working);
 
         let change = terminal.set_detected_state_with_visible_blocker(
-            Some(Agent::Omp),
+            Some(Agent::Pi),
             AgentState::Blocked,
             true,
             false,
@@ -2791,7 +2756,12 @@ mod tests {
     fn session_only_report_does_not_create_hook_authority() {
         for (agent, source, label, session_id) in [
             (Agent::Codex, "kelpie:codex", "codex", "codex-session"),
-            (Agent::Devin, "kelpie:devin", "devin", "devin-session"),
+            (
+                Agent::GithubCopilot,
+                "kelpie:copilot",
+                "copilot",
+                "copilot-session",
+            ),
         ] {
             let mut terminal = test_terminal();
             terminal.set_detected_state(Some(agent), AgentState::Idle);
@@ -2825,8 +2795,8 @@ mod tests {
     #[test]
     fn startup_session_claim_activates_full_lifecycle_integrations() {
         for (agent, source, label) in [
-            (Agent::Kimi, "kelpie:kimi", "kimi"),
-            (Agent::Kilo, "kelpie:kilo", "kilo"),
+            (Agent::OpenCode, "kelpie:opencode", "opencode"),
+            (Agent::Pi, "kelpie:pi", "pi"),
         ] {
             let mut terminal = test_terminal();
             terminal.set_detected_state(Some(agent), AgentState::Idle);
@@ -3260,14 +3230,14 @@ mod tests {
     }
 
     #[test]
-    fn omp_resume_session_report_reanchors_full_lifecycle_authority() {
+    fn pi_resume_session_report_reanchors_full_lifecycle_authority() {
         let mut terminal = test_terminal();
-        let old_session = test_session_path("omp-old.jsonl");
-        let new_session = test_session_path("omp-new.jsonl");
-        terminal.set_detected_state(Some(Agent::Omp), AgentState::Idle);
+        let old_session = test_session_path("pi-old.jsonl");
+        let new_session = test_session_path("pi-new.jsonl");
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
         terminal.set_hook_authority_with_session_ref(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Working,
             None,
             crate::agent_resume::AgentSessionRef::path(old_session.clone()),
@@ -3275,8 +3245,8 @@ mod tests {
         );
 
         let session_report = terminal.set_agent_session_ref_for_session_start(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             crate::agent_resume::AgentSessionRef::path(new_session.clone()),
             Some(11),
             Some("resume".into()),
@@ -3294,8 +3264,8 @@ mod tests {
         );
 
         let blocked = terminal.set_hook_authority_with_session_ref(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Blocked,
             Some("waiting".into()),
             crate::agent_resume::AgentSessionRef::path(new_session.clone()),
@@ -3310,8 +3280,8 @@ mod tests {
         );
 
         let stale = terminal.set_hook_authority_with_session_ref(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Working,
             None,
             crate::agent_resume::AgentSessionRef::path(old_session),
@@ -3858,53 +3828,21 @@ mod tests {
     }
 
     #[test]
-    fn mastracode_session_start_replaces_current_root_session() {
-        let mut terminal = test_terminal();
-        terminal.set_detected_state(Some(Agent::Mastracode), AgentState::Idle);
-        terminal
-            .set_agent_session_ref_for_session_start(
-                "kelpie:mastracode".into(),
-                "mastracode".into(),
-                crate::agent_resume::AgentSessionRef::id("mastracode-old"),
-                Some(20),
-                Some("startup".into()),
-            )
-            .expect("initial root session");
-
-        let replacement = terminal.set_agent_session_ref_for_session_start(
-            "kelpie:mastracode".into(),
-            "mastracode".into(),
-            crate::agent_resume::AgentSessionRef::id("mastracode-new"),
-            Some(21),
-            Some("startup".into()),
-        );
-
-        assert!(replacement.is_some_and(|mutation| mutation.session_ref_changed));
-        assert_eq!(
-            terminal
-                .persisted_agent_session
-                .as_ref()
-                .map(|session| session.session_ref.value.as_str()),
-            Some("mastracode-new")
-        );
-    }
-
-    #[test]
-    fn omp_reacquires_full_lifecycle_hook_after_process_exit_with_fresh_process_and_session_ref() {
+    fn pi_reacquires_full_lifecycle_hook_after_process_exit_with_fresh_process_and_session_ref() {
         let now = Instant::now();
         let mut terminal = test_terminal();
-        terminal.set_detected_state(Some(Agent::Omp), AgentState::Idle);
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
         terminal.set_hook_authority_at(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Working,
             None,
-            crate::agent_resume::AgentSessionRef::id("omp-old"),
+            crate::agent_resume::AgentSessionRef::id("pi-old"),
             Some(1000),
             now,
         );
         terminal.set_detected_state_with_screen_signals_at(
-            Some(Agent::Omp),
+            Some(Agent::Pi),
             AgentState::Idle,
             false,
             true,
@@ -3914,11 +3852,11 @@ mod tests {
         );
 
         let stale = terminal.set_hook_authority_with_session_ref(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Working,
             None,
-            crate::agent_resume::AgentSessionRef::id("omp-old"),
+            crate::agent_resume::AgentSessionRef::id("pi-old"),
             Some(500),
         );
         assert!(stale.is_none());
@@ -3934,7 +3872,7 @@ mod tests {
             now + Duration::from_millis(2),
         );
         terminal.set_detected_state_with_screen_signals_at(
-            Some(Agent::Omp),
+            Some(Agent::Pi),
             AgentState::Unknown,
             false,
             false,
@@ -3944,19 +3882,19 @@ mod tests {
         );
         terminal
             .set_agent_session_ref_for_session_start(
-                "kelpie:omp".into(),
-                "omp".into(),
-                crate::agent_resume::AgentSessionRef::id("omp-new"),
+                "kelpie:pi".into(),
+                "pi".into(),
+                crate::agent_resume::AgentSessionRef::id("pi-new"),
                 Some(400),
                 Some("startup".into()),
             )
             .expect("fresh process and session should claim the pane");
         let fresh = terminal.set_hook_authority_with_session_ref(
-            "kelpie:omp".into(),
-            "omp".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Working,
             None,
-            crate::agent_resume::AgentSessionRef::id("omp-new"),
+            crate::agent_resume::AgentSessionRef::id("pi-new"),
             Some(500),
         );
 
@@ -4193,17 +4131,17 @@ mod tests {
     fn visible_working_does_not_override_full_lifecycle_hook_idle() {
         let now = Instant::now();
         let mut terminal = test_terminal();
-        terminal.set_detected_state(Some(Agent::Kimi), AgentState::Idle);
+        terminal.set_detected_state(Some(Agent::OpenCode), AgentState::Idle);
         anchor_full_lifecycle_session(
             &mut terminal,
-            Agent::Kimi,
-            "kelpie:kimi",
-            "kimi",
-            crate::agent_resume::AgentSessionRef::id("kimi-root").unwrap(),
+            Agent::OpenCode,
+            "kelpie:opencode",
+            "opencode",
+            crate::agent_resume::AgentSessionRef::id("opencode-root").unwrap(),
         );
         terminal.set_hook_authority_at(
-            "kelpie:kimi".into(),
-            "kimi".into(),
+            "kelpie:opencode".into(),
+            "opencode".into(),
             AgentState::Idle,
             None,
             None,
@@ -4212,7 +4150,7 @@ mod tests {
         );
 
         let change = terminal.set_detected_state_with_screen_signals_at(
-            Some(Agent::Kimi),
+            Some(Agent::OpenCode),
             AgentState::Working,
             false,
             false,
@@ -4230,17 +4168,17 @@ mod tests {
     fn detected_working_fallback_is_ignored_under_full_lifecycle_hook_authority() {
         let now = Instant::now();
         let mut terminal = test_terminal();
-        terminal.set_detected_state(Some(Agent::Kilo), AgentState::Idle);
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
         anchor_full_lifecycle_session(
             &mut terminal,
-            Agent::Kilo,
-            "kelpie:kilo",
-            "kilo",
-            crate::agent_resume::AgentSessionRef::id("kilo-root").unwrap(),
+            Agent::Pi,
+            "kelpie:pi",
+            "pi",
+            crate::agent_resume::AgentSessionRef::id("pi-root").unwrap(),
         );
         terminal.set_hook_authority_at(
-            "kelpie:kilo".into(),
-            "kilo".into(),
+            "kelpie:pi".into(),
+            "pi".into(),
             AgentState::Idle,
             None,
             None,
@@ -4249,7 +4187,7 @@ mod tests {
         );
 
         let change = terminal.set_detected_state_with_screen_signals_at(
-            Some(Agent::Kilo),
+            Some(Agent::Pi),
             AgentState::Working,
             false,
             false,
@@ -5770,9 +5708,9 @@ mod tests {
         let mut terminal = test_terminal();
         terminal
             .set_agent_session_ref(
-                "kelpie:droid".into(),
-                "droid".into(),
-                crate::agent_resume::AgentSessionRef::id("droid-session"),
+                "kelpie:copilot".into(),
+                "copilot".into(),
+                crate::agent_resume::AgentSessionRef::id("copilot-session"),
                 Some(20),
             )
             .expect("initial session should be accepted");
@@ -5792,7 +5730,7 @@ mod tests {
                 session.agent.as_str(),
                 session.session_ref.value.as_str()
             )),
-            Some(("kelpie:droid", "droid", "droid-session"))
+            Some(("kelpie:copilot", "copilot", "copilot-session"))
         );
     }
 
@@ -6049,9 +5987,9 @@ mod tests {
         let mut terminal = test_terminal();
         terminal
             .set_agent_session_ref(
-                "kelpie:droid".into(),
-                "droid".into(),
-                crate::agent_resume::AgentSessionRef::id("droid-session"),
+                "kelpie:copilot".into(),
+                "copilot".into(),
+                crate::agent_resume::AgentSessionRef::id("copilot-session"),
                 Some(20),
             )
             .expect("initial session should be accepted");
@@ -6073,7 +6011,7 @@ mod tests {
                 session.agent.as_str(),
                 session.session_ref.value.as_str()
             )),
-            Some(("kelpie:droid", "droid", "droid-session"))
+            Some(("kelpie:copilot", "copilot", "copilot-session"))
         );
     }
 
@@ -6634,20 +6572,20 @@ mod tests {
     #[test]
     fn detected_agent_disappearance_does_not_clear_full_lifecycle_hook_session_ref() {
         let mut terminal = test_terminal();
-        terminal.set_detected_state(Some(Agent::Kimi), AgentState::Idle);
+        terminal.set_detected_state(Some(Agent::OpenCode), AgentState::Idle);
         anchor_full_lifecycle_session(
             &mut terminal,
-            Agent::Kimi,
-            "kelpie:kimi",
-            "kimi",
-            crate::agent_resume::AgentSessionRef::id("kimi-session").unwrap(),
+            Agent::OpenCode,
+            "kelpie:opencode",
+            "opencode",
+            crate::agent_resume::AgentSessionRef::id("opencode-session").unwrap(),
         );
         terminal.set_hook_authority_with_session_ref(
-            "kelpie:kimi".into(),
-            "kimi".into(),
+            "kelpie:opencode".into(),
+            "opencode".into(),
             AgentState::Working,
             None,
-            crate::agent_resume::AgentSessionRef::id("kimi-session"),
+            crate::agent_resume::AgentSessionRef::id("opencode-session"),
             Some(20),
         );
 
@@ -6656,7 +6594,7 @@ mod tests {
         assert!(!mutation.session_ref_changed);
         assert!(terminal.hook_authority.is_some());
         assert!(terminal.persisted_agent_session.is_none());
-        assert_eq!(terminal.effective_agent_label(), Some("kimi"));
+        assert_eq!(terminal.effective_agent_label(), Some("opencode"));
     }
 
     #[test]

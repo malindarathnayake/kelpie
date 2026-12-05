@@ -99,14 +99,8 @@ pub struct PersistedAgentSession {
 impl AgentSessionRef {
     /// A session id that passes [`valid_resume_session_id`].
     pub fn id(value: impl Into<String>) -> Option<Self> {
-        Self::agent_id("", value)
-    }
-
-    /// A session id reported for `agent`: [`valid_resume_session_id`], plus Letta's
-    /// `default:<agent id>` form.
-    pub fn agent_id(agent: &str, value: impl Into<String>) -> Option<Self> {
         let value = value.into();
-        valid_agent_session_id(agent, &value).then_some(Self {
+        valid_resume_session_id(&value).then_some(Self {
             kind: AgentSessionRefKind::Id,
             value,
         })
@@ -131,13 +125,13 @@ pub fn session_ref_from_report(
         return None;
     }
 
-    if agent == "pi" || agent == "omp" {
+    if agent == "pi" {
         return _agent_session_path
             .and_then(AgentSessionRef::path)
             .or_else(|| agent_session_id.and_then(AgentSessionRef::id));
     }
 
-    agent_session_id.and_then(|id| AgentSessionRef::agent_id(agent, id))
+    agent_session_id.and_then(AgentSessionRef::id)
 }
 
 pub fn persisted_session_from_launch_args(
@@ -174,13 +168,30 @@ pub fn is_reserved_native_state_source(source: &str, agent: &str) -> bool {
         ("kelpie:claude", "claude")
             | ("kelpie:codex", "codex")
             | ("kelpie:copilot", "copilot")
-            | ("kelpie:devin", "devin")
-            | ("kelpie:droid", "droid")
-            | ("kelpie:qodercli", "qodercli")
             | ("kelpie:qwen", "qwen")
             | ("kelpie:cursor", "cursor")
             | ("kelpie:grok", "grok")
     )
+}
+
+/// Hook sources of the integrations removed in Kelpie 0.3.5. A hook installed by an
+/// earlier release keeps reporting under one of these until it is uninstalled; its
+/// reports are rejected so that a stale script cannot take over a pane's state.
+/// Remove in 0.3.6 together with `integration::retired`.
+pub const RETIRED_INTEGRATION_SOURCES: [&str; 9] = [
+    "kelpie:letta",
+    "kelpie:mastracode",
+    "kelpie:maki",
+    "kelpie:omp",
+    "kelpie:kilo",
+    "kelpie:kimi",
+    "kelpie:devin",
+    "kelpie:droid",
+    "kelpie:qodercli",
+];
+
+pub fn is_retired_integration_source(source: &str) -> bool {
+    RETIRED_INTEGRATION_SOURCES.contains(&source)
 }
 
 pub fn session_ref_from_snapshot(
@@ -193,8 +204,8 @@ pub fn session_ref_from_snapshot(
         return None;
     }
     let session_ref = match (agent, kind) {
-        ("pi" | "omp", AgentSessionRefKind::Path) => AgentSessionRef::path(value)?,
-        (_, AgentSessionRefKind::Id) => AgentSessionRef::agent_id(agent, value)?,
+        ("pi", AgentSessionRefKind::Path) => AgentSessionRef::path(value)?,
+        (_, AgentSessionRefKind::Id) => AgentSessionRef::id(value)?,
         _ => return None,
     };
     Some(PersistedAgentSession {
@@ -233,29 +244,8 @@ pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<
         ("kelpie:copilot", "copilot", AgentSessionRefKind::Id) => {
             vec!["copilot".into(), format!("--resume={}", session_ref.value)]
         }
-        ("kelpie:devin", "devin", AgentSessionRefKind::Id) => {
-            vec!["devin".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("kelpie:droid", "droid", AgentSessionRefKind::Id) => {
-            vec!["droid".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("kelpie:kimi", "kimi", AgentSessionRefKind::Id) => {
-            vec!["kimi".into(), "--session".into(), session_ref.value.clone()]
-        }
-        ("kelpie:mastracode", "mastracode", AgentSessionRefKind::Id) => {
-            vec![
-                "mastracode".into(),
-                "--thread".into(),
-                session_ref.value.clone(),
-            ]
-        }
         ("kelpie:pi", "pi", AgentSessionRefKind::Path | AgentSessionRefKind::Id) => {
             vec!["pi".into(), "--session".into(), session_ref.value.clone()]
-        }
-        ("kelpie:omp", "omp", AgentSessionRefKind::Path | AgentSessionRefKind::Id) => {
-            // omp resume is `-r, --resume=<value>` (ID prefix or path); it has no
-            // `--session` flag, unlike pi.
-            vec!["omp".into(), format!("--resume={}", session_ref.value)]
         }
         ("kelpie:hermes", "hermes", AgentSessionRefKind::Id) => {
             vec![
@@ -271,18 +261,8 @@ pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<
                 session_ref.value.clone(),
             ]
         }
-        ("kelpie:qodercli", "qodercli", AgentSessionRefKind::Id) => {
-            vec![
-                "qodercli".into(),
-                "--resume".into(),
-                session_ref.value.clone(),
-            ]
-        }
         ("kelpie:qwen", "qwen", AgentSessionRefKind::Id) => {
             vec!["qwen".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("kelpie:kilo", "kilo", AgentSessionRefKind::Id) => {
-            vec!["kilo".into(), "--session".into(), session_ref.value.clone()]
         }
         ("kelpie:cursor", "cursor", AgentSessionRefKind::Id) => {
             vec![
@@ -305,26 +285,6 @@ pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<
         }
         ("kelpie:grok", "grok", AgentSessionRefKind::Id) => {
             vec!["grok".into(), "--resume".into(), session_ref.value.clone()]
-        }
-        ("kelpie:letta", "letta", AgentSessionRefKind::Id) => {
-            if let Some(agent_id) = session_ref.value.strip_prefix("default:") {
-                if agent_id.is_empty() {
-                    return None;
-                }
-                vec![
-                    "letta".into(),
-                    "--conversation".into(),
-                    "default".into(),
-                    "--agent".into(),
-                    agent_id.into(),
-                ]
-            } else {
-                vec![
-                    "letta".into(),
-                    "--conversation".into(),
-                    session_ref.value.clone(),
-                ]
-            }
         }
         _ => return None,
     };
@@ -349,21 +309,13 @@ pub(crate) fn is_official_agent_source(source: &str, agent: &str) -> bool {
         ("kelpie:claude", "claude")
             | ("kelpie:codex", "codex")
             | ("kelpie:copilot", "copilot")
-            | ("kelpie:devin", "devin")
-            | ("kelpie:droid", "droid")
-            | ("kelpie:kimi", "kimi")
-            | ("kelpie:omp", "omp")
-            | ("kelpie:mastracode", "mastracode")
             | ("kelpie:pi", "pi")
             | ("kelpie:hermes", "hermes")
             | ("kelpie:opencode", "opencode")
-            | ("kelpie:qodercli", "qodercli")
             | ("kelpie:qwen", "qwen")
-            | ("kelpie:kilo", "kilo")
             | ("kelpie:cursor", "cursor")
             | ("kelpie:antigravity_cli", "agy")
             | ("kelpie:grok", "grok")
-            | ("kelpie:letta", "letta")
     )
 }
 
@@ -377,17 +329,6 @@ pub fn valid_resume_session_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
-
-/// [`valid_resume_session_id`], or for Letta only `default:<agent id>` with a valid agent
-/// id: the Letta hook reports its default conversation that way, and `plan` splits it into
-/// separate arguments.
-pub(crate) fn valid_agent_session_id(agent: &str, id: &str) -> bool {
-    valid_resume_session_id(id)
-        || (agent == "letta"
-            && id
-                .strip_prefix("default:")
-                .is_some_and(valid_resume_session_id))
 }
 
 fn valid_session_path(value: &str) -> bool {
@@ -445,12 +386,27 @@ mod tests {
     fn native_state_reservation_excludes_full_lifecycle_sources() {
         assert!(is_reserved_native_state_source("kelpie:claude", "claude"));
         assert!(is_reserved_native_state_source("kelpie:codex", "codex"));
-        assert!(is_reserved_native_state_source("kelpie:devin", "devin"));
-        assert!(!is_reserved_native_state_source("kelpie:kimi", "kimi"));
+        assert!(!is_reserved_native_state_source("kelpie:pi", "pi"));
         assert!(!is_reserved_native_state_source(
             "kelpie:opencode",
             "opencode"
         ));
+    }
+
+    #[test]
+    fn retired_integration_sources_no_longer_resume() {
+        for source in RETIRED_INTEGRATION_SOURCES {
+            assert!(is_retired_integration_source(source));
+            let agent = source.strip_prefix("kelpie:").unwrap();
+            assert!(!is_official_agent_source(source, agent), "{source}");
+            assert!(!is_reserved_native_state_source(source, agent), "{source}");
+            assert!(
+                session_ref_from_snapshot(source, agent, AgentSessionRefKind::Id, "session-1")
+                    .is_none()
+            );
+        }
+        assert!(!is_retired_integration_source("kelpie:pi"));
+        assert!(!is_retired_integration_source("custom:droid"));
     }
 
     #[test]
@@ -490,7 +446,6 @@ mod tests {
     #[test]
     fn planner_allows_supported_agents() {
         let pi_session = absolute_test_path("pi-session.jsonl");
-        let omp_session = absolute_test_path("omp-session.jsonl");
         assert_eq!(
             plan(
                 "kelpie:claude",
@@ -523,46 +478,6 @@ mod tests {
         );
         assert_eq!(
             plan(
-                "kelpie:devin",
-                "devin",
-                &AgentSessionRef::id("devin-session").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["devin", "--resume", "devin-session"]
-        );
-        assert_eq!(
-            plan(
-                "kelpie:droid",
-                "droid",
-                &AgentSessionRef::id("droid-session").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["droid", "--resume", "droid-session"]
-        );
-        assert_eq!(
-            plan(
-                "kelpie:kimi",
-                "kimi",
-                &AgentSessionRef::id("kimi-session").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["kimi", "--session", "kimi-session"]
-        );
-        assert_eq!(
-            plan(
-                "kelpie:mastracode",
-                "mastracode",
-                &AgentSessionRef::id("mastracode-session").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["mastracode", "--thread", "mastracode-session"]
-        );
-        assert_eq!(
-            plan(
                 "kelpie:pi",
                 "pi",
                 &AgentSessionRef::path(&pi_session).unwrap()
@@ -570,16 +485,6 @@ mod tests {
             .unwrap()
             .argv,
             vec!["pi", "--session", pi_session.as_str()]
-        );
-        assert_eq!(
-            plan(
-                "kelpie:omp",
-                "omp",
-                &AgentSessionRef::path(&omp_session).unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["omp", format!("--resume={omp_session}").as_str()]
         );
         assert_eq!(
             plan(
@@ -603,16 +508,6 @@ mod tests {
         );
         assert_eq!(
             plan(
-                "kelpie:qodercli",
-                "qodercli",
-                &AgentSessionRef::id("qoder-session").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["qodercli", "--resume", "qoder-session"]
-        );
-        assert_eq!(
-            plan(
                 "kelpie:qwen",
                 "qwen",
                 &AgentSessionRef::id("qwen-session").unwrap()
@@ -620,16 +515,6 @@ mod tests {
             .unwrap()
             .argv,
             vec!["qwen", "--resume", "qwen-session"]
-        );
-        assert_eq!(
-            plan(
-                "kelpie:kilo",
-                "kilo",
-                &AgentSessionRef::id("kilo-session").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["kilo", "--session", "kilo-session"]
         );
         assert_eq!(
             plan(
@@ -669,35 +554,6 @@ mod tests {
             .argv,
             vec!["grok", "--resume", "grok-session"]
         );
-        assert_eq!(
-            plan(
-                "kelpie:letta",
-                "letta",
-                &AgentSessionRef::id("conversation-123").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["letta", "--conversation", "conversation-123"]
-        );
-        assert_eq!(
-            plan(
-                "kelpie:letta",
-                "letta",
-                &AgentSessionRef::agent_id("letta", "default:agent-123").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["letta", "--conversation", "default", "--agent", "agent-123"]
-        );
-        assert!(plan(
-            "kelpie:letta",
-            "letta",
-            &AgentSessionRef {
-                kind: AgentSessionRefKind::Id,
-                value: "default:".into(),
-            }
-        )
-        .is_none());
     }
 
     #[test]
@@ -718,9 +574,8 @@ mod tests {
     }
 
     #[test]
-    fn report_ref_prefers_pi_and_omp_paths_and_validates_values() {
+    fn report_ref_prefers_pi_paths_and_validates_values() {
         let pi_session = absolute_test_path("pi-session.jsonl");
-        let omp_session = absolute_test_path("omp-session.jsonl");
         let claude_session = absolute_test_path("claude-session");
         let copilot_session = absolute_test_path("copilot-session");
         let session_ref = session_ref_from_report(
@@ -741,32 +596,14 @@ mod tests {
         assert!(session_ref_from_report("custom:pi", "pi", Some("pi-id".into()), None).is_none());
 
         let session_ref = session_ref_from_report(
-            "kelpie:omp",
-            "omp",
-            Some("omp-id".into()),
-            Some(omp_session.clone()),
-        )
-        .unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Path);
-        assert_eq!(session_ref.value, omp_session);
-
-        let session_ref =
-            session_ref_from_report("kelpie:omp", "omp", Some("omp-id".into()), None).unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "omp-id");
-        let session_ref = session_ref_from_report(
-            "kelpie:omp",
-            "omp",
-            Some("omp-id".into()),
+            "kelpie:pi",
+            "pi",
+            Some("pi-id".into()),
             Some("relative.jsonl".into()),
         )
         .unwrap();
         assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "omp-id");
-        assert!(
-            session_ref_from_report("kelpie:omp", "omp", None, Some("relative.jsonl".into()))
-                .is_none()
-        );
+        assert_eq!(session_ref.value, "pi-id");
 
         assert!(
             session_ref_from_report("kelpie:claude", "claude", None, Some(claude_session))
@@ -782,51 +619,6 @@ mod tests {
             session_ref_from_report("kelpie:copilot", "copilot", None, Some(copilot_session))
                 .is_none()
         );
-
-        let session_ref =
-            session_ref_from_report("kelpie:devin", "devin", Some("devin-id".into()), None)
-                .unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "devin-id");
-
-        let session_ref =
-            session_ref_from_report("kelpie:droid", "droid", Some("droid-id".into()), None)
-                .unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "droid-id");
-        assert!(session_ref_from_report(
-            "kelpie:droid",
-            "droid",
-            None,
-            Some("/tmp/droid-session".into())
-        )
-        .is_none());
-
-        let session_ref =
-            session_ref_from_report("kelpie:kimi", "kimi", Some("kimi-id".into()), None).unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "kimi-id");
-
-        let session_ref = session_ref_from_report(
-            "kelpie:mastracode",
-            "mastracode",
-            Some("mastracode-id".into()),
-            None,
-        )
-        .unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "mastracode-id");
-
-        let session_ref =
-            session_ref_from_report("kelpie:kilo", "kilo", Some("kilo-id".into()), None).unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "kilo-id");
-
-        let session_ref =
-            session_ref_from_report("kelpie:qodercli", "qodercli", Some("qoder-id".into()), None)
-                .unwrap();
-        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
-        assert_eq!(session_ref.value, "qoder-id");
 
         let session_ref =
             session_ref_from_report("kelpie:qwen", "qwen", Some("qwen-id".into()), None).unwrap();
@@ -932,9 +724,6 @@ mod tests {
 
         let copilot_plan = plan("kelpie:copilot", "copilot", &session_ref).unwrap();
         assert_eq!(copilot_plan.argv, vec!["copilot", "--resume=abc; rm -rf /"]);
-
-        let devin_plan = plan("kelpie:devin", "devin", &session_ref).unwrap();
-        assert_eq!(devin_plan.argv, vec!["devin", "--resume", id]);
     }
 
     #[test]
@@ -958,11 +747,7 @@ mod tests {
             ("claude", "-dangerously-skip-permissions"),
             ("claude", "--resume"),
             ("codex", "default:agent-123"),
-            ("letta", "default:"),
-            ("letta", "default:-x"),
-            ("letta", "default:a'b"),
-            ("letta", "default:a:b"),
-            ("letta", "other:agent-123"),
+            ("claude", "default:agent-123"),
         ];
         for (agent, id) in rejected {
             assert!(report(agent, id).is_none(), "report {agent} {id:?}");
@@ -973,8 +758,6 @@ mod tests {
         for (agent, id) in [
             ("claude", uuid),
             ("codex", uuid),
-            ("letta", uuid),
-            ("letta", "default:agent-123"),
             ("hermes", "20250805_142301_a1b2c3"),
         ] {
             assert_eq!(report(agent, id).unwrap().value, id, "report {agent}");
@@ -984,25 +767,13 @@ mod tests {
                 "load {agent}"
             );
         }
-        assert_eq!(
-            plan(
-                "kelpie:letta",
-                "letta",
-                &report("letta", "default:agent-123").unwrap()
-            )
-            .unwrap()
-            .argv,
-            vec!["letta", "--conversation", "default", "--agent", "agent-123"]
-        );
     }
 
     #[test]
     fn planner_rejects_path_refs_for_id_only_agents() {
         let hermes_session = absolute_test_path("hermes-session");
         let opencode_session = absolute_test_path("opencode-session");
-        let kilo_session = absolute_test_path("kilo-session");
         let copilot_session = absolute_test_path("copilot-session");
-        let devin_session = absolute_test_path("devin-session");
         assert!(plan(
             "kelpie:hermes",
             "hermes",
@@ -1016,30 +787,11 @@ mod tests {
         )
         .is_none());
         assert!(plan(
-            "kelpie:kilo",
-            "kilo",
-            &AgentSessionRef::path(&kilo_session).unwrap()
-        )
-        .is_none());
-        assert!(plan(
             "kelpie:copilot",
             "copilot",
             &AgentSessionRef::path(&copilot_session).unwrap()
         )
         .is_none());
-        assert!(plan(
-            "kelpie:devin",
-            "devin",
-            &AgentSessionRef::path(&devin_session).unwrap()
-        )
-        .is_none());
-        assert!(session_ref_from_snapshot(
-            "kelpie:mastracode",
-            "mastracode",
-            AgentSessionRefKind::Id,
-            "mastracode-session"
-        )
-        .is_some());
         assert!(session_ref_from_snapshot(
             "kelpie:hermes",
             "hermes",
@@ -1055,24 +807,10 @@ mod tests {
         )
         .is_some());
         assert!(session_ref_from_snapshot(
-            "kelpie:kilo",
-            "kilo",
-            AgentSessionRefKind::Id,
-            "kilo-session"
-        )
-        .is_some());
-        assert!(session_ref_from_snapshot(
             "kelpie:copilot",
             "copilot",
             AgentSessionRefKind::Id,
             "copilot-session"
-        )
-        .is_some());
-        assert!(session_ref_from_snapshot(
-            "kelpie:devin",
-            "devin",
-            AgentSessionRefKind::Id,
-            "devin-session"
         )
         .is_some());
         assert!(session_ref_from_snapshot(

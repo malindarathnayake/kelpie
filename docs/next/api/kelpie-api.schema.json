@@ -2294,6 +2294,7 @@
           "type": "object"
         },
         "IntegrationTarget": {
+          "description": "An agent integration Kelpie can install. Part of the frozen generation-1\nclient contract: variants are never removed, renamed or reordered. The\nintegrations removed in Kelpie 0.3.5 stay here as retired targets that can\nstill be uninstalled but no longer installed.",
           "enum": [
             "pi",
             "omp",
@@ -8968,6 +8969,7 @@
           "type": "string"
         },
         "IntegrationTarget": {
+          "description": "An agent integration Kelpie can install. Part of the frozen generation-1\nclient contract: variants are never removed, renamed or reordered. The\nintegrations removed in Kelpie 0.3.5 stay here as retired targets that can\nstill be uninstalled but no longer installed.",
           "enum": [
             "pi",
             "omp",

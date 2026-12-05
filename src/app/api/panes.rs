@@ -1587,6 +1587,9 @@ impl App {
         id: String,
         params: PaneReportAgentParams,
     ) -> String {
+        if let Some(error) = retired_integration_report(&id, &params.source) {
+            return error;
+        }
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -1642,6 +1645,9 @@ impl App {
         id: String,
         params: PaneReportAgentSessionParams,
     ) -> String {
+        if let Some(error) = retired_integration_report(&id, &params.source) {
+            return error;
+        }
         let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
             return pane_not_found(id, &params.pane_id);
         };
@@ -2402,6 +2408,19 @@ fn validate_optional_resume_argv(argv: Option<&[String]>) -> Result<(), String> 
     argv.map_or(Ok(()), crate::agent_resume::validate_resume_argv)
 }
 
+/// A hook left behind by an integration removed in 0.3.5 keeps reporting until
+/// it is uninstalled. Its reports are rejected before any state change so that
+/// a stale script cannot take over the pane; the hooks discard the error.
+fn retired_integration_report(id: &str, source: &str) -> Option<String> {
+    crate::agent_resume::is_retired_integration_source(source).then(|| {
+        encode_error(
+            id.to_string(),
+            "integration_retired",
+            format!("{source} integration was removed in Kelpie 0.3.5"),
+        )
+    })
+}
+
 /// A session id from an official agent integration that Kelpie cannot keep is
 /// ignored, together with the report's resume command, which belongs to that
 /// session; the rest of the report still applies. Only the pane and agent are
@@ -2417,7 +2436,7 @@ fn drop_rejected_session_id(
     match session_id {
         Some(session_id)
             if crate::agent_resume::is_official_agent_source(source, agent)
-                && !crate::agent_resume::valid_agent_session_id(agent, &session_id) =>
+                && !crate::agent_resume::valid_resume_session_id(&session_id) =>
         {
             tracing::warn!(
                 pane_id = %pane_id,

@@ -1393,10 +1393,10 @@ mod tests {
                 process_group_id: 42,
                 processes: vec![crate::platform::ForegroundProcess {
                     pid: 42,
-                    name: "droid".to_string(),
-                    argv0: Some("droid".to_string()),
-                    argv: Some(vec!["droid".to_string()]),
-                    cmdline: Some("droid".to_string()),
+                    name: "codex".to_string(),
+                    argv0: Some("codex".to_string()),
+                    argv: Some(vec!["codex".to_string()]),
+                    cmdline: Some("codex".to_string()),
                 }],
             }),
         ));

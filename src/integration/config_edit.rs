@@ -6,9 +6,7 @@ use serde_json::{json, Map, Value};
 use super::command::{hook_command, legacy_bash_hook_command};
 #[cfg(windows)]
 use super::file_ops::legacy_bash_hook_path;
-use super::{
-    HERMES_PLUGIN_INSTALL_NAME, KIMI_CONFIG_BLOCK_BEGIN, KIMI_CONFIG_BLOCK_END, KIMI_HOOK_EVENTS,
-};
+use super::HERMES_PLUGIN_INSTALL_NAME;
 
 pub(crate) fn ensure_hooks_object<'a>(
     settings: &'a mut Value,
@@ -101,40 +99,6 @@ pub(crate) fn ensure_command_hook(
     );
 
     entries.push(Value::Object(entry));
-    Ok(())
-}
-
-// Claude and Codex use nested hook groups:
-//   { "matcher": "...", "hooks": [{ "type": "command", ... }] }
-// Copilot uses the flatter settings shape:
-//   { "type": "command", "matcher": "...", "bash": "...", ... }
-// Keep the helpers separate so install/uninstall preserves unrelated hooks in
-// each agent's native format instead of normalizing user configuration.
-pub(crate) fn ensure_flat_command_hook(
-    hooks: &mut Map<String, Value>,
-    event: &str,
-    command: String,
-    timeout_ms: u64,
-) -> io::Result<()> {
-    let entries = hooks
-        .entry(event.to_string())
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(|| io::Error::other(format!("hook entries for {event} must be an array")))?;
-
-    if entries.iter().any(|entry| {
-        entry.get("type").and_then(Value::as_str) == Some("command")
-            && entry.get("command").and_then(Value::as_str) == Some(command.as_str())
-    }) {
-        return Ok(());
-    }
-
-    entries.push(json!({
-        "type": "command",
-        "command": command,
-        "timeout": timeout_ms,
-        "description": "Report MastraCode agent state to Kelpie",
-    }));
     Ok(())
 }
 
@@ -850,100 +814,6 @@ pub(crate) fn build_codex_config_with_hooks(content: &str) -> String {
     }
 
     join_toml_lines(lines, trailing_newline)
-}
-
-pub(crate) fn build_kimi_config_with_hooks(content: &str, hook_path: &Path) -> String {
-    let mut result = remove_kimi_config_block(content)
-        .trim_end_matches('\n')
-        .to_string();
-    if !result.is_empty() {
-        result.push('\n');
-        result.push('\n');
-    }
-
-    result.push_str(KIMI_CONFIG_BLOCK_BEGIN);
-    result.push('\n');
-    for (event, matcher, action) in KIMI_HOOK_EVENTS {
-        result.push_str(&kimi_hook_table(event, matcher, hook_path, action));
-    }
-    result.push_str(KIMI_CONFIG_BLOCK_END);
-    result.push('\n');
-    result
-}
-
-pub(crate) fn kimi_hook_table(
-    event: &str,
-    matcher: Option<&str>,
-    hook_path: &Path,
-    action: &str,
-) -> String {
-    let command = hook_command(hook_path, Some(action));
-    let matcher = matcher
-        .map(|matcher| format!("matcher = {}\n", toml_basic_string(matcher)))
-        .unwrap_or_default();
-    format!(
-        "[[hooks]]\nevent = {}\n{matcher}command = {}\ntimeout = 10\n\n",
-        toml_basic_string(event),
-        toml_basic_string(&command)
-    )
-}
-
-pub(crate) fn remove_kimi_config_block(content: &str) -> String {
-    let trailing_newline = content.ends_with('\n');
-    let mut lines = Vec::new();
-    let mut in_block = false;
-    let mut removed_block = false;
-
-    for line in content.lines() {
-        if line.trim() == KIMI_CONFIG_BLOCK_BEGIN {
-            in_block = true;
-            removed_block = true;
-            continue;
-        }
-        if in_block {
-            if line.trim() == KIMI_CONFIG_BLOCK_END {
-                in_block = false;
-            }
-            continue;
-        }
-        lines.push(line.to_string());
-    }
-
-    if !removed_block {
-        return content.to_string();
-    }
-
-    let mut result = join_toml_lines(lines, trailing_newline);
-    while result.ends_with("\n\n") {
-        result.pop();
-    }
-    if result == "\n" {
-        String::new()
-    } else {
-        result
-    }
-}
-
-pub(crate) fn toml_basic_string(value: &str) -> String {
-    let mut result = String::with_capacity(value.len() + 2);
-    result.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => result.push_str("\\\""),
-            '\\' => result.push_str("\\\\"),
-            '\u{08}' => result.push_str("\\b"),
-            '\t' => result.push_str("\\t"),
-            '\n' => result.push_str("\\n"),
-            '\u{0c}' => result.push_str("\\f"),
-            '\r' => result.push_str("\\r"),
-            ch if ch <= '\u{1f}' || ch == '\u{7f}' => {
-                result.push_str(&format!("\\u{:04X}", ch as u32));
-            }
-            ch => result.push(ch),
-        }
-    }
-    result.push('"');
-    result
 }
 
 pub(crate) fn join_toml_lines(lines: Vec<String>, trailing_newline: bool) -> String {
