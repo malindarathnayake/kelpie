@@ -65,7 +65,7 @@ const TRIAGE = {
   type: 'object',
   properties: {
     verdict: { type: 'string', enum: ['port', 'port-adapted', 'skip', 'owner-decision'] },
-    skip_class: { type: 'string', enum: ['none', 'release-metadata', 'website-publishing', 'not-applicable', 'already-in-kelpie', 'superseded-by-fork'] },
+    skip_class: { type: 'string', enum: ['none', 'release-metadata', 'website-publishing', 'not-applicable', 'already-in-kelpie', 'superseded-by-fork', 'dropped-agent'] },
     need: { type: 'string', description: 'what breaks for a Kelpie user without it, on which platform, how likely' },
     kelpie_evidence: { type: 'array', items: { type: 'string' }, description: 'file:line in Kelpie showing the affected code exists, or is absent/already fixed' },
     approach: { type: 'string', description: 'how to port: conflicts expected, renames needed, fork areas it touches' },
@@ -149,7 +149,7 @@ if (mode === 'plan') {
     (c) => agent(`${KELPIE}
 ${READ_ONLY}
 Triage upstream herdr commit ${c.sha} "${c.subject}" for Kelpie. Read 'git show ${c.sha}' and the matching Kelpie code.
-Decide whether Kelpie needs it: does the affected code exist in Kelpie (cite file:line), is the bug reachable for a Kelpie user (Windows, macOS, remote machines over SSH), is it already fixed or superseded by fork changes, or is it herdr release metadata / website publishing? 'owner-decision' is for design conflicts with fork behaviour or very large refactors. Describe the porting approach and name earlier pending commits it depends on.
+Decide whether Kelpie needs it: does the affected code exist in Kelpie (cite file:line), is the bug reachable for a Kelpie user (Windows, macOS, remote machines over SSH), is it already fixed or superseded by fork changes, or is it herdr release metadata / website publishing? 'owner-decision' is for design conflicts with fork behaviour or very large refactors. Kelpie removed nine agents in 0.3.5 (owner decision 2026-12-01): letta, mastracode, maki, omp, kilo, kimi, devin, droid and qodercli; a commit that only touches their src/detect/manifests/<id>.toml, src/integration/assets/<id>/ or Agent::<Variant> arms is a skip with skip_class 'dropped-agent'. Describe the porting approach and name earlier pending commits it depends on.
 All pending commits, oldest first:
 ${list}`,
       { label: `triage:${c.sha.slice(0, 10)}`, phase: 'Triage', schema: TRIAGE }),
