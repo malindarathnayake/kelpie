@@ -142,10 +142,13 @@ fn candidate_metadata(path: &Path) -> Option<std::fs::Metadata> {
 /// Stdout readers still blocked after their probe returned, by program. A
 /// helper process that inherited the probe's stdout keeps its reader thread
 /// and pipe handle alive; that program is not probed again until the reader
-/// exits, so failed-probe retries cannot pile up stuck readers.
-static LINGERING_READERS: OnceLock<Mutex<HashMap<PathBuf, Arc<AtomicBool>>>> = OnceLock::new();
+/// exits, so failed-probe retries cannot pile up stuck readers. Every such
+/// reader is kept: two callers probing the same program at once (host facts
+/// and the system meter both run `nvidia-smi`) may each leave one.
+type Readers = HashMap<PathBuf, Vec<Arc<AtomicBool>>>;
+static LINGERING_READERS: OnceLock<Mutex<Readers>> = OnceLock::new();
 
-fn lingering_readers() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Arc<AtomicBool>>> {
+fn lingering_readers() -> std::sync::MutexGuard<'static, Readers> {
     LINGERING_READERS
         .get_or_init(Mutex::default)
         .lock()
@@ -155,14 +158,20 @@ fn lingering_readers() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Arc<At
 /// True while an earlier probe of `program` still has a blocked reader.
 fn reader_still_lingering(program: &Path) -> bool {
     let mut readers = lingering_readers();
-    readers.retain(|_, alive| alive.load(Ordering::Acquire));
+    readers.retain(|_, flags| {
+        flags.retain(|alive| alive.load(Ordering::Acquire));
+        !flags.is_empty()
+    });
     readers.contains_key(program)
 }
 
 /// Remembers a reader that outlived its probe.
 fn note_lingering_reader(program: &Path, alive: &Arc<AtomicBool>) {
     if alive.load(Ordering::Acquire) {
-        lingering_readers().insert(program.to_path_buf(), Arc::clone(alive));
+        lingering_readers()
+            .entry(program.to_path_buf())
+            .or_default()
+            .push(Arc::clone(alive));
     }
 }
 
@@ -408,6 +417,25 @@ mod tests {
             ProbeRun::SpawnFailed,
             "probing resumes once the reader exits"
         );
+        assert!(!reader_still_lingering(&program));
+    }
+
+    #[test]
+    fn two_lingering_readers_of_one_program_are_both_kept() {
+        let program = std::env::temp_dir().join(format!(
+            "kelpie-host-facts-two-lingering-{}.exe",
+            std::process::id()
+        ));
+        let first = Arc::new(AtomicBool::new(true));
+        let second = Arc::new(AtomicBool::new(true));
+        note_lingering_reader(&program, &first);
+        note_lingering_reader(&program, &second);
+        second.store(false, Ordering::Release);
+        assert!(
+            reader_still_lingering(&program),
+            "the first reader still blocks"
+        );
+        first.store(false, Ordering::Release);
         assert!(!reader_still_lingering(&program));
     }
 

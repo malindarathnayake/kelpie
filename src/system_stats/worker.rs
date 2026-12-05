@@ -14,12 +14,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::model::{GpuStat, HostStats, HostStatsReport, PaneStats, ServerStats};
+use super::gpu::GpuPoll;
+use super::model::{HostStats, HostStatsReport, PaneStats, ServerStats};
 
 /// How long one `host.stats` call keeps the meter sampling.
 pub const API_INTEREST: Duration = Duration::from_secs(30);
 /// Seconds between GPU probes (spec §4).
 pub const GPU_INTERVAL: Duration = Duration::from_secs(15);
+/// How soon to look again while a GPU probe is still running.
+const GPU_PENDING_POLL: Duration = Duration::from_millis(200);
 
 /// The `[system]` settings the worker runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,8 +69,9 @@ pub trait Readers: Send {
     /// `interval` is the sampling interval in effect: a reader treats a gap
     /// of more than three intervals as a break in its CPU baseline.
     fn host(&mut self, interval: Duration) -> HostReading;
-    /// `None` when there is no NVIDIA GPU or the probe failed.
-    fn gpus(&mut self) -> Option<Vec<GpuStat>>;
+    /// Never blocks on the probe: [`GpuPoll::Pending`] while it runs.
+    /// `interval` is the GPU interval, the base of the failure backoff.
+    fn gpus(&mut self, interval: Duration) -> GpuPoll;
     /// `interval` as for [`Readers::host`], for the per-process CPU baseline.
     fn panes(&mut self, roots: &[PaneRoot], interval: Duration) -> PaneReading;
 }
@@ -498,9 +502,14 @@ impl Worker {
         };
         let mut touched = false;
         if !summary {
-            // Nobody looks: the next interest samples at once.
+            // Nobody looks: the next interest samples at once. GPU rows are
+            // dropped so a later host sample never restamps them; the GPU
+            // provider keeps its own probe schedule meanwhile.
             self.next_host = None;
             self.next_gpu = None;
+            if let Some(host) = self.report.host.as_mut() {
+                host.gpus.clear();
+            }
         }
         if !detail {
             self.next_panes = None;
@@ -532,13 +541,18 @@ impl Worker {
             touched = true;
         }
         if summary && self.next_gpu.is_none_or(|due| due <= now) && current()?.0 {
-            let gpus = self.readers.gpus().unwrap_or_default();
-            current()?;
-            if let Some(host) = self.report.host.as_mut() {
-                host.gpus = gpus;
+            match self.readers.gpus(self.settings.gpu_interval) {
+                // The probe runs on its own thread; CPU and RAM go on.
+                GpuPoll::Pending => self.next_gpu = Some(now + GPU_PENDING_POLL),
+                GpuPoll::Done(gpus) => {
+                    current()?;
+                    if let Some(host) = self.report.host.as_mut() {
+                        host.gpus = gpus.unwrap_or_default();
+                    }
+                    self.next_gpu = Some(now + self.settings.gpu_interval);
+                    touched = true;
+                }
             }
-            self.next_gpu = Some(now + self.settings.gpu_interval);
-            touched = true;
         }
         if detail && self.next_panes.is_none_or(|due| due <= now) && current()?.1 {
             let reading = self.readers.panes(panes, self.settings.interval);
@@ -584,6 +598,7 @@ impl Worker {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::super::model::GpuStat;
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
@@ -596,6 +611,8 @@ pub(crate) mod tests {
         pub pane_calls: Arc<AtomicUsize>,
         pub host: Arc<Mutex<HostReading>>,
         pub gpus: Arc<Mutex<Option<Vec<GpuStat>>>>,
+        /// While set, `gpus()` answers that the probe is still running.
+        pub gpu_pending: Arc<AtomicBool>,
         pub roots_seen: Arc<Mutex<Vec<Vec<PaneRoot>>>>,
         /// When set, `host()` blocks until the test sends on it.
         pub host_gate: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
@@ -630,9 +647,12 @@ pub(crate) mod tests {
             lock(&self.host).clone()
         }
 
-        fn gpus(&mut self) -> Option<Vec<GpuStat>> {
+        fn gpus(&mut self, _interval: Duration) -> GpuPoll {
             self.gpu_calls.fetch_add(1, Ordering::SeqCst);
-            lock(&self.gpus).clone()
+            if self.gpu_pending.load(Ordering::SeqCst) {
+                return GpuPoll::Pending;
+            }
+            GpuPoll::Done(lock(&self.gpus).clone())
         }
 
         fn panes(&mut self, roots: &[PaneRoot], _interval: Duration) -> PaneReading {
@@ -755,6 +775,43 @@ pub(crate) mod tests {
         let stopped = fake.counts();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(fake.counts(), stopped, "no reading after the last close");
+    }
+
+    #[test]
+    fn a_running_gpu_probe_does_not_hold_cpu_and_ram() {
+        let fake = FakeReaders::default();
+        fake.set_cpu(7.0);
+        fake.gpu_pending.store(true, Ordering::SeqCst);
+        *lock(&fake.gpus) = Some(vec![GpuStat {
+            index: 0,
+            utilization_percent: Some(42.0),
+            ..GpuStat::default()
+        }]);
+        // A GPU interval far above the pending re-poll, so collecting a
+        // finished probe cannot be waiting on the interval.
+        let mut settings = fast_settings();
+        settings.gpu_interval = Duration::from_secs(60);
+        let (notify, _notified) = counting_notify();
+        let worker = SystemStatsWorker::start(settings, Box::new(fake.clone()), notify).unwrap();
+        worker.set_subscribers(1, 0);
+        wait_until("host readings while the probe runs", || {
+            fake.counts().0 >= 4 && fake.counts().1 >= 2
+        });
+        let report = worker.report();
+        assert!(report.host.as_ref().unwrap().gpus.is_empty());
+        assert!(
+            fake.counts().1 <= fake.counts().0 * 2,
+            "pending polls are spaced, not a busy loop"
+        );
+
+        fake.gpu_pending.store(false, Ordering::SeqCst);
+        wait_until("gpu rows once the probe ends", || {
+            worker
+                .report()
+                .host
+                .as_ref()
+                .is_some_and(|host| host.gpus.len() == 1)
+        });
     }
 
     #[test]

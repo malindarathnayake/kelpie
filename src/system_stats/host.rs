@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::platform::system_load::{self, CpuCounters, MemoryLoad};
 
-use super::model::GpuStat;
+use super::gpu::{GpuPoll, GpuProvider, NvidiaSmi};
 use super::panes::{PaneMeter, PlatformProcesses};
 use super::worker::{HostReading, PaneReading, PaneRoot, Readers};
 
@@ -148,9 +148,10 @@ impl<S: HostSource> HostReader<S> {
     }
 }
 
-/// The readers a server samples with. GPU rows come in a later unit.
+/// The readers a server samples with.
 pub(crate) struct PlatformReaders {
     host: HostReader<PlatformHost>,
+    gpus: GpuProvider<NvidiaSmi>,
     panes: PaneMeter<PlatformProcesses>,
 }
 
@@ -158,6 +159,7 @@ impl PlatformReaders {
     pub(crate) fn new() -> Self {
         Self {
             host: HostReader::new(PlatformHost),
+            gpus: GpuProvider::new(NvidiaSmi::default()),
             panes: PaneMeter::new(PlatformProcesses),
         }
     }
@@ -168,8 +170,8 @@ impl Readers for PlatformReaders {
         self.host.read(Stamp::now(), interval)
     }
 
-    fn gpus(&mut self) -> Option<Vec<GpuStat>> {
-        None
+    fn gpus(&mut self, interval: Duration) -> GpuPoll {
+        self.gpus.poll(Instant::now(), interval)
     }
 
     fn panes(&mut self, roots: &[PaneRoot], interval: Duration) -> PaneReading {

@@ -2,6 +2,7 @@
 //! figures, served on the JSON API as `host.stats` and to subscribed shell
 //! clients on the endpoint control lane.
 
+pub(crate) mod gpu;
 pub(crate) mod host;
 pub(crate) mod model;
 pub(crate) mod panes;

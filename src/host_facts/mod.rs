@@ -17,7 +17,8 @@ use crate::api::schema::host::HostFacts;
 use crate::api::schema::{ErrorBody, ErrorResponse, ResponseResult, SuccessResponse};
 
 pub(crate) use collect::Collector;
-pub(crate) use probe::{HostProbes, SystemProbes};
+pub(crate) use collect::NVIDIA_SMI_TIMEOUT;
+pub(crate) use probe::{path_dirs, run_bounded, HostProbes, SystemProbes};
 
 /// Env var naming the facts file inside pane processes.
 pub(crate) const HOST_FACTS_ENV_VAR: &str = "KELPIE_HOST_FACTS";
