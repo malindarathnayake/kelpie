@@ -271,6 +271,17 @@ impl ClientControlWriter {
     pub(crate) fn send_state(&self, data: Vec<u8>) -> Result<(), SendError<Vec<u8>>> {
         self.queue.send_state(data)
     }
+
+    /// Fork: the newest system meter frame. Replaces one not yet written, so
+    /// a stalled client holds at most one; never ordered against controls.
+    pub(crate) fn send_latest_meter(&self, data: Vec<u8>) -> Result<(), SendError<Vec<u8>>> {
+        self.queue.send_latest_meter(data)
+    }
+
+    /// Fork: drops a system meter frame not yet written (interest withdrawn).
+    pub(crate) fn discard_latest_meter(&self) {
+        self.queue.discard_latest_meter();
+    }
 }
 
 impl ClientRenderWriter {
@@ -310,6 +321,8 @@ struct ClientWriterQueueState {
     control: VecDeque<Vec<u8>>,
     pending_state: Option<Vec<u8>>,
     controls_before_state: usize,
+    /// Fork: newest system meter frame, written after queued controls.
+    pending_meter: Option<Vec<u8>>,
     ordered: VecDeque<Vec<u8>>,
     render: Option<Vec<u8>>,
     retained_bytes: usize,
@@ -324,9 +337,11 @@ impl ClientWriterQueueState {
                 return Some(ClientWriteItem::Control(frames));
             }
         }
-        let data = self.control.pop_front()?;
-        self.controls_before_state = self.controls_before_state.saturating_sub(1);
-        Some(ClientWriteItem::Control(data))
+        if let Some(data) = self.control.pop_front() {
+            self.controls_before_state = self.controls_before_state.saturating_sub(1);
+            return Some(ClientWriteItem::Control(data));
+        }
+        self.pending_meter.take().map(ClientWriteItem::Control)
     }
 }
 
@@ -428,6 +443,33 @@ impl ClientWriterQueue {
         Ok(())
     }
 
+    fn send_latest_meter(&self, data: Vec<u8>) -> Result<(), SendError<Vec<u8>>> {
+        let mut state = self.lock_state();
+        if !state.writer_alive {
+            return Err(SendError(data));
+        }
+        let replaced = state.pending_meter.as_ref().map_or(0, frame_retained_bytes);
+        if !self.reserve(&mut state, frame_retained_bytes(&data), replaced) {
+            drop(state);
+            self.disconnect_overflow();
+            return Err(SendError(data));
+        }
+        let previous = state.pending_meter.replace(data);
+        self.ready.notify_one();
+        drop(state);
+        drop(previous);
+        Ok(())
+    }
+
+    fn discard_latest_meter(&self) {
+        let mut state = self.lock_state();
+        if let Some(previous) = state.pending_meter.take() {
+            state.retained_bytes = state
+                .retained_bytes
+                .saturating_sub(frame_retained_bytes(&previous));
+        }
+    }
+
     fn try_send_render(&self, data: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
         let mut state = self.lock_state();
         if !state.writer_alive {
@@ -515,6 +557,7 @@ impl ClientWriterQueue {
         state.control.clear();
         state.pending_state = None;
         state.controls_before_state = 0;
+        state.pending_meter = None;
         state.render = None;
         state.ordered.clear();
         state.retained_bytes = 0;
@@ -663,6 +706,13 @@ pub(crate) enum ServerEvent {
     ClientShellAccountUsageSubscribe { client_id: u64, refresh: bool },
     /// Fork: the usage worker has a new document for subscribers.
     AccountUsageChanged,
+    /// Fork: a shell client set its system meter interest.
+    ClientShellSystemStatsSubscribe {
+        client_id: u64,
+        interest: crate::protocol::system_stats::SystemStatsInterest,
+    },
+    /// Fork: the system meter has a new report, or now wants pane roots.
+    SystemStatsChanged,
     /// Fork: the operator pressed the supervisor handoff keybinding for one pane.
     ClientShellSupervisorHandoff { client_id: u64, pane_id: String },
     ClientShellSupervisorDelegate {
@@ -1547,6 +1597,21 @@ fn client_read_loop_with_endpoint_controls(
                 }
             }
             ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::endpoint::SYSTEM_STATS_SUBSCRIBE_KIND =>
+            {
+                // Oversized or malformed: ignored, the connection stays.
+                let Some(subscribe) =
+                    crate::protocol::system_stats::SystemStatsSubscribe::parse(&data)
+                else {
+                    debug!(client_id, "ignoring malformed system stats subscribe");
+                    continue;
+                };
+                ServerEvent::ClientShellSystemStatsSubscribe {
+                    client_id,
+                    interest: subscribe.interest,
+                }
+            }
+            ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::endpoint::HOST_FACTS_REQUEST_KIND =>
             {
                 if let Some(writer) = endpoint_control_writer {
@@ -1746,6 +1811,53 @@ mod tests {
         let mut bytes = Vec::new();
         protocol::write_message(&mut bytes, message).expect("frame server message");
         bytes
+    }
+
+    #[test]
+    fn latest_meter_frame_replaces_the_unwritten_one_and_never_queues() {
+        let (writer, queue) = test_queue_writer();
+        writer
+            .control
+            .send_latest_meter(b"meter-1".to_vec())
+            .unwrap();
+        writer.control.send(b"notification".to_vec()).unwrap();
+        writer
+            .control
+            .send_latest_meter(b"meter-2".to_vec())
+            .unwrap();
+        let held = queue.lock_state().retained_bytes;
+        for revision in 3..200u8 {
+            writer
+                .control
+                .send_latest_meter(vec![b'm', revision])
+                .unwrap();
+        }
+        assert!(
+            queue.lock_state().retained_bytes <= held,
+            "a stalled client holds one meter frame"
+        );
+        writer
+            .control
+            .send_latest_meter(b"meter-last".to_vec())
+            .unwrap();
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Control(b"notification".to_vec()))
+        );
+        assert_eq!(
+            queue.recv(),
+            Some(ClientWriteItem::Control(b"meter-last".to_vec()))
+        );
+
+        let before = queue.lock_state().retained_bytes;
+        writer
+            .control
+            .send_latest_meter(b"detail".to_vec())
+            .unwrap();
+        writer.control.discard_latest_meter();
+        assert_eq!(queue.lock_state().retained_bytes, before);
+        drop(writer);
+        assert_eq!(queue.recv(), None);
     }
 
     #[test]

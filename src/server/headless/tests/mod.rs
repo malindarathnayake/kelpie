@@ -15,6 +15,7 @@ mod surface_delta_tests;
 mod surface_interest_tests;
 #[path = "surface_scroll.rs"]
 mod surface_scroll_tests;
+mod system_stats;
 
 fn client_shell_projection(
     receiver: &std::sync::mpsc::Receiver<Vec<u8>>,
@@ -140,6 +141,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         host_shutdown_requested: Arc::new(AtomicBool::new(false)),
         host_shutdown_intent: Default::default(),
         account_usage: None,
+        system_stats: None,
+        system_stats_readers: super::system_stats::system_readers(),
         host_shutdown_probe: crate::platform::host_shutdown_in_progress,
         handoff_in_progress: false,
         #[cfg(unix)]

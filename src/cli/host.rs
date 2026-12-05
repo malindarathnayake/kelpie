@@ -225,25 +225,9 @@ fn host_facts(args: FactsArgs) -> std::io::Result<i32> {
             id: "cli:host:facts".into(),
             method: Method::HostFacts(HostFactsParams { refresh: true }),
         });
-        let response = match response {
-            Ok(response) => response,
-            Err(error) if super::server_not_running_was_reported(&error) => return Ok(1),
-            Err(error) => return Err(error),
-        };
-        if response.get("error").is_some() {
-            eprintln!("{response}");
-            return Ok(1);
-        }
-        let mut result = response["result"].clone();
-        if let Some(object) = result.as_object_mut() {
-            object.remove("type");
-        }
-        match serde_json::from_value::<HostFacts>(result) {
-            Ok(facts) => facts,
-            Err(err) => {
-                eprintln!("server returned unreadable host facts: {err}");
-                return Ok(1);
-            }
+        match refreshed_facts(response)? {
+            Some(facts) => facts,
+            None => return Ok(1),
         }
     } else {
         let path = crate::host_facts::facts_file_path();
@@ -268,6 +252,30 @@ fn host_facts(args: FactsArgs) -> std::io::Result<i32> {
         print!("{}", render_facts(&facts, now_ms()));
     }
     Ok(0)
+}
+
+/// The facts in a `host.facts` refresh answer; `None` after printing why
+/// there are none. A server-not-running error goes up to `finish_cli`, which
+/// prints it once.
+fn refreshed_facts(
+    response: std::io::Result<serde_json::Value>,
+) -> std::io::Result<Option<HostFacts>> {
+    let response = response?;
+    if response.get("error").is_some() {
+        eprintln!("{response}");
+        return Ok(None);
+    }
+    let mut result = response["result"].clone();
+    if let Some(object) = result.as_object_mut() {
+        object.remove("type");
+    }
+    match serde_json::from_value::<HostFacts>(result) {
+        Ok(facts) => Ok(Some(facts)),
+        Err(err) => {
+            eprintln!("server returned unreadable host facts: {err}");
+            Ok(None)
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -474,6 +482,30 @@ fn print_host_help() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn facts_refresh_passes_server_not_running_up_to_be_printed() {
+        let error = super::super::server_not_running::reported_error(
+            super::super::server_not_running::response(
+                "cli:host:facts",
+                std::path::Path::new("kelpie-test.sock"),
+            ),
+        );
+        let outcome = refreshed_facts(Err(error));
+        let error = outcome.expect_err("the error is not swallowed");
+        assert!(super::super::server_not_running_was_reported(&error));
+        assert_eq!(
+            super::super::server_not_running_reported_response(&error)
+                .map(|response| response.error.code.as_str()),
+            Some("server_not_running")
+        );
+    }
+
+    #[test]
+    fn facts_refresh_error_answer_is_a_failure_without_facts() {
+        let response = serde_json::json!({"id": "x", "error": {"code": "boom", "message": "m"}});
+        assert!(refreshed_facts(Ok(response)).unwrap().is_none());
+    }
     use crate::api::schema::host::{
         HostBucketFact, HostDockerFacts, HostGitFacts, HostGpuFacts, HostOsFacts, HostShellFacts,
         HostToolFact, HostWslFacts,
@@ -555,13 +587,25 @@ mod tests {
             panes_sampled_at_ms: Some(10_000),
         };
         let text = render_stats(&report, 12_000);
-        assert!(text.starts_with("host stats (sampled 2s ago, every 3s)\n"), "{text}");
+        assert!(
+            text.starts_with("host stats (sampled 2s ago, every 3s)\n"),
+            "{text}"
+        );
         assert!(text.contains("cpu      12.5%\n"), "{text}");
-        assert!(text.contains("ram      8.0 GiB / 32.0 GiB (25%)\n"), "{text}");
-        assert!(text.contains("gpu 0    40.0%  1.0 GiB / 8.0 GiB\n"), "{text}");
+        assert!(
+            text.contains("ram      8.0 GiB / 32.0 GiB (25%)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("gpu 0    40.0%  1.0 GiB / 8.0 GiB\n"),
+            "{text}"
+        );
         assert!(text.contains("kelpie   0.5%  50.0 MiB\n"), "{text}");
         assert!(text.contains("\npanes (sampled 2s ago)\n"), "{text}");
-        assert!(text.contains("w1-1        -   200.0 MiB  3 (partial)\n"), "{text}");
+        assert!(
+            text.contains("w1-1        -   200.0 MiB  3 (partial)\n"),
+            "{text}"
+        );
     }
 
     #[test]

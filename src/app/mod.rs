@@ -180,6 +180,10 @@ pub struct App {
     /// (a failed or rejected reload keeps the worker, and the agy spend
     /// latch, as they are).
     pub(crate) usage_config_reloaded: bool,
+    /// Fork: the `[system]` section in effect; a rejected section keeps it.
+    pub(crate) system_config: crate::config::SystemConfig,
+    /// Fork: a reload applied a valid `[system]` section; the server takes it.
+    pub(crate) system_config_reloaded: bool,
     // Drop after terminal runtimes have shut down their processes. Command
     // workers retain their own references until completion.
     // ponytail: server-lifetime pins defer reclamation until restart; use
@@ -723,6 +727,8 @@ impl App {
             endpoint_commands,
             usage_config: config.usage.clone(),
             usage_config_reloaded: false,
+            system_config: config.system.clone(),
+            system_config_reloaded: false,
         };
         app.configure_tab_bar_status(&config.ui.tab_bar_right, &config.ui.tab_bar_right_separator);
         app.configure_window_title(&config.ui.window_title);
@@ -1015,6 +1021,11 @@ impl App {
         if !invalid_section("usage") {
             self.usage_config = config.usage.clone();
             self.usage_config_reloaded = true;
+        }
+
+        if !invalid_section("system") {
+            self.system_config = config.system.clone();
+            self.system_config_reloaded = true;
         }
 
         if !invalid_section("update") {

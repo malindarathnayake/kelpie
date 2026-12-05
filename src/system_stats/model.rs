@@ -219,7 +219,10 @@ mod tests {
             panes_sampled_at_ms: Some(1_000),
         };
         let json = serde_json::to_string(&report).unwrap();
-        assert_eq!(serde_json::from_str::<HostStatsReport>(&json).unwrap(), report);
+        assert_eq!(
+            serde_json::from_str::<HostStatsReport>(&json).unwrap(),
+            report
+        );
     }
 
     #[test]

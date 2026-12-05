@@ -85,6 +85,7 @@ mod notifications;
 mod render;
 mod retained_surface;
 mod surface_interest;
+mod system_stats;
 
 // Producers can refill even a bounded channel while it is being drained.
 // Yield to scheduled work and rendering between batches; select! below
@@ -266,6 +267,10 @@ pub struct HeadlessServer {
     server_event_tx: mpsc::Sender<ServerEvent>,
     /// Fork: the account usage worker while `[usage] enabled = true`.
     account_usage: Option<crate::account_usage::AccountUsageWorker>,
+    /// Fork: the system meter worker while `[system] enabled = true`.
+    system_stats: Option<crate::system_stats::worker::SystemStatsWorker>,
+    /// Fork: builds the system meter's readers; tests swap in fakes.
+    system_stats_readers: system_stats::SystemReadersFactory,
 }
 
 #[cfg(windows)]
@@ -405,9 +410,12 @@ impl HeadlessServer {
             server_event_rx,
             server_event_tx,
             account_usage: None,
+            system_stats: None,
+            system_stats_readers: system_stats::system_readers(),
         })
         .map(|mut server: Self| {
             server.reconcile_account_usage(false);
+            server.reconcile_system_stats();
             server
         })
     }
@@ -707,6 +715,8 @@ impl HeadlessServer {
             // API calls, worktree removal); the usage meter's running agents
             // are read after every event. A worker is told only on a change.
             self.sync_account_usage_active();
+            // Fork: pane rows follow pane changes while the panel is open.
+            self.sync_system_stats_panes(false);
         }
 
         // Save session on exit.
@@ -897,6 +907,9 @@ impl HeadlessServer {
         if std::mem::take(&mut self.app.usage_config_reloaded) {
             self.reconcile_account_usage(true);
         }
+        if std::mem::take(&mut self.app.system_config_reloaded) {
+            self.reconcile_system_stats();
+        }
         report
     }
 
@@ -987,6 +1000,11 @@ impl HeadlessServer {
             .is_some_and(|client| client.account_usage_subscribed)
         {
             self.sync_account_usage_subscribers();
+        }
+        if removed.as_ref().is_some_and(|client| {
+            client.system_stats_interest != crate::protocol::system_stats::SystemStatsInterest::Off
+        }) {
+            self.sync_system_stats_subscribers();
         }
         self.tab_geometry_controllers
             .retain(|_, controller_id| *controller_id != client_id);
@@ -2482,6 +2500,17 @@ impl HeadlessServer {
             }
             ServerEvent::AccountUsageChanged => {
                 self.broadcast_account_usage();
+                false
+            }
+            ServerEvent::ClientShellSystemStatsSubscribe {
+                client_id,
+                interest,
+            } => {
+                self.subscribe_system_stats(client_id, interest);
+                false
+            }
+            ServerEvent::SystemStatsChanged => {
+                self.broadcast_system_stats();
                 false
             }
             ServerEvent::ClientShellPresentationSync { client_id, token } => {
