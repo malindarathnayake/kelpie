@@ -499,6 +499,8 @@ struct Worker {
     next_gpu: Option<Instant>,
     next_panes: Option<Instant>,
     published: Visible,
+    /// Sample time of the last report subscribers were told about.
+    published_sample_ms: u64,
     notify_pending: bool,
     next_ip: Option<Instant>,
     /// The lookup state was forgotten since the setting went off.
@@ -521,6 +523,7 @@ impl Worker {
             next_gpu: None,
             next_panes: None,
             published: Visible::default(),
+            published_sample_ms: 0,
             notify_pending: false,
             next_ip: None,
             ip_forgotten: true,
@@ -757,11 +760,24 @@ impl Worker {
             let mut report = self.report.clone();
             report.normalize();
             let visible = Visible::of(&report);
-            // The cached report always carries the newest timestamps; only a
-            // visible change is news for subscribers.
+            // The cached report always carries the newest timestamps; a
+            // visible change is news for subscribers, and so is a steady
+            // host every two intervals, so a client never dims live figures
+            // as stale (it dims after three).
+            let sample = report
+                .host
+                .as_ref()
+                .map(|host| (host.sampled_at_ms, host.interval_ms));
             *lock(&shared.report) = Arc::new(report);
-            if visible != self.published {
+            let refresh = sample.is_some_and(|(at, interval)| {
+                interval > 0
+                    && at.saturating_sub(self.published_sample_ms) >= interval.saturating_mul(2)
+            });
+            if visible != self.published || refresh {
                 self.published = visible;
+                if let Some((at, _)) = sample {
+                    self.published_sample_ms = at;
+                }
                 self.notify_pending = true;
             }
         }
@@ -971,11 +987,10 @@ pub(crate) mod tests {
         wait_until("repeat readings", || fake.counts().0 >= 3);
         assert!(fake.counts().1 >= 1, "gpu probed with the summary");
         assert_eq!(fake.counts().2, 0, "no pane scan without detail");
-        assert_eq!(
-            notified.load(Ordering::SeqCst),
-            1,
-            "unchanged figures are not news"
-        );
+        // Unchanged figures are news only as the two-interval refresh.
+        let readings = fake.counts().0;
+        let notices = notified.load(Ordering::SeqCst);
+        assert!(notices * 2 <= readings + 2, "{notices} for {readings}");
 
         worker.set_subscribers(0, 0);
         std::thread::sleep(Duration::from_millis(60));
@@ -1028,12 +1043,17 @@ pub(crate) mod tests {
         let (worker, notified) = start(&fake);
         worker.set_subscribers(1, 0);
         wait_until("first notify", || notified.load(Ordering::SeqCst) == 1);
+        // Same rounded figures: only the refresh every two intervals.
         fake.set_cpu(10.3);
         let calls = fake.counts().0;
-        wait_until("more readings", || fake.counts().0 >= calls + 3);
-        assert_eq!(notified.load(Ordering::SeqCst), 1);
+        wait_until("more readings", || fake.counts().0 >= calls + 8);
+        let readings = fake.counts().0 - calls;
+        let refreshes = notified.load(Ordering::SeqCst) - 1;
+        assert!(refreshes >= 1, "a steady host is refreshed");
+        assert!(refreshes * 2 <= readings + 1, "{refreshes} for {readings}");
+        let before = notified.load(Ordering::SeqCst);
         fake.set_cpu(11.0);
-        wait_until("second notify", || notified.load(Ordering::SeqCst) == 2);
+        wait_until("change notify", || notified.load(Ordering::SeqCst) > before);
     }
 
     #[test]

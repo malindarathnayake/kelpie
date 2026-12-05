@@ -538,6 +538,17 @@ async fn run_client_loop(
                     })
                 }),
         );
+        let has_capability = |wanted: &str| {
+            initial
+                .as_ref()
+                .and_then(|(_, handshake)| handshake.endpoint_capabilities.as_ref())
+                .is_some_and(|capabilities| capabilities.iter().any(|c| c == wanted))
+        };
+        shell.set_endpoint_system_supported(
+            &endpoint::ClientEndpointId::Local,
+            has_capability(crate::protocol::endpoint::SYSTEM_STATS_CAPABILITY),
+            has_capability(crate::protocol::endpoint::SYSTEM_IP_CAPABILITY),
+        );
         if local_unavailable {
             shell.set_endpoint_status(
                 &endpoint::ClientEndpointId::Local,
@@ -661,6 +672,9 @@ async fn run_client_loop(
             registry.send(&ClientMessage::ClientShellFocus { focused: true });
             if account_usage {
                 subscribe_account_usage(&mut registry, &endpoint::ClientEndpointId::Local);
+            }
+            if let Some(shell) = state.shell.as_mut() {
+                send_system_subscriptions(&mut registry, shell);
             }
         }
         registry
@@ -1432,6 +1446,15 @@ async fn run_client_loop(
                             &endpoint_id,
                             account_usage_supported,
                         );
+                        shell.set_endpoint_system_supported(
+                            &endpoint_id,
+                            negotiation.supports_capability(
+                                crate::protocol::endpoint::SYSTEM_STATS_CAPABILITY,
+                            ),
+                            negotiation.supports_capability(
+                                crate::protocol::endpoint::SYSTEM_IP_CAPABILITY,
+                            ),
+                        );
                         shell.compose(state.reported_size.0, state.reported_size.1)
                     });
                     let subscribe_usage = account_usage_supported && state.shell.is_some();
@@ -1447,6 +1470,9 @@ async fn run_client_loop(
                     );
                     if subscribe_usage {
                         subscribe_account_usage(&mut write_stream, &endpoint_id);
+                    }
+                    if let Some(shell) = state.shell.as_mut() {
+                        send_system_subscriptions(&mut write_stream, shell);
                     }
                     if let Some(frame) = frame {
                         state.present_frame(frame);
@@ -2232,6 +2258,24 @@ async fn run_client_loop(
                                 }
                                 continue;
                             }
+                            Ok(endpoint::EndpointControlMessage::SystemStats(update)) => {
+                                apply_system_meter_change(
+                                    &mut state,
+                                    &mut write_stream,
+                                    &endpoint_id,
+                                    |shell| shell.receive_system_stats(&endpoint_id, *update),
+                                );
+                                continue;
+                            }
+                            Ok(endpoint::EndpointControlMessage::SystemIp(document)) => {
+                                apply_system_meter_change(
+                                    &mut state,
+                                    &mut write_stream,
+                                    &endpoint_id,
+                                    |shell| shell.receive_system_ip(&endpoint_id, document),
+                                );
+                                continue;
+                            }
                             Ok(endpoint::EndpointControlMessage::Ignored) => {
                                 debug!(%kind, "ignoring unknown endpoint control message");
                                 continue;
@@ -2448,7 +2492,8 @@ async fn run_client_loop(
                             | shell.tick_endpoint_error(now)
                             | shell.tick_host_facts(now)
                             | shell.tick_sidebar_activity(now)
-                            | shell.tick_usage(now);
+                            | shell.tick_usage(now)
+                            | shell.tick_system_meter(now);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))
@@ -2488,6 +2533,55 @@ async fn run_client_loop(
 
 #[cfg(test)]
 mod tests;
+
+/// Fork: tells each endpoint which system meter feeds this client now wants
+/// (spec 0.3.5 §5). An older server never advertises the capabilities, so it
+/// is never asked.
+pub(super) fn send_system_subscriptions(
+    registry: &mut endpoint::EndpointRegistry,
+    shell: &mut shell::ClientShellState,
+) {
+    for (endpoint_id, message) in shell.system_subscription_changes() {
+        registry.send_to(&endpoint_id, &message);
+    }
+}
+
+/// Fork: a system meter arrival. The meter can force the tab bar, which
+/// changes the pane surface, so a size change is sent before the frame.
+fn apply_system_meter_change(
+    state: &mut ClientState,
+    write_stream: &mut endpoint::EndpointRegistry,
+    endpoint_id: &endpoint::ClientEndpointId,
+    receive: impl FnOnce(&mut shell::ClientShellState) -> bool,
+) {
+    let pixel_mouse_available = state.pixel_mouse_available();
+    let (cols, rows) = state.reported_size;
+    let (cell_width_px, cell_height_px) = state.reported_cell_size;
+    let Some(shell) = state.shell.as_mut() else {
+        return;
+    };
+    let before = shell.surface_size(cols, rows);
+    if !receive(shell) {
+        return;
+    }
+    let resize = (shell.surface_size(cols, rows) != before).then(|| {
+        client_shell_resize_message(
+            shell,
+            cols,
+            rows,
+            cell_width_px,
+            cell_height_px,
+            pixel_mouse_available,
+        )
+    });
+    let frame = shell.compose(cols, rows);
+    if let Some(resize) = resize {
+        write_stream.send_to(endpoint_id, &resize);
+    }
+    if let Some(frame) = frame {
+        state.present_frame(frame);
+    }
+}
 
 /// Fork: asks one endpoint for account usage updates (spec 0.3.1 §3 client
 /// step 1). An older server never advertises the capability, so it is never

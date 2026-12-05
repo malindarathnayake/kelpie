@@ -88,6 +88,8 @@ impl ClientShellState {
                 pulses: activity_pulses,
             },
             usage_meter: None,
+            system_meter: None,
+            system_meter_reserved: &mut self.system_meter_reserved,
             usage_sidebar: self.usage.sidebar().map(|prepared| {
                 super::usage_sidebar::UsageSidebarView {
                     prepared,
@@ -176,6 +178,7 @@ impl ClientShellState {
             let sidebar_width = self.layout(cols, rows).sidebar.width;
             self.refresh_usage_meter(sidebar_width);
         }
+        self.refresh_system_meter();
         let (_, usage_now_ms) = self.sidebar_clock();
         self.sync_settings_usage(usage_now_ms);
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
@@ -268,6 +271,8 @@ impl ClientShellState {
                     pulses: activity_pulses,
                 },
                 usage_meter: self.usage.meter(),
+                system_meter: self.system.meter(),
+                system_meter_reserved: &mut self.system_meter_reserved,
                 usage_sidebar: self.usage.sidebar().map(|prepared| {
                     super::usage_sidebar::UsageSidebarView {
                         prepared,
@@ -380,6 +385,7 @@ impl ClientShellState {
             self.hits.tab_scroll_left = Rect::default();
             self.hits.tab_scroll_right = Rect::default();
             self.hits.usage_meter = Rect::default();
+            self.hits.system_meter = Rect::default();
         }
         let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
         let mode_bar_cells = mode_bar.map(|bar| {

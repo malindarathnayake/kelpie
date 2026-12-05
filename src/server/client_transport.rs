@@ -716,7 +716,7 @@ pub(crate) enum ServerEvent {
     /// Fork: the system meter has a new report, or now wants pane roots.
     SystemStatsChanged,
     /// Fork: a shell client subscribed to the owner-private public IP.
-    ClientShellSystemIpSubscribe { client_id: u64 },
+    ClientShellSystemIpSubscribe { client_id: u64, subscribed: bool },
     /// Fork: the public IP changed (found, lost or cleared).
     SystemIpChanged,
     /// Fork: the operator pressed the supervisor handoff keybinding for one pane.
@@ -1623,11 +1623,16 @@ fn client_read_loop_with_endpoint_controls(
                 if kind == crate::protocol::endpoint::SYSTEM_IP_SUBSCRIBE_KIND =>
             {
                 // Oversized or malformed: ignored, the connection stays.
-                if crate::protocol::system_stats::SystemIpSubscribe::parse(&data).is_none() {
+                let Some(subscribe) =
+                    crate::protocol::system_stats::SystemIpSubscribe::parse(&data)
+                else {
                     debug!(client_id, "ignoring malformed system ip subscribe");
                     continue;
+                };
+                ServerEvent::ClientShellSystemIpSubscribe {
+                    client_id,
+                    subscribed: subscribe.subscribed,
                 }
-                ServerEvent::ClientShellSystemIpSubscribe { client_id }
             }
             ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::endpoint::HOST_FACTS_REQUEST_KIND =>

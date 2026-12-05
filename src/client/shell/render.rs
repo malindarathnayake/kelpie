@@ -287,6 +287,9 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) activity: super::sidebar_activity::SidebarActivityContext<'a>,
     /// Fork: the prepared usage meter, when usage is on.
     pub(super) usage_meter: Option<&'a super::usage::UsageMeter>,
+    /// Fork: the prepared system meter and its last reserved width.
+    pub(super) system_meter: Option<&'a super::usage::UsageMeter>,
+    pub(super) system_meter_reserved: &'a mut u16,
     /// Fork: the sidebar usage tab, when usage is on.
     pub(super) usage_sidebar: Option<super::usage_sidebar::UsageSidebarView<'a>>,
 }
@@ -359,7 +362,11 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
-            state.usage_meter,
+            tabs::TabBarMeters {
+                usage: state.usage_meter,
+                system: state.system_meter,
+                system_reserved: state.system_meter_reserved,
+            },
             &mut hits,
         );
     }

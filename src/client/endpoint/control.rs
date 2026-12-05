@@ -15,6 +15,10 @@ pub(crate) enum EndpointControlMessage {
     HostFacts(String),
     /// Fork: owner-private account usage, already on the client clock.
     AccountUsage(Box<crate::protocol::account_usage::UsageDocument>),
+    /// Fork: system meter figures, already on the client clock.
+    SystemStats(Box<crate::protocol::system_stats::SystemStatsUpdate>),
+    /// Fork: the owner-private public IP document.
+    SystemIp(crate::protocol::system_stats::SystemIpDocument),
     Ignored,
 }
 
@@ -35,6 +39,21 @@ pub(crate) fn decode_endpoint_control(
         )
         .map(|document| EndpointControlMessage::AccountUsage(Box::new(document)))
         .unwrap_or(EndpointControlMessage::Ignored));
+    }
+    if kind == crate::protocol::endpoint::SYSTEM_STATS_UPDATE_KIND {
+        return Ok(crate::protocol::system_stats::SystemStatsUpdate::decode(
+            data,
+            crate::supervisor::now_ms(),
+        )
+        .map(|update| EndpointControlMessage::SystemStats(Box::new(update)))
+        .unwrap_or(EndpointControlMessage::Ignored));
+    }
+    if kind == crate::protocol::endpoint::SYSTEM_IP_UPDATE_KIND {
+        return Ok(
+            crate::protocol::system_stats::SystemIpDocument::decode(data)
+                .map(EndpointControlMessage::SystemIp)
+                .unwrap_or(EndpointControlMessage::Ignored),
+        );
     }
     if kind == crate::protocol::endpoint::AGENT_COMPLETIONS_KIND {
         return Ok(serde_json::from_str(data)
@@ -179,6 +198,50 @@ mod tests {
                 "not json"
             )
             .unwrap(),
+            EndpointControlMessage::Ignored
+        ));
+    }
+
+    #[test]
+    fn system_feeds_decode_or_are_ignored() {
+        let update = crate::protocol::system_stats::SystemStatsUpdate {
+            revision: 3,
+            ..Default::default()
+        };
+        let crate::protocol::ServerMessage::EndpointControl { kind, data } =
+            update.update_message(1_000).unwrap()
+        else {
+            panic!("expected control");
+        };
+        let EndpointControlMessage::SystemStats(decoded) =
+            decode_endpoint_control(&kind, &data).unwrap()
+        else {
+            panic!("expected system stats");
+        };
+        assert_eq!(decoded.revision, 3);
+        assert!(matches!(
+            decode_endpoint_control(&kind, "[1]").unwrap(),
+            EndpointControlMessage::Ignored
+        ));
+
+        let document = crate::protocol::system_stats::SystemIpDocument {
+            generation: 2,
+            ip: Some("203.0.113.7".parse().unwrap()),
+            checked_at_ms: None,
+        };
+        let crate::protocol::ServerMessage::EndpointControl { kind, data } =
+            document.update_message().unwrap()
+        else {
+            panic!("expected control");
+        };
+        let EndpointControlMessage::SystemIp(decoded) =
+            decode_endpoint_control(&kind, &data).unwrap()
+        else {
+            panic!("expected system ip");
+        };
+        assert_eq!(decoded, document);
+        assert!(matches!(
+            decode_endpoint_control(&kind, r#"{"ip":"example.com"}"#).unwrap(),
             EndpointControlMessage::Ignored
         ));
     }

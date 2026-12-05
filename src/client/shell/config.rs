@@ -132,6 +132,8 @@ impl ClientShellState {
             }
         }
         self.reconcile_input_source();
+        // The meter can force the tab bar, so the surface size must see it.
+        self.refresh_system_meter();
     }
 }
 
@@ -151,6 +153,7 @@ impl ClientShellConfig {
             usage_enabled: config.usage.enabled,
             direct_remote_target: None,
             usage_tab_bar: config.usage.tab_bar,
+            system_tab_bar: config.system.tab_bar,
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
@@ -413,6 +416,9 @@ impl ClientShellConfig {
             self.usage_glyphs = config.usage.glyphs;
             self.usage_enabled = config.usage.enabled;
             self.usage_tab_bar = config.usage.tab_bar;
+        }
+        if !invalid_section("system") {
+            self.system_tab_bar = config.system.tab_bar;
         }
         if !invalid_section("theme") {
             self.theme_runtime = crate::app::client_theme_runtime_from_config(config);

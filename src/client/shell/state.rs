@@ -29,6 +29,8 @@ pub(crate) struct ClientShellConfig {
     /// remote even though it sits in the Local endpoint slot.
     pub(super) direct_remote_target: Option<String>,
     pub(super) usage_tab_bar: bool,
+    /// Fork: `[system] tab_bar` (spec 0.3.5 §5).
+    pub(super) system_tab_bar: bool,
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
@@ -125,6 +127,8 @@ pub(super) struct ShellHitMap {
     pub(super) tab_scroll_left: Rect,
     /// Fork: the usage meter in the tab bar (click opens settings › usage).
     pub(super) usage_meter: Rect,
+    /// Fork: the system meter in the tab bar (click opens settings › system).
+    pub(super) system_meter: Rect,
     pub(super) tab_scroll_right: Rect,
     pub(super) mobile_switch: Rect,
     pub(super) mobile_close: Rect,
@@ -913,6 +917,10 @@ pub(crate) struct ClientShellState {
     pub(super) host_facts: super::host_facts_panel::HostFactsPanel,
     /// Fork: account usage per endpoint and the prepared meter.
     pub(super) usage: super::usage::UsageStore,
+    /// Fork: system meter reports per endpoint and the prepared meter.
+    pub(super) system: super::system_meter::SystemStore,
+    /// Fork: the system meter's reserved tab bar width at the last render.
+    pub(super) system_meter_reserved: u16,
     /// Fork: the sidebar's bottom section list (kept in the preferences).
     pub(super) sidebar_bottom_tab: super::usage_sidebar::SidebarBottomTab,
     /// Fork (Q1): when each waiting row entered waiting (pulse window start).
@@ -1102,6 +1110,8 @@ impl ClientShellState {
             machine_diagnostics: Default::default(),
             host_facts: Default::default(),
             usage: Default::default(),
+            system: Default::default(),
+            system_meter_reserved: 0,
             sidebar_bottom_tab: preferences.sidebar_bottom_tab.unwrap_or_default(),
             attention: Default::default(),
             attention_repaint_at: None,
@@ -1304,7 +1314,7 @@ impl ClientShellState {
             self.sidebar_collapsed,
             self.focused_tab_count(),
             self.sidebar_width,
-            self.usage_forces_tab_bar(),
+            self.usage_forces_tab_bar() || self.system_forces_tab_bar(),
         )
     }
 

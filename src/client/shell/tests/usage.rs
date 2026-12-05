@@ -261,7 +261,7 @@ fn usage_state(supported: bool) -> ClientShellState {
     state
 }
 
-fn live_document() -> UsageDocument {
+pub(super) fn live_document() -> UsageDocument {
     let now = crate::supervisor::now_ms();
     UsageDocument {
         server_now_ms: now,

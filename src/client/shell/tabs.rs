@@ -12,7 +12,7 @@ pub(crate) fn render_tab_bar(
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
-    usage_meter: Option<&super::usage::UsageMeter>,
+    meters: TabBarMeters<'_>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
@@ -38,23 +38,38 @@ pub(crate) fn render_tab_bar(
         .saturating_add(tabs.len().saturating_sub(1).min(u16::MAX as usize) as u16)
         .saturating_add(new_tab_width);
     // Fork: the widest prepared usage tier that leaves the tabs their share
-    // (§7.1); nothing on narrow terminals.
+    // (§7.1); nothing on narrow terminals. The system meter takes what the
+    // usage meter leaves of the same budget (spec 0.3.5 §5, D6).
     let status_reserved = tab_bar_status_area(snapshot, area)
         .map(|status| status.width.saturating_add(1))
         .unwrap_or(0);
-    let meter = usage_meter
-        .filter(|_| buffer.area.width >= super::usage::METER_MIN_COLS)
-        .and_then(|meter| {
-            let tabs_reserve = MIN_TAB_STRIP_WIDTH.max(desired_total.min(area.width / 2));
-            let budget = area
-                .width
-                .saturating_sub(status_reserved)
-                .saturating_sub(1)
-                .saturating_sub(tabs_reserve);
-            meter.fit(budget)
-        });
+    let wide_enough = buffer.area.width >= super::usage::METER_MIN_COLS;
+    let tabs_reserve = MIN_TAB_STRIP_WIDTH.max(desired_total.min(area.width / 2));
+    let budget = area
+        .width
+        .saturating_sub(status_reserved)
+        .saturating_sub(1)
+        .saturating_sub(tabs_reserve);
+    let meter = meters
+        .usage
+        .filter(|_| wide_enough)
+        .and_then(|meter| meter.fit(budget));
     let meter_reserved = meter.map_or(0, |tier| tier.width.saturating_add(1));
-    let content = tab_bar_content_area(snapshot, area, meter_reserved);
+    let system = meters
+        .system
+        .filter(|_| wide_enough)
+        .and_then(|meter| meter.fit(budget.saturating_sub(meter_reserved)));
+    let system_reserved = system.map_or(0, |tier| tier.width.saturating_add(1));
+    // A new figure of the same width never moves the tabs.
+    if system_reserved != *meters.system_reserved {
+        *meters.system_reserved = system_reserved;
+        *reveal_focused_tab = true;
+    }
+    let content = tab_bar_content_area(
+        snapshot,
+        area,
+        meter_reserved.saturating_add(system_reserved),
+    );
     let overflow =
         desired_total > content.width && (!mouse_chrome || content.width >= MIN_TAB_STRIP_WIDTH);
     let available = if overflow && mouse_chrome {
@@ -252,19 +267,39 @@ pub(crate) fn render_tab_bar(
     }
     render_tab_bar_status(buffer, area, snapshot, palette);
     hits.usage_meter = Rect::default();
+    hits.system_meter = Rect::default();
+    let meters_right = area.right().saturating_sub(status_reserved);
     if let Some(tier) = meter {
-        let x = area
-            .right()
-            .saturating_sub(status_reserved)
-            .saturating_sub(tier.width);
-        hits.usage_meter = Rect::new(x, area.y, tier.width, 1);
-        let mut cursor = x;
-        for (text, style) in &tier.spans {
-            let width = display_width(text);
-            put_text(buffer, cursor, area.y, width, text, *style);
-            cursor = cursor.saturating_add(width);
-        }
+        hits.usage_meter = put_meter(buffer, meters_right, area.y, tier);
     }
+    if let Some(tier) = system {
+        hits.system_meter = put_meter(
+            buffer,
+            meters_right.saturating_sub(meter_reserved),
+            area.y,
+            tier,
+        );
+    }
+}
+
+/// Fork: the tab bar meters, right to left: usage, then system.
+pub(crate) struct TabBarMeters<'a> {
+    pub(crate) usage: Option<&'a super::usage::UsageMeter>,
+    pub(crate) system: Option<&'a super::usage::UsageMeter>,
+    /// The system meter's reserved width at the last render.
+    pub(crate) system_reserved: &'a mut u16,
+}
+
+/// Draws one tier ending at `right`; returns its hit rectangle.
+fn put_meter(buffer: &mut Buffer, right: u16, y: u16, tier: &super::usage::MeterTier) -> Rect {
+    let x = right.saturating_sub(tier.width);
+    let mut cursor = x;
+    for (text, style) in &tier.spans {
+        let width = display_width(text);
+        put_text(buffer, cursor, y, width, text, *style);
+        cursor = cursor.saturating_add(width);
+    }
+    Rect::new(x, y, tier.width, 1)
 }
 
 pub(crate) fn tab_bar_status_width(snapshot: &ClientShellSnapshot) -> u16 {

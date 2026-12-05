@@ -1,5 +1,5 @@
 //! Fork: macOS CPU and memory counters for the system meter (spec 0.3.5 §2).
-//! Compiled on macOS only; not yet run on a Mac.
+//! Compiled on macOS only.
 
 use crate::platform::system_load::{CpuCounters, MemoryLoad};
 

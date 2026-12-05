@@ -37,7 +37,10 @@ fn contains_sentinel(frames: &[Vec<u8>]) -> bool {
 }
 
 fn subscribe_ip(server: &mut HeadlessServer, client_id: u64) {
-    server.handle_server_event(ServerEvent::ClientShellSystemIpSubscribe { client_id });
+    server.handle_server_event(ServerEvent::ClientShellSystemIpSubscribe {
+        client_id,
+        subscribed: true,
+    });
 }
 
 /// Turns the meter and the public IP on with fake readers that know
@@ -223,6 +226,18 @@ async fn system_ip_counts_active_surfaces_and_forgets_disconnects() {
         Some(SENTINEL.parse().unwrap()),
         "current document on return"
     );
+
+    // A withdrawal (meter hidden) stops delivery and is not answered.
+    server.handle_server_event(ServerEvent::ClientShellSystemIpSubscribe {
+        client_id: 1,
+        subscribed: false,
+    });
+    assert_eq!(ip_subscribers(&server), 0);
+    server.handle_server_event(ServerEvent::SystemIpChanged);
+    assert!(frames(&control).is_empty(), "withdrawn gets nothing");
+    subscribe_ip(&mut server, 1);
+    assert_eq!(ip_subscribers(&server), 1);
+    let _ = frames(&control);
 
     let polling = fake.ip_calls.load(std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(500));

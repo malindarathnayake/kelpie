@@ -2519,8 +2519,11 @@ impl HeadlessServer {
                 self.broadcast_system_stats();
                 false
             }
-            ServerEvent::ClientShellSystemIpSubscribe { client_id } => {
-                self.subscribe_system_ip(client_id);
+            ServerEvent::ClientShellSystemIpSubscribe {
+                client_id,
+                subscribed,
+            } => {
+                self.subscribe_system_ip(client_id, subscribed);
                 false
             }
             ServerEvent::SystemIpChanged => {

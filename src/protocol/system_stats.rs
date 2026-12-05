@@ -55,9 +55,24 @@ pub enum SystemStatsInterest {
     Unknown,
 }
 
-/// `endpoint.system-ip.subscribe.v1` payload (client → server).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SystemIpSubscribe {}
+/// `endpoint.system-ip.subscribe.v1` payload (client → server). Each one
+/// replaces the connection's earlier choice; `subscribed: false` withdraws it
+/// (the meter was hidden). A payload without the field subscribes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemIpSubscribe {
+    #[serde(default = "subscribed_default")]
+    pub subscribed: bool,
+}
+
+impl Default for SystemIpSubscribe {
+    fn default() -> Self {
+        Self { subscribed: true }
+    }
+}
+
+fn subscribed_default() -> bool {
+    true
+}
 
 /// `endpoint.system-stats.update.v1` payload (server → client).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -242,7 +257,14 @@ mod tests {
         assert_eq!(SystemStatsSubscribe::parse(r#"{"interest":3}"#), None);
         let oversized = format!(r#"{{"pad":"{}"}}"#, "x".repeat(SUBSCRIBE_MAX_BYTES));
         assert_eq!(SystemStatsSubscribe::parse(&oversized), None);
-        assert_eq!(SystemIpSubscribe::parse("{}"), Some(SystemIpSubscribe {}));
+        assert_eq!(
+            SystemIpSubscribe::parse("{}"),
+            Some(SystemIpSubscribe { subscribed: true })
+        );
+        assert_eq!(
+            SystemIpSubscribe::parse(r#"{"subscribed":false}"#),
+            Some(SystemIpSubscribe { subscribed: false })
+        );
         assert_eq!(SystemIpSubscribe::parse("null"), None);
     }
 
@@ -258,7 +280,7 @@ mod tests {
             }
             other => panic!("unexpected message {other:?}"),
         }
-        match (SystemIpSubscribe {}).message().unwrap() {
+        match SystemIpSubscribe::default().message().unwrap() {
             ClientMessage::EndpointControl { kind, .. } => {
                 assert_eq!(kind, SYSTEM_IP_SUBSCRIBE_KIND)
             }

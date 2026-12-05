@@ -1,5 +1,5 @@
 //! Fork: macOS per-process figures for the system meter's pane rows.
-//! Compiled on macOS only; not yet run on a Mac.
+//! Compiled on macOS only.
 
 use std::sync::OnceLock;
 
@@ -7,12 +7,14 @@ use crate::platform::process_load::{LoadError, ProcessEntry, ProcessLoad};
 
 /// Mach absolute-time units to nanoseconds (1/1 on Intel, 125/3 on Apple
 /// silicon); `pti_total_user`/`pti_total_system` are in those units.
+/// libc marks the mach bindings deprecated in favour of the `mach2` crate;
+/// this one call does not warrant the dependency.
+#[allow(deprecated)]
 fn timebase() -> Option<(u64, u64)> {
     static VALUE: OnceLock<Option<(u64, u64)>> = OnceLock::new();
     *VALUE.get_or_init(|| {
         let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
         // SAFETY: `info` is a live mach_timebase_info.
-        #[allow(deprecated)]
         let status = unsafe { libc::mach_timebase_info(&mut info) };
         (status == 0 && info.numer > 0 && info.denom > 0)
             .then_some((u64::from(info.numer), u64::from(info.denom)))

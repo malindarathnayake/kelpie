@@ -252,20 +252,23 @@ impl HeadlessServer {
         roots
     }
 
-    /// A shell subscribed to the public IP. Answers with the current
-    /// document at once (no address while off or unknown).
-    pub(super) fn subscribe_system_ip(&mut self, client_id: u64) {
+    /// A shell subscribed to the public IP, or withdrew. A subscribe is
+    /// answered with the current document at once (no address while off or
+    /// unknown); a withdrawal is not answered, the client drops its copy.
+    pub(super) fn subscribe_system_ip(&mut self, client_id: u64, subscribed: bool) {
         let Some(client) = self.clients.get_mut(&client_id) else {
             return;
         };
         if !client.is_shell_client() {
             return;
         }
-        if !std::mem::replace(&mut client.system_ip_subscribed, true) {
-            debug!(client_id, "system_ip.subscribe");
+        if std::mem::replace(&mut client.system_ip_subscribed, subscribed) != subscribed {
+            debug!(client_id, subscribed, "system_ip.subscribe");
             self.sync_system_ip_subscribers();
         }
-        self.send_system_ip_now(client_id);
+        if subscribed {
+            self.send_system_ip_now(client_id);
+        }
     }
 
     /// The surface of a shell turned active or inactive: only active

@@ -37,6 +37,7 @@ mod settings;
 mod sidebar_activity;
 mod state;
 mod surface_patch;
+mod system_meter;
 mod text_editor;
 pub(super) mod usage;
 mod usage_panel;

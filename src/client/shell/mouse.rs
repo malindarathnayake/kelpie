@@ -2099,6 +2099,16 @@ impl ClientShellState {
                     );
                     return;
                 }
+                if super::contains(self.hits.system_meter, point) {
+                    // Fork: the system meter opens settings › system (spec 0.3.5 §5).
+                    self.record_binding(
+                        crate::input::KeybindMatch::Action(
+                            crate::input::KeybindAction::SystemStats,
+                        ),
+                        outcome,
+                    );
+                    return;
+                }
                 if super::contains(self.hits.tab_scroll_left, point) {
                     self.tab_scroll = self.tab_scroll.saturating_sub(1);
                     outcome.repaint = true;
