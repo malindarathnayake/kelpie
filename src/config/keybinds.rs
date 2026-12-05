@@ -412,6 +412,8 @@ pub struct Keybinds {
     pub host_facts: ActionKeybinds,
     /// Open settings › usage.
     pub usage: ActionKeybinds,
+    /// Open settings › system.
+    pub system_stats: ActionKeybinds,
     /// Open the close-stale-workspaces review dialog.
     pub close_stale_workspaces: ActionKeybinds,
     pub custom_commands: Vec<CustomCommandKeybind>,
@@ -602,6 +604,7 @@ impl Config {
             theme_picker: empty_action!(),
             host_facts: empty_action!(),
             usage: empty_action!(),
+            system_stats: empty_action!(),
             close_stale_workspaces: empty_action!(),
             custom_commands: Vec::new(),
         };
@@ -756,6 +759,7 @@ impl Config {
             apply_action!(keybinds.theme_picker, theme_picker, source);
             apply_action!(keybinds.host_facts, host_facts, source);
             apply_action!(keybinds.usage, usage, source);
+            apply_action!(keybinds.system_stats, system_stats, source);
             apply_action!(
                 keybinds.close_stale_workspaces,
                 close_stale_workspaces,

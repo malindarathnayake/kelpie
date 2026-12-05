@@ -375,3 +375,37 @@ fn usage_keybind_defaults_to_prefix_u_and_opens_settings() {
         state.overlay
     );
 }
+
+#[test]
+fn system_stats_keybind_is_unbound_by_default_and_opens_settings_when_bound() {
+    let config = Config::default();
+    assert!(config.keybinds().system_stats.bindings.is_empty());
+    assert!(crate::DEFAULT_CONFIG.contains("# system_stats = \"\""));
+    assert!(crate::DEFAULT_CONFIG.contains(
+        "
+[system]
+"
+    ));
+
+    let mut config = Config::default();
+    config.keys.system_stats = crate::config::BindingConfig::one("ctrl+alt+y");
+    let profile = config.local_keybindings_profile_toml().unwrap();
+    let restored = crate::config::keybindings_from_profile_toml(&profile).unwrap();
+    assert_eq!(
+        restored.keybinds.system_stats.bindings,
+        config.keybinds().system_stats.bindings
+    );
+    assert!(!restored.keybinds.system_stats.bindings.is_empty());
+
+    let mut state = host_state(true);
+    state.config.keybinds = ClientShellConfig::from_config(&config).keybinds;
+    state.handle_raw_events(vec![key(
+        KeyCode::Char('y'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    )]);
+    assert!(
+        matches!(state.overlay, Some(ClientShellOverlay::Settings(_))),
+        "{:?}",
+        state.overlay
+    );
+}

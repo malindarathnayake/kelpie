@@ -8,6 +8,12 @@ pub(crate) enum ConfigEdit<'a> {
     Access(AccessSetting, bool),
     /// Fork: `[usage] enabled` from Settings -> usage.
     Usage(bool),
+    /// Fork: `[system] enabled` from Settings -> system.
+    #[allow(dead_code)] // Interim: the settings › system panel (S8) writes it.
+    System(bool),
+    /// Fork: `[system] public_ip` from Settings -> system.
+    #[allow(dead_code)] // Interim: the settings › system panel (S8) writes it.
+    SystemPublicIp(bool),
 }
 
 /// Server-start switches the Settings access section can flip. Each takes effect the
@@ -100,6 +106,7 @@ impl ConfigEdit<'_> {
             Self::ToastDelivery(_) => "toast setting",
             Self::Access(_, _) => "access setting",
             Self::Usage(_) => "usage setting",
+            Self::System(_) | Self::SystemPublicIp(_) => "system meter setting",
         }
     }
 
@@ -141,6 +148,12 @@ impl ConfigEdit<'_> {
             }
             Self::Usage(enabled) => {
                 super::upsert_section_bool(content, "usage", "enabled", enabled)
+            }
+            Self::System(enabled) => {
+                super::upsert_section_bool(content, "system", "enabled", enabled)
+            }
+            Self::SystemPublicIp(enabled) => {
+                super::upsert_section_bool(content, "system", "public_ip", enabled)
             }
         }
     }

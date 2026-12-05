@@ -352,6 +352,8 @@ pub struct Config {
     pub host_facts: HostFactsConfig,
     #[serde(deserialize_with = "UsageConfig::deserialize_lenient")]
     pub usage: UsageConfig,
+    #[serde(deserialize_with = "SystemConfig::deserialize_lenient")]
+    pub system: SystemConfig,
 }
 
 #[derive(Debug)]
@@ -496,6 +498,8 @@ pub struct KeysConfig {
     pub host_facts: BindingConfig,
     /// Open settings › usage (account usage meter detail). Default: "prefix+u"
     pub usage: BindingConfig,
+    /// Open settings › system (CPU, RAM, GPU and per-pane figures). Default: unbound
+    pub system_stats: BindingConfig,
     /// Review and close stale workspaces (idle past `ui.stale_after`). Default: "prefix+shift+s"
     pub close_stale_workspaces: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
@@ -645,6 +649,8 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    system_stats: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     close_stale_workspaces: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     indexed: Option<IndexedKeysConfig>,
@@ -763,6 +769,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(theme_picker);
         apply_field!(host_facts);
         apply_field!(usage);
+        apply_field!(system_stats);
         apply_field!(close_stale_workspaces);
         apply_field!(indexed);
         apply_field!(command);
@@ -874,6 +881,7 @@ impl KeysConfig {
         copy_effective_action_field!(theme_picker, keybinds.theme_picker);
         copy_effective_action_field!(host_facts, keybinds.host_facts);
         copy_effective_action_field!(usage, keybinds.usage);
+        copy_effective_action_field!(system_stats, keybinds.system_stats);
         copy_effective_action_field!(close_stale_workspaces, keybinds.close_stale_workspaces);
         copy_user_field!(indexed);
 
@@ -1322,6 +1330,108 @@ impl UsageConfig {
     }
 }
 
+/// System meter: whole-machine CPU, RAM and GPU in the tab bar, per-pane CPU
+/// and RAM in settings › system, and optionally the public IP. Opt-in.
+///
+/// `enabled`, `public_ip` and `interval_secs` are read by the server's
+/// sampler and reload live; `tab_bar` is a client presentation key. A bad
+/// `[system]` section never resets the rest of the config: at startup it
+/// leaves the meter off, on live reload it keeps the current settings.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SystemConfig {
+    /// Sample CPU, RAM and GPU. When false nothing is sampled, spawned or fetched. Default: false.
+    pub enabled: bool,
+    /// Look up this machine's public IP address at https://1.1.1.1/cdn-cgi/trace
+    /// every 15 minutes and show it in the meter. Needs `enabled`. Default: false.
+    pub public_ip: bool,
+    /// Seconds between CPU and RAM samples; clamped to 1..=60. Default: 3.
+    pub interval_secs: u64,
+    /// Show the compact meter in the tab bar. Default: true.
+    pub tab_bar: bool,
+    /// Problems found while loading the section (unknown keys, a rejected section).
+    #[serde(skip)]
+    load_diagnostics: Vec<String>,
+}
+
+pub const SYSTEM_INTERVAL_DEFAULT_SECS: u64 = 3;
+pub const SYSTEM_INTERVAL_MIN_SECS: u64 = 1;
+pub const SYSTEM_INTERVAL_MAX_SECS: u64 = 60;
+
+impl Default for SystemConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            public_ip: false,
+            interval_secs: SYSTEM_INTERVAL_DEFAULT_SECS,
+            tab_bar: true,
+            load_diagnostics: Vec::new(),
+        }
+    }
+}
+
+impl SystemConfig {
+    /// Parses a `[system]` value. Fails when it is not a table or a key has the
+    /// wrong type; unknown keys become diagnostics.
+    pub(crate) fn from_toml(value: toml::Value) -> Result<Self, String> {
+        if !value.is_table() {
+            return Err("[system] must be a table".to_string());
+        }
+        let mut unknown = Vec::new();
+        let mut config: Self = serde_ignored::deserialize(value, |path| {
+            unknown.push(format!("unknown config key system.{path}; ignoring key"));
+        })
+        .map_err(|err| err.to_string())?;
+        unknown.sort();
+        unknown.dedup();
+        config.load_diagnostics = unknown;
+        Ok(config)
+    }
+
+    /// Startup parsing: a bad section leaves the meter off instead of failing
+    /// the whole config.
+    fn deserialize_lenient<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = toml::Value::deserialize(deserializer)?;
+        Ok(Self::from_toml(value).unwrap_or_else(|err| Self {
+            load_diagnostics: vec![format!(
+                "invalid system config: {err}; the system meter stays off until it is fixed"
+            )],
+            ..Self::default()
+        }))
+    }
+
+    pub fn effective_interval_secs(&self) -> u64 {
+        self.interval_secs
+            .clamp(SYSTEM_INTERVAL_MIN_SECS, SYSTEM_INTERVAL_MAX_SECS)
+    }
+
+    /// The public IP is looked up only when the meter itself is on.
+    #[allow(dead_code)] // Interim: the sampler (S2) reads it.
+    pub fn public_ip_active(&self) -> bool {
+        self.enabled && self.public_ip
+    }
+
+    pub fn diagnostics(&self) -> Vec<String> {
+        let mut diagnostics = self.load_diagnostics.clone();
+        if self.effective_interval_secs() != self.interval_secs {
+            diagnostics.push(format!(
+                "system.interval_secs = {} is outside {SYSTEM_INTERVAL_MIN_SECS}..={SYSTEM_INTERVAL_MAX_SECS}; using {}",
+                self.interval_secs,
+                self.effective_interval_secs()
+            ));
+        }
+        if self.public_ip && !self.enabled {
+            diagnostics.push(
+                "system.public_ip = true has no effect while system.enabled = false".to_string(),
+            );
+        }
+        diagnostics
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
@@ -1475,6 +1585,7 @@ impl Default for KeysConfig {
             theme_picker: BindingConfig::one("prefix+t"),
             host_facts: BindingConfig::one("prefix+i"),
             usage: BindingConfig::one("prefix+u"),
+            system_stats: BindingConfig::default(),
             close_stale_workspaces: BindingConfig::one("prefix+shift+s"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),

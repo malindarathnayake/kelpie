@@ -12,6 +12,7 @@ mod window_title;
 mod write;
 
 // Read by the account usage collector and meter; unused until they land.
+pub use self::model::SystemConfig;
 #[allow(unused_imports)]
 pub use self::model::{UsageAgent, UsageConfig, UsageGlyphs};
 pub use self::{
@@ -131,6 +132,7 @@ impl Config {
             .chain(self.invalid_sidebar_bounds_diagnostic())
             .chain(self.invalid_headless_size_diagnostic())
             .chain(self.usage.diagnostics())
+            .chain(self.system.diagnostics())
             .collect()
     }
 

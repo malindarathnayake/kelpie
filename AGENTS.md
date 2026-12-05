@@ -72,6 +72,8 @@ Do not add new shared behavior that only works through the private TUI client so
 
 Exception: account usage (plan limits read from the owner's Claude, Codex and agy logins) is owner-private. It travels only on the endpoint control lane to subscribed TUI clients and is deliberately absent from the JSON API, pane env, host facts and snapshots, so that one agent cannot read another agent's account through Kelpie. The exception covers account usage only.
 
+Exception: the public IP address from the system meter (`[system] public_ip`) is owner-private for the same reason. It travels only on the endpoint control lane to subscribed TUI clients and is absent from the JSON API, pane env, host facts, snapshots, persisted files, logs and traces. The system meter's CPU, RAM, GPU and pane figures are shared runtime facts and use the JSON API as usual.
+
 Examples:
 
 - Pane/agent metadata, process state, terminal state, events: server/runtime.

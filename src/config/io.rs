@@ -14,6 +14,7 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "server",
     "session",
     "supervisor",
+    "system",
     "terminal",
     "theme",
     "ui",
@@ -389,9 +390,21 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
             }
         }
     }
+    if let Some(value) = table.get("system") {
+        match crate::config::SystemConfig::from_toml(value.clone()) {
+            Ok(section) => config.system = section,
+            Err(err) => {
+                diagnostics.push(format!(
+                    "invalid system config: {err}; keeping current system meter settings"
+                ));
+                invalid_sections.push("system".to_string());
+            }
+        }
+    }
 
     diagnostics.extend(config.theme.diagnostics());
     diagnostics.extend(config.usage.diagnostics());
+    diagnostics.extend(config.system.diagnostics());
 
     Ok(LoadedConfig {
         config,
@@ -970,6 +983,136 @@ sidebar_width = 31
                 loaded.diagnostics
             );
         }
+    }
+
+    #[test]
+    fn system_config_defaults_off_and_parses() {
+        let config = startup_config("");
+        assert!(!config.system.enabled);
+        assert!(!config.system.public_ip);
+        assert!(!config.system.public_ip_active());
+        assert_eq!(config.system.effective_interval_secs(), 3);
+        assert!(config.system.tab_bar);
+        assert!(config.collect_diagnostics().is_empty());
+
+        let content = "[system]
+enabled = true
+public_ip = true
+interval_secs = 10
+tab_bar = false
+";
+        let config = startup_config(content);
+        assert!(config.system.enabled);
+        assert!(config.system.public_ip_active());
+        assert_eq!(config.system.effective_interval_secs(), 10);
+        assert!(!config.system.tab_bar);
+        assert!(config.collect_diagnostics().is_empty());
+        let (unknown, diagnostics) = unknown_top_level_sections_from_str(content);
+        assert!(unknown.is_empty());
+        assert!(diagnostics.is_empty());
+        let live = load_live_config_from_str(content).unwrap();
+        assert_eq!(live.config.system, config.system);
+        assert!(live.diagnostics.is_empty(), "{:?}", live.diagnostics);
+    }
+
+    #[test]
+    fn system_config_soft_problems_warn_and_keep_the_section() {
+        let content = "[system]
+public_ip = true
+interval_secs = 0
+colour = \"red\"
+";
+        for (config, diagnostics) in [
+            {
+                let config = startup_config(content);
+                let diagnostics = config.collect_diagnostics();
+                (config, diagnostics)
+            },
+            {
+                let loaded = load_live_config_from_str(content).unwrap();
+                assert!(loaded.invalid_sections.is_empty());
+                (loaded.config, loaded.diagnostics)
+            },
+        ] {
+            assert!(!config.system.enabled);
+            assert!(!config.system.public_ip_active());
+            assert_eq!(config.system.effective_interval_secs(), 1);
+            let joined = diagnostics.join(
+                "
+",
+            );
+            assert!(joined.contains("system.interval_secs = 0"), "{joined}");
+            assert!(
+                joined.contains("system.public_ip = true has no effect"),
+                "{joined}"
+            );
+            assert!(
+                joined.contains("unknown config key system.colour; ignoring key"),
+                "{joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn bad_system_section_never_resets_the_rest_of_the_config() {
+        for system in [
+            "[system]
+interval_secs = -1
+enabled = true
+",
+            "[system]
+enabled = \"true\"
+",
+            "[system]
+enabled = true
+public_ip = 1
+",
+            "system = true
+",
+        ] {
+            let content = format!(
+                "{system}
+[ui]
+sidebar_width = 31
+"
+            );
+            let config = startup_config(&content);
+            assert_eq!(config.ui.sidebar_width, 31, "{system}");
+            assert!(!config.system.enabled, "{system}");
+            let diagnostics = config.collect_diagnostics();
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.starts_with("invalid system config:")
+                        && d.ends_with("the system meter stays off until it is fixed")),
+                "{system}: {diagnostics:?}"
+            );
+
+            let loaded = load_live_config_from_str(&content).unwrap();
+            assert_eq!(loaded.invalid_sections, vec!["system"], "{system}");
+            assert_eq!(loaded.config.ui.sidebar_width, 31, "{system}");
+            assert!(
+                loaded
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.starts_with("invalid system config:")
+                        && d.ends_with("keeping current system meter settings")),
+                "{system}: {:?}",
+                loaded.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn system_settings_edits_write_the_system_section() {
+        let content = crate::config::ConfigEdit::System(true).apply("");
+        let content = crate::config::ConfigEdit::SystemPublicIp(true).apply(&content);
+        let parsed: toml::Value = content.parse().unwrap();
+        assert_eq!(parsed["system"]["enabled"].as_bool(), Some(true));
+        assert_eq!(parsed["system"]["public_ip"].as_bool(), Some(true));
+        let content = crate::config::ConfigEdit::System(false).apply(&content);
+        let parsed: toml::Value = content.parse().unwrap();
+        assert_eq!(parsed["system"]["enabled"].as_bool(), Some(false));
     }
 
     #[test]

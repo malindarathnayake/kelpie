@@ -854,6 +854,12 @@
           "description": "Open settings on the usage section (account usage meter detail)."
         },
         {
+          "key": "keys.system_stats",
+          "type": "keybinding",
+          "default": "\"\"",
+          "description": "Open settings › system (CPU, RAM, GPU and per-pane figures). Unbound by default."
+        },
+        {
           "key": "keys.indexed.tabs",
           "type": "string",
           "default": "unset",
@@ -1535,6 +1541,36 @@
           "type": "boolean",
           "default": "true",
           "description": "Read Claude's local readings before calling the usage endpoint: the statusline cache at `statusline/.usage-cache.json` in the Claude config folder (written by `kelpie statusline` or another script) and the last reading Claude Code saved in `.claude.json`, when either is under 15 minutes old."
+        }
+      ]
+    },
+    {
+      "id": "system",
+      "title": "System meter",
+      "keys": [
+        {
+          "key": "system.enabled",
+          "type": "boolean",
+          "default": "false",
+          "description": "Show whole-machine CPU, RAM and GPU (NVIDIA, through nvidia-smi) in the tab bar and per-pane CPU and RAM in settings › system. The figures are also on the JSON API (`kelpie host stats`)."
+        },
+        {
+          "key": "system.public_ip",
+          "type": "boolean",
+          "default": "false",
+          "description": "Also show this machine's public IP address, looked up at https://1.1.1.1/cdn-cgi/trace every 15 minutes. Needs system.enabled. The address goes only to your Kelpie windows, never to panes, the API or logs."
+        },
+        {
+          "key": "system.interval_secs",
+          "type": "integer",
+          "default": "3",
+          "description": "Seconds between CPU and RAM samples; clamped to 1..=60. A negative value is invalid and turns the system meter off until it is fixed."
+        },
+        {
+          "key": "system.tab_bar",
+          "type": "boolean",
+          "default": "true",
+          "description": "Show the compact system meter in the tab bar."
         }
       ]
     },

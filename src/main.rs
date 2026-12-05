@@ -201,6 +201,7 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # supervisor_handoff = "prefix+shift+a"   # delegate menu: hand the focused pane to the supervisor once, for 30m/2h/8h, permanently, or revoke
 # theme_picker = "prefix+t"   # pick a theme with live preview; enter saves theme.name, esc reverts
 # host_facts = "prefix+i"   # opens settings on the host section (read-only facts of the attached server); r refreshes
+# system_stats = ""         # unbound; opens settings on the system section (CPU, RAM, GPU, per-pane figures)
 # usage = "prefix+u"        # opens settings on the usage section (account usage meter detail)
 # close_stale_workspaces = "prefix+shift+s"   # review stale workspaces; risky rows start unticked
 
@@ -471,6 +472,21 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # Use a fresh Claude statusline usage cache (statusline/.usage-cache.json in
 # the Claude config folder) instead of a network call when one exists.
 # claude_statusline_cache = true
+
+[system]
+# System meter: whole-machine CPU, RAM and GPU (NVIDIA, through nvidia-smi)
+# in the tab bar, and per-pane CPU and RAM in settings > system. Off by
+# default. The figures are also on the JSON API (`kelpie host stats`).
+# Changes apply on config reload (prefix+shift+r).
+# enabled = false
+# Also show this machine's public IP address, looked up at
+# https://1.1.1.1/cdn-cgi/trace every 15 minutes. The address goes only to
+# your Kelpie windows, never to panes, the API or logs.
+# public_ip = false
+# Seconds between CPU and RAM samples (1..=60).
+# interval_secs = 3
+# Compact meter in the tab bar.
+# tab_bar = true
 
 [experimental]
 # Allow launching kelpie from inside a kelpie-managed pane.
