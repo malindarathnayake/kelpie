@@ -317,7 +317,14 @@ Kelpie はデフォルトで `~/.gemini/config/` を使い、`ANTIGRAVITY_CLI_CO
 
 このインテグレーションは、ペインで実行中の会話と、スーパーバイザーのプロンプト確認用に各プロンプトのハッシュを報告しますが、エージェント状態は報告しません。そのため、Kelpie は Antigravity CLI の画面表示から `working`、`idle`、`blocked` を引き続き判定します。
 
-フックは `PreInvocation` と `Stop` で実行されるため、最初のプロンプト送信後に Kelpie が会話を認識します。それ以降、Kelpie サーバーの再起動後に `agy --conversation <id>` でペインを resume できます。`PreInvocation` はターン内のモデル呼び出しごとに実行されますが、Kelpie がプロンプトを報告するのは 1 ターンにつき 1 回だけで、`Stop` でターンが終わります。プロンプト報告はインテグレーションバージョン `5` で追加されました。古いインテグレーションは再インストールしてください。
+フックは `PreInvocation` と `Stop` で実行されるため、最初のプロンプト送信後に Kelpie が会話を認識します。それ以降、Kelpie サーバーの再起動後に `agy --conversation <id>` でペインを resume できます。`PreInvocation` はターン内のモデル呼び出しごとに実行されますが、Kelpie がプロンプトを報告するのは 1 ターンにつき 1 回だけで、`Stop` でターンが終わります。プロンプト報告にはインテグレーションバージョン `6` が必要です。古いインテグレーションは再インストールしてください。
+
+| イベント | 実行タイミング | コスト |
+| --- | --- | --- |
+| `PreInvocation` | ターン内のモデル呼び出しの前に毎回 | モデル呼び出しごとにフックプロセス 1 つ。`{}` を出力し、プロンプトには何も追加しません |
+| `Stop` | 各ターンの終わり | フックプロセス 1 つ。`{}` を出力し、ターンはそのまま終わります |
+
+agy プロファイルは `agent submit`、`agent reset`、`agent resume` に対応します。`agent interrupt`、`agent answer`、`agent clear-draft` は `unsupported_agent` を返します。Kelpie が agy の入力欄を空とみなすのは、`? for shortcuts` フッターが表示され、欄が空か Auto モードのプレースホルダーだけのときです（agy 1.5.20 で確認）。ほかのモードでは入力欄の状態は不明として扱われ、`agent submit` は下書きの上に送信せず、`draft_not_clean` で拒否します。
 
 ## Grok CLI
 

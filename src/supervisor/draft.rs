@@ -340,16 +340,16 @@ fn is_blank(row: &StyledRow) -> bool {
 }
 
 /// Whether the first non-blank row of `below` (the rows under the box) starts with `footer`.
-/// The text an idle-footer agent (agy) shows in an empty box: nothing, or its
-/// mode placeholder, "<Mode> mode: … (shift+tab to cycle)" (agy 1.5.20 capture
-/// agy_empty.ansi). Anything else may be typed text, so the box is not Clean.
+/// Placeholders agy draws in an empty box, exactly as captured (agy 1.5.20,
+/// agy_empty.ansi). Other modes' placeholders are not captured yet and read as Unknown.
+const AGY_IDLE_PLACEHOLDERS: &[&str] =
+    &["Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"];
+
+/// The text an idle-footer agent (agy) shows in an empty box: nothing, or a
+/// captured placeholder. Anything else may be typed text, so the box is not Clean.
 fn is_idle_placeholder(text: &str) -> bool {
-    let text = text.trim();
-    text.is_empty()
-        || (text.ends_with("(shift+tab to cycle)")
-            && text
-                .split_once(" mode: ")
-                .is_some_and(|(mode, _)| !mode.is_empty() && !mode.contains(' ')))
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.is_empty() || AGY_IDLE_PLACEHOLDERS.contains(&text.as_str())
 }
 
 /// The input row's text after its first glyph cell.
@@ -968,10 +968,18 @@ mod tests {
         let boxed = |rows: &str, footer: &str| format!("Done.\n{RULE}\n{rows}\n{RULE}\n{footer}\n");
         assert_eq!(
             agy_draft(&boxed(
-                "> Plan mode: plan before editing (shift+tab to cycle)",
+                "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
                 "? for shortcuts"
             )),
             DraftState::Clean
+        );
+        // Text shaped like a placeholder but not a captured one may be typed.
+        assert_eq!(
+            agy_draft(&boxed(
+                "> Review mode: notes (shift+tab to cycle)",
+                "? for shortcuts"
+            )),
+            DraftState::Unknown
         );
         // Footer shown but the row holds other text: maybe typed, never Clean.
         assert_eq!(

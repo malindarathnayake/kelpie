@@ -5448,7 +5448,7 @@ fn antigravity_cli_assets_report_prompts_and_always_answer_json() {
         );
         // The prompt report is bounded well inside the hook timeout.
         assert!(
-            asset.contains("sleep 5; kill -KILL") || asset.contains("5000 - [int]$deadline"),
+            asset.contains("sleep 5; kill -KILL") || asset.contains("$hookBudgetMs = 6000"),
             "{name} must bound the prompt report"
         );
     }

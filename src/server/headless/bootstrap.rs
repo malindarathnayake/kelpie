@@ -19,6 +19,10 @@ pub fn run_server() -> io::Result<()> {
         }
     }
     crate::platform::raise_server_nofile_limit();
+    crate::supervisor::agy_turns::sweep_agy_turns(
+        &crate::supervisor::agy_turns::agy_turn_dir(),
+        None,
+    );
 
     if handoff_import {
         let socket_path = args

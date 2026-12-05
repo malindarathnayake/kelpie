@@ -2,6 +2,7 @@
 //! (Dot, Hermes, OpenClaw, scripts) uses the same methods. Disabled unless `[supervisor] enabled`.
 
 pub mod activity;
+pub mod agy_turns;
 pub mod background;
 pub mod delegation;
 pub mod digest;

@@ -42,29 +42,35 @@ function Quote-NativeArgument([string]$Value) {
     return '"' + $escaped + '"'
 }
 
-# kelpie reads the hook JSON and reports only a hash of the prompt. One
-# five-second deadline includes forwarding, so a child that never reads stdin
-# cannot hold the hook open.
-function Invoke-PromptReport {
+# One deadline bounds every kelpie child of this hook run (agy waits 10 s for the
+# hook), so a stalled server cannot hold the hook open.
+$hookClock = [System.Diagnostics.Stopwatch]::StartNew()
+$hookBudgetMs = 6000
+
+# Runs kelpie with $Arguments, optionally forwarding the hook JSON on stdin, and
+# kills it when the hook deadline passes.
+function Invoke-BoundedKelpie([string]$Arguments, [bool]$ForwardInput) {
     $process = $null
     try {
-        $paneArgument = Quote-NativeArgument $env:KELPIE_PANE_ID
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
         $startInfo.FileName = $kelpie
-        $startInfo.Arguments = "pane report-prompt-submitted $paneArgument --source kelpie:antigravity_cli --agent agy"
+        $startInfo.Arguments = $Arguments
         $startInfo.UseShellExecute = $false
         $startInfo.CreateNoWindow = $true
         $startInfo.RedirectStandardInput = $true
         $startInfo.RedirectStandardOutput = $true
         $startInfo.RedirectStandardError = $true
-        $deadline = [System.Diagnostics.Stopwatch]::StartNew()
         $process = [System.Diagnostics.Process]::Start($startInfo)
-        $buffer.Position = 0
-        $forwarding = $buffer.CopyToAsync($process.StandardInput.BaseStream)
-        $remaining = [Math]::Max(0, 5000 - [int]$deadline.ElapsedMilliseconds)
-        if ($forwarding.Wait($remaining)) {
+        $forwarded = $true
+        if ($ForwardInput) {
+            $buffer.Position = 0
+            $forwarding = $buffer.CopyToAsync($process.StandardInput.BaseStream)
+            $remaining = [Math]::Max(0, $hookBudgetMs - [int]$hookClock.ElapsedMilliseconds)
+            $forwarded = $forwarding.Wait($remaining)
+        }
+        if ($forwarded) {
             $process.StandardInput.Close()
-            $remaining = [Math]::Max(0, 5000 - [int]$deadline.ElapsedMilliseconds)
+            $remaining = [Math]::Max(0, $hookBudgetMs - [int]$hookClock.ElapsedMilliseconds)
             [void]$process.WaitForExit($remaining)
         }
     } catch {
@@ -75,6 +81,12 @@ function Invoke-PromptReport {
             try { $process.Dispose() } catch {}
         }
     }
+}
+
+# kelpie reads the hook JSON and reports only a hash of the prompt.
+function Invoke-PromptReport {
+    $paneArgument = Quote-NativeArgument $env:KELPIE_PANE_ID
+    Invoke-BoundedKelpie "pane report-prompt-submitted $paneArgument --source kelpie:antigravity_cli --agent agy" $true
 }
 
 if ($Action -eq "stop") {
@@ -95,26 +107,23 @@ try {
 $conversationId = if ($null -ne $payload -and $payload.conversationId -is [string]) { $payload.conversationId } else { $null }
 if (-not [string]::IsNullOrWhiteSpace($conversationId)) {
     $seq = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    try {
-        $sessionArgs = @(
-            "pane",
-            "report-agent-session",
-            $env:KELPIE_PANE_ID,
-            "--source",
-            "kelpie:antigravity_cli",
-            "--agent",
-            "agy",
-            "--seq",
-            "$seq",
-            "--agent-session-id",
-            "$conversationId"
-        )
-        if ($payload.transcriptPath -is [string] -and -not [string]::IsNullOrWhiteSpace($payload.transcriptPath)) {
-            $sessionArgs += @("--agent-session-path", "$($payload.transcriptPath)")
-        }
-        & $kelpie @sessionArgs 2>$null | Out-Null
-    } catch {
+    $sessionArgs = @(
+        "pane",
+        "report-agent-session",
+        (Quote-NativeArgument $env:KELPIE_PANE_ID),
+        "--source",
+        "kelpie:antigravity_cli",
+        "--agent",
+        "agy",
+        "--seq",
+        "$seq",
+        "--agent-session-id",
+        (Quote-NativeArgument $conversationId)
+    )
+    if ($payload.transcriptPath -is [string] -and -not [string]::IsNullOrWhiteSpace($payload.transcriptPath)) {
+        $sessionArgs += @("--agent-session-path", (Quote-NativeArgument $payload.transcriptPath))
     }
+    Invoke-BoundedKelpie ($sessionArgs -join " ") $false
 }
 
 if ($Action -eq "invocation") { Invoke-PromptReport }

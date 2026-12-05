@@ -162,9 +162,9 @@ pub enum AgyHookTurn {
     /// Only a record that differs from the pane's last one is reported, so the repeated
     /// model calls of one turn report the prompt once.
     Prompt { record: String, sha256_16: String },
-    /// A `Stop` with no background work left: the turn is over, so an identical next
-    /// prompt is a new turn and is reported again.
-    TurnEnded,
+    /// A `Stop` with no background work left: the turn of `conversation` is over, so an
+    /// identical next prompt is a new turn and is reported again.
+    TurnEnded { conversation: Option<String> },
     /// Anything else, including a `Stop` while background tasks still run (the loop may
     /// resume later with the same `lastUserInput`).
     Ignore,
@@ -196,7 +196,12 @@ pub fn agy_hook_turn(input: &str) -> AgyHookTurn {
                 if object.get("fullyIdle").and_then(serde_json::Value::as_bool) == Some(false) {
                     AgyHookTurn::Ignore
                 } else {
-                    AgyHookTurn::TurnEnded
+                    AgyHookTurn::TurnEnded {
+                        conversation: object
+                            .get("conversationId")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string),
+                    }
                 },
             ),
             _ => None,
@@ -1974,11 +1979,15 @@ mod tests {
 
         assert_eq!(
             agy_hook_turn(&agy_payload("Stop", serde_json::json!({"fullyIdle": true}))),
-            AgyHookTurn::TurnEnded
+            AgyHookTurn::TurnEnded {
+                conversation: Some("ec33ebf9-0cba-4100-8142-c61503f6c587".into())
+            }
         );
         assert_eq!(
             agy_hook_turn(&agy_payload("Stop", serde_json::json!({}))),
-            AgyHookTurn::TurnEnded
+            AgyHookTurn::TurnEnded {
+                conversation: Some("ec33ebf9-0cba-4100-8142-c61503f6c587".into())
+            }
         );
         assert_eq!(
             agy_hook_turn(&agy_payload(

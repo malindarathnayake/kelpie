@@ -317,7 +317,14 @@ Kelpie 默认使用 `~/.gemini/config/`,设置了 `ANTIGRAVITY_CLI_CONFIG_DIR` �
 
 该集成会上报窗格当前运行的对话,以及用于确认监督者提示词的每条提示词哈希,但不上报智能体状态,因此 Kelpie 仍根据 Antigravity CLI 在屏幕上绘制的内容判断 `working`、`idle` 和 `blocked`。
 
-钩子在 `PreInvocation` 和 `Stop` 时运行,所以 Kelpie 会在发送第一个提示词后获知对话。此后,Kelpie 服务器重启时可以用 `agy --conversation <id>` 恢复窗格。`PreInvocation` 会在一轮中的每次模型调用前触发,但 Kelpie 每轮只上报一次提示词,`Stop` 结束该轮。提示词上报在集成版本 `5` 中加入;旧版集成请重新安装。
+钩子在 `PreInvocation` 和 `Stop` 时运行,所以 Kelpie 会在发送第一个提示词后获知对话。此后,Kelpie 服务器重启时可以用 `agy --conversation <id>` 恢复窗格。`PreInvocation` 会在一轮中的每次模型调用前触发,但 Kelpie 每轮只上报一次提示词,`Stop` 结束该轮。提示词上报需要集成版本 `6`;旧版集成请重新安装。
+
+| 事件 | 运行时机 | 开销 |
+| --- | --- | --- |
+| `PreInvocation` | 一轮中每次模型调用之前 | 每次模型调用一个钩子进程;输出 `{}`,不向提示词添加任何内容 |
+| `Stop` | 每轮结束时 | 一个钩子进程;输出 `{}`,该轮照常结束 |
+
+agy 配置支持 `agent submit`、`agent reset` 和 `agent resume`。`agent interrupt`、`agent answer` 和 `agent clear-draft` 返回 `unsupported_agent`。只有当 agy 输入框显示 `? for shortcuts` 页脚且为空或仅显示 Auto 模式占位文字时,Kelpie 才认为输入框为空(已在 agy 1.5.20 上确认)。在其他模式下输入框状态视为未知,`agent submit` 会以 `draft_not_clean` 拒绝,而不会在草稿上发送。
 
 ## Grok CLI
 

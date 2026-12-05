@@ -409,7 +409,7 @@ fn agent_command() -> Command {
                 )
                 .arg(required("text", "TEXT"))
                 .after_help(
-                    "Prints the receipt. Delivery ends at written, fenced or indeterminate; kelpie never claims the agent started the turn; acknowledged becomes confirmed only when the Claude integration (v12+) hook reports the same prompt, otherwise it stays unsupported. Repeating a submit_id returns the same receipt and never writes again. A changed generation or server restart is rejected with stale_target.\n\nnext: kelpie agent submit-status <ID>",
+                    "Prints the receipt. Delivery ends at written, fenced or indeterminate; kelpie never claims the agent started the turn; acknowledged becomes confirmed only when the agent's integration hook (Claude v12+, agy v6+) reports the same prompt, otherwise it stays unsupported. Repeating a submit_id returns the same receipt and never writes again. A changed generation or server restart is rejected with stale_target.\n\nnext: kelpie agent submit-status <ID>",
                 ),
         )
         .subcommand(
@@ -475,7 +475,7 @@ fn agent_command() -> Command {
                         .help("Idempotency key: 1-64 characters of [A-Za-z0-9._:-]"),
                 )
                 .after_help(
-                    "Same checks as agent submit. The receipt's reset is verified only when a new session with start source clear is reported after the write; otherwise it stays pending (unverified when the write failed or another replacement came first).\n\nnext: kelpie agent submit-status <ID>",
+                    "Same checks as agent submit. The receipt's reset is verified only when a new session is reported after the write (start source clear; for agy, a changed conversation id on the next prompt); otherwise it stays pending (unverified when the write failed or another replacement came first).\n\nnext: kelpie agent submit-status <ID>",
                 ),
         )
         .subcommand(

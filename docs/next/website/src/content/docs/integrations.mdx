@@ -322,7 +322,7 @@ The hook runs on `PreInvocation` and `Stop`, so Kelpie learns the conversation o
 | `PreInvocation` | before every model call of a turn | one hook process per model call; it prints `{}` and adds nothing to the prompt |
 | `Stop` | at the end of each turn | one hook process; it prints `{}`, which lets the turn end |
 
-The agy profile supports `agent submit`, `agent reset` and `agent resume`. `agent interrupt`, `agent answer` and `agent clear-draft` answer `unsupported_agent`. Kelpie treats the agy input box as empty only when it shows the `? for shortcuts` footer and holds nothing or the mode placeholder; this was checked against agy 1.5.20.
+The agy profile supports `agent submit`, `agent reset` and `agent resume`. `agent interrupt`, `agent answer` and `agent clear-draft` answer `unsupported_agent`. Kelpie treats the agy input box as empty only when it shows the `? for shortcuts` footer and holds nothing or the Auto mode placeholder; this was checked against agy 1.5.20. In another mode the box reads as unknown, so `agent submit` refuses with `draft_not_clean` rather than send onto a draft.
 
 ## Grok CLI
 

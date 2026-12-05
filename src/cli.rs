@@ -786,14 +786,14 @@ pub(super) fn send_request_unchecked(request: &Request) -> std::io::Result<serde
 }
 
 /// Like `send_ok_request`, but the server status/protocol check and the request together
-/// take at most `timeout`; past it the call returns `Ok(0)` and prints nothing. For agent
+/// take at most `timeout`; past it the call returns `Ok(None)` and prints nothing. For agent
 /// hooks, which must never stall the agent or leave a stuck process behind. Windows named
 /// pipes have no read timeout, so the exchange runs on a helper thread and the caller stops
 /// waiting at the deadline; the process exit that follows ends that thread.
-pub(super) fn send_ok_request_bounded(
+pub(super) fn send_ok_request_bounded_outcome(
     method: Method,
     timeout: std::time::Duration,
-) -> std::io::Result<i32> {
+) -> std::io::Result<Option<i32>> {
     let client = target::api_client()?;
     let request = Request {
         id: "cli:request".into(),
@@ -806,9 +806,9 @@ pub(super) fn send_ok_request_bounded(
             let _ = tx.send(bounded_ok_request(&client, &request, timeout));
         })?;
     match rx.recv_timeout(timeout) {
-        Ok(result) => result,
+        Ok(result) => result.map(Some),
         // Deadline passed, or the helper thread ended without a result.
-        Err(_) => Ok(0),
+        Err(_) => Ok(None),
     }
 }
 
