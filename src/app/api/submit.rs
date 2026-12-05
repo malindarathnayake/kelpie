@@ -634,6 +634,13 @@ impl App {
                 format!("{} has no profile for {agent_label}", req.method),
             );
         };
+        if req.kind == SubmitKind::Interrupt && !profile.supports_interrupt {
+            return reject(
+                id,
+                "unsupported_agent",
+                format!("{} is not supported for {agent_label}", req.method),
+            );
+        }
         if req.kind == SubmitKind::Answer && !profile.supports_answer {
             return reject(
                 id,
@@ -1314,7 +1321,7 @@ mod tests {
     /// agy idle prompt box: `>` and its non-faint placeholder between rules, with the
     /// "? for shortcuts" footer that only an empty box shows.
     fn agy_screen() -> Vec<u8> {
-        format!("Done.\r\n{RULE}\r\n> Auto mode: edits auto-approved\r\n{RULE}\r\n? for shortcuts")
+        format!("Done.\r\n{RULE}\r\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\r\n{RULE}\r\n? for shortcuts")
             .into_bytes()
     }
 
@@ -3382,6 +3389,15 @@ mod tests {
             );
             assert_eq!(draft, DraftState::Clean, "{agent:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn agy_interrupt_is_unsupported_and_writes_nothing() {
+        let mut f = fixture_with_screen(Agent::Antigravity, AgentState::Working, &agy_screen());
+        let response = f.interrupt("int-1");
+        assert!(response.contains("unsupported_agent"), "{response}");
+        assert!(response.contains("agy"), "{response}");
+        f.assert_no_write().await;
     }
 
     #[tokio::test]

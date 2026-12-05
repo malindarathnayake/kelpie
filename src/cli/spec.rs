@@ -455,7 +455,7 @@ fn agent_command() -> Command {
                         .help("Idempotency key: 1-64 characters of [A-Za-z0-9._:-]"),
                 )
                 .after_help(
-                    "Agents with a profile (claude, codex, cursor, agy). The agent must be working (else agent_not_working) and the draft clean. The receipt's turn_end_observed_after_write_at_ms is the first idle or awaiting-human edge after the write completed (an uncorrelated observation, not an acknowledgement).\n\nnext: kelpie agent submit-status <ID>",
+                    "Agents with a profile (claude, codex, cursor; not agy). The agent must be working (else agent_not_working) and the draft clean. The receipt's turn_end_observed_after_write_at_ms is the first idle or awaiting-human edge after the write completed (an uncorrelated observation, not an acknowledgement).\n\nnext: kelpie agent submit-status <ID>",
                 ),
         )
         .subcommand(

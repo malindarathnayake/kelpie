@@ -154,8 +154,9 @@ fn apply_sgr(params: &str, mut state: Sgr) -> Sgr {
 ///   of the profile's glyphs. Clean: only whitespace or faint placeholder chars follow the
 ///   glyph and no other box row has text. Dirty: a non-faint visible char follows the glyph,
 ///   or another box row has text. With an `idle_footer` (agy, whose placeholder is not
-///   faint) the rule is footer-only: Clean when the first non-blank row under the box starts
-///   with the footer and no box row after the glyph row has text; anything else is Unknown.
+///   faint) Clean needs the first non-blank row under the box to start with the footer, the
+///   glyph row to hold nothing or the mode placeholder, and no other box row to have text;
+///   anything else is Unknown.
 /// - `LastGlyphLine` (Codex): the input row is the bottom-most row whose first non-blank
 ///   char is the glyph, with at most `MAX_BOX_GAP` text rows below it.
 /// - `BackgroundBand` (Cursor): the band is the bottom-most contiguous run of rows with a
@@ -228,10 +229,9 @@ pub fn draft_box_text(ansi: &str, profile: &AgentProfile) -> Option<String> {
             idle_footer,
         } => {
             let bottom = window.iter().rposition(|row| is_rule_row(&row.text))?;
-            // The idle footer proves the box is empty: any text in it is the placeholder.
-            if idle_footer.is_some_and(|footer| shows_idle_footer(&window[bottom + 1..], footer)) {
-                return None;
-            }
+            // With the idle footer shown, placeholder text is not a draft.
+            let footer_shown =
+                idle_footer.is_some_and(|footer| shows_idle_footer(&window[bottom + 1..], footer));
             if window[bottom + 1..]
                 .iter()
                 .filter(|row| !is_blank(row))
@@ -243,7 +243,8 @@ pub fn draft_box_text(ansi: &str, profile: &AgentProfile) -> Option<String> {
             let top = (bottom.saturating_sub(MAX_BOX_GAP + 1)..bottom)
                 .rev()
                 .find(|&i| is_rule_row(&window[i].text))?;
-            box_rows_text(&window[top + 1..bottom], glyphs, None)
+            let text = box_rows_text(&window[top + 1..bottom], glyphs, None)?;
+            (!(footer_shown && is_idle_placeholder(&text))).then_some(text)
         }
         BoxShape::LastGlyphLine { glyph } => {
             let start = window
@@ -339,6 +340,28 @@ fn is_blank(row: &StyledRow) -> bool {
 }
 
 /// Whether the first non-blank row of `below` (the rows under the box) starts with `footer`.
+/// The text an idle-footer agent (agy) shows in an empty box: nothing, or its
+/// mode placeholder, "<Mode> mode: … (shift+tab to cycle)" (agy 1.5.20 capture
+/// agy_empty.ansi). Anything else may be typed text, so the box is not Clean.
+fn is_idle_placeholder(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty()
+        || (text.ends_with("(shift+tab to cycle)")
+            && text
+                .split_once(" mode: ")
+                .is_some_and(|(mode, _)| !mode.is_empty() && !mode.contains(' ')))
+}
+
+/// The input row's text after its first glyph cell.
+fn after_glyph(row: &StyledRow) -> String {
+    row.chars
+        .iter()
+        .skip_while(|c| c.ch.is_whitespace())
+        .skip(1)
+        .map(|c| c.ch)
+        .collect()
+}
+
 fn shows_idle_footer(below: &[StyledRow], footer: &str) -> bool {
     below
         .iter()
@@ -370,7 +393,10 @@ fn rule_box_draft(window: &[StyledRow], glyphs: &[char], idle_footer: Option<&st
     if let Some(footer) = idle_footer {
         // The placeholder is not faint, so typed text cannot be told from it: only the
         // idle footer proves an empty box, and nothing else is classified.
-        return if shows_idle_footer(&window[bottom + 1..], footer) && rows.next().is_none() {
+        return if shows_idle_footer(&window[bottom + 1..], footer)
+            && rows.next().is_none()
+            && is_idle_placeholder(&after_glyph(input))
+        {
             DraftState::Clean
         } else {
             DraftState::Unknown
@@ -941,8 +967,20 @@ mod tests {
         let agy_draft = |ansi: &str| derive_draft(Some(ansi), agy, false, None, Some(5));
         let boxed = |rows: &str, footer: &str| format!("Done.\n{RULE}\n{rows}\n{RULE}\n{footer}\n");
         assert_eq!(
-            agy_draft(&boxed("> Plan mode placeholder", "? for shortcuts")),
+            agy_draft(&boxed(
+                "> Plan mode: plan before editing (shift+tab to cycle)",
+                "? for shortcuts"
+            )),
             DraftState::Clean
+        );
+        // Footer shown but the row holds other text: maybe typed, never Clean.
+        assert_eq!(
+            agy_draft(&boxed("> Plan mode placeholder", "? for shortcuts")),
+            DraftState::Unknown
+        );
+        assert_eq!(
+            agy_draft(&boxed("> rm -rf build", "? for shortcuts")),
+            DraftState::Unknown
         );
         assert_eq!(
             agy_draft(&boxed(">", "  ? for shortcuts  auto")),
@@ -976,6 +1014,10 @@ mod tests {
         // An idle footer means the visible text is the placeholder, never an owned draft.
         let profile = agy.unwrap();
         assert_eq!(draft_box_text(&clean, profile), None);
+        assert_eq!(
+            draft_box_text(&boxed("> typed", "? for shortcuts"), profile).as_deref(),
+            Some("typed")
+        );
         assert_eq!(
             draft_box_text(&boxed("> typed", ""), profile).as_deref(),
             Some("typed")

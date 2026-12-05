@@ -46,6 +46,9 @@ pub struct AgentProfile {
     pub restores_on_interrupt: bool,
     pub prompt_ack: bool,
     pub supports_answer: bool,
+    /// `agent.interrupt` works for this agent. agy: its draft reads Clean only
+    /// with the idle footer, which a working agy never shows (0.3.5 spec 05).
+    pub supports_interrupt: bool,
 }
 
 static CLAUDE: AgentProfile = AgentProfile {
@@ -64,6 +67,7 @@ static CLAUDE: AgentProfile = AgentProfile {
     restores_on_interrupt: true,
     prompt_ack: true,
     supports_answer: true,
+    supports_interrupt: true,
 };
 
 static CODEX: AgentProfile = AgentProfile {
@@ -77,6 +81,7 @@ static CODEX: AgentProfile = AgentProfile {
     restores_on_interrupt: false,
     prompt_ack: true,
     supports_answer: false,
+    supports_interrupt: true,
 };
 
 static CURSOR: AgentProfile = AgentProfile {
@@ -93,6 +98,7 @@ static CURSOR: AgentProfile = AgentProfile {
     restores_on_interrupt: true,
     prompt_ack: true,
     supports_answer: false,
+    supports_interrupt: true,
 };
 
 /// Antigravity CLI 1.5.20 (full-screen mode), from idle ConPTY captures: a `>` input row
@@ -115,6 +121,7 @@ static AGY: AgentProfile = AgentProfile {
     restores_on_interrupt: false,
     prompt_ack: true,
     supports_answer: false,
+    supports_interrupt: false,
 };
 
 pub fn profile_for(agent: Agent) -> Option<&'static AgentProfile> {
@@ -165,6 +172,7 @@ mod tests {
             restores_on_interrupt: true,
             prompt_ack: true,
             supports_answer: true,
+            supports_interrupt: true,
         };
         assert_eq!(profile_for(Agent::Claude), Some(&expected));
     }
@@ -182,6 +190,7 @@ mod tests {
             restores_on_interrupt: false,
             prompt_ack: true,
             supports_answer: false,
+            supports_interrupt: true,
         };
         assert_eq!(profile_for(Agent::Codex), Some(&expected));
     }
@@ -202,6 +211,7 @@ mod tests {
             restores_on_interrupt: true,
             prompt_ack: true,
             supports_answer: false,
+            supports_interrupt: true,
         };
         assert_eq!(profile_for(Agent::Cursor), Some(&expected));
     }
@@ -222,6 +232,7 @@ mod tests {
             restores_on_interrupt: false,
             prompt_ack: true,
             supports_answer: false,
+            supports_interrupt: false,
         };
         assert_eq!(profile_for(Agent::Antigravity), Some(&expected));
     }
