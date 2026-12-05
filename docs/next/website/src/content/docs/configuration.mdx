@@ -500,6 +500,28 @@ Claude Code then passes Kelpie the 5-hour and weekly usage after each reply. To 
 
 The tab bar shows the most urgent window per agent. Percent is plain below 70, amber from 70 and red from 90. `↗` means the window runs out before it resets, `→` that it is on pace at reset, `!` that the limit is reached, and `~` that the reading is stale. The meter hides at 64 columns or fewer; with `usage.tab_bar = true` the tab bar stays visible while the meter is on. Search `usage.` in the [Config reference](/docs/config-reference/) for the agent list, check interval and glyph set.
 
+## System meter
+
+The system meter is off by default. Turn it on in settings › system or in the config file:
+
+```toml
+[system]
+enabled = true
+public_ip = false
+interval_secs = 3
+tab_bar = true
+```
+
+When it is on, the server samples whole-machine CPU and RAM every `interval_secs` (1 to 60, default 3) and NVIDIA GPU load every 15 seconds through `nvidia-smi`. CPU is the busy share of all logical CPUs, so one busy core of eight reads 12.5%. Nothing is sampled, started or fetched while it is off, or while no Kelpie window and no API caller is looking.
+
+The tab bar shows `cpu 23%  ram 41%  gpu 12%`, shortening to `c23 r41 g12` and then hiding when the tabs need the room; the usage meter keeps its space first. Figures turn amber from 75% and red from 90%, and dim when the last sample is more than three intervals old. Set `tab_bar = false` to keep the meter out of the tab bar.
+
+Settings › system (or a click on the meter) shows the host summary, each GPU, the Kelpie server's own CPU and memory, and one row per pane with the CPU and memory of every process running in it. Pane rows are sampled only while that view is open. Bind the `system_stats` action to open it from the keyboard. When the shown server is another machine, the view is read-only: that server reads its own config.
+
+`public_ip = true` also looks up this machine's public address at `https://1.1.1.1/cdn-cgi/trace` every 15 minutes (longer after failures) and shows it next to the figures. The address is private to your Kelpie windows: it is never in the JSON API, `kelpie host stats`, pane environments or logs, and turning the setting off clears it everywhere at once.
+
+The same figures, without the address, are available to scripts and agents through `kelpie host stats` and the `host.stats` API method.
+
 ## Notifications
 
 Kelpie can notify you when a background agent finishes or needs input:

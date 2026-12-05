@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+- System meter, off by default. Set `[system] enabled = true` or turn it on in settings › system to see CPU, RAM and NVIDIA GPU load in the tab bar.
+- Settings › system shows each GPU, the Kelpie server's own load and the CPU and memory of every pane. Bind the `system_stats` action to open it.
+- `[system] public_ip = true` adds this machine's public address from 1.1.1.1. It is shown only in your Kelpie windows, never in the API or logs.
+- `kelpie host stats` and the `host.stats` API method report the same figures (without the address) to scripts and agents.
+- The meter samples only while a window or API caller is looking, and yields tab bar room to the usage meter.
+
 ## [0.3.1] - 2026-12-04
 
 ### Added

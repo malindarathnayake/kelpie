@@ -131,6 +131,15 @@ kelpie server reload-agent-manifests
 
 `kelpie server` runs the headless server explicitly. Use it for supervised or service-style setups. `reload-config` applies reloadable settings without restarting panes. `agent-manifests` shows the active agent detection manifest sources, cached remote versions, and last remote update results. `update-agent-manifests` fetches remote manifest updates immediately, reloads them into the running server, and prints the updated manifest status; pass `--json` for the raw status response. `reload-agent-manifests` reloads agent detection manifests into the running server after local override edits.
 
+## Host
+
+```bash
+kelpie host facts [--json] [--refresh]
+kelpie host stats [--json] [--detail]
+```
+
+`host stats` prints the system meter's latest CPU, RAM and GPU figures; `--detail` adds the Kelpie server row and one row per pane. It needs `[system] enabled = true`; the first call after a quiet period starts sampling, so its figures can be a few seconds old or missing. The public IP is never included.
+
 ## Notifications
 
 ```bash
