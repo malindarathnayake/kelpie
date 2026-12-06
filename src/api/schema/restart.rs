@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 /// Parameters for `agent.restart_plan`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentRestartPlanParams {
-    /// Agent labels to plan for (claude, codex, agy, ...). Empty means claude.
+    /// Agent labels to plan for (claude, codex, agy, ...). Empty means claude. At most
+    /// 16 entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
     pub agents: Vec<String>,
 }
 

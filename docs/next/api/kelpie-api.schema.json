@@ -1328,10 +1328,11 @@
           "description": "Parameters for `agent.restart_plan`.",
           "properties": {
             "agents": {
-              "description": "Agent labels to plan for (claude, codex, agy, ...). Empty means claude.",
+              "description": "Agent labels to plan for (claude, codex, agy, ...). Empty means claude. At most\n16 entries.",
               "items": {
                 "type": "string"
               },
+              "maxItems": 16,
               "type": "array"
             }
           },

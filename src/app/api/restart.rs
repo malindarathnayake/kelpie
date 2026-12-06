@@ -2399,6 +2399,17 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_schema_carries_the_agent_limit() {
+        // LOW 6: the published schema refuses what the server refuses.
+        let schema =
+            serde_json::to_value(schemars::schema_for!(AgentRestartPlanParams)).expect("schema");
+        assert_eq!(
+            schema["properties"]["agents"]["maxItems"],
+            serde_json::json!(MAX_REQUESTED_AGENTS)
+        );
+    }
+
+    #[test]
     fn no_api_method_starts_a_restart() {
         for method in ["agent.restart", "agents.restart", "agent.restart_run"] {
             let raw = serde_json::json!({"id": "x", "method": method, "params": {}});

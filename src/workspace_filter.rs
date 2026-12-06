@@ -270,12 +270,13 @@ pub(crate) fn matches(
         .is_none_or(|group| activity_group(facts, stale_after_ms) == Some(group))
 }
 
-/// Validates API search text: no control characters anywhere in the text as sent,
-/// 1-256 bytes after trimming, and at least one word once format characters (zero
-/// width, bidi) are removed, so a supplied query never silently matches everything.
+/// Validates API search text: no control characters anywhere in the text as sent, at
+/// most 256 bytes as sent (the schema's `maxLength` bounds the same string), at least
+/// one byte after trimming, and at least one word once format characters (zero width,
+/// bidi) are removed, so a supplied query never silently matches everything.
 pub(crate) fn validate_text(text: &str) -> Result<&str, &'static str> {
     const MESSAGE: &str = "text must be 1-256 bytes without control characters";
-    if text.chars().any(char::is_control) {
+    if text.chars().any(char::is_control) || text.len() > MAX_TEXT_BYTES {
         return Err(MESSAGE);
     }
     let text = text.trim();
@@ -585,6 +586,14 @@ mod tests {
             );
         }
         assert_eq!(validate_text("  ap\u{200b}i "), Ok("ap\u{200b}i"));
+    }
+
+    #[test]
+    fn api_text_is_bounded_as_sent() {
+        // LOW 6: the limit applies to the text as sent, as the schema's does.
+        let padded = format!("{}x", " ".repeat(300));
+        assert!(validate_text(&padded).is_err());
+        assert_eq!(validate_text(" x "), Ok("x"));
     }
 
     #[test]
