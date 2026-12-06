@@ -357,6 +357,31 @@ fn navigate_mode_moves_through_visible_spaces_only() {
 }
 
 #[test]
+fn digits_never_switch_to_a_hidden_space() {
+    // MEDIUM 4: with billing-api, mobile-app and infra visible, `2` names telemetry,
+    // which the filter hides: navigate mode stays and nothing is focused.
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    type_text(&mut state, "a");
+    press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_4", "ws_5"]);
+    state.mode = ClientShellMode::Navigate;
+    let outcome = press(&mut state, KeyCode::Char('2'), KeyModifiers::empty());
+    assert!(focus_requests(&outcome).is_empty());
+    assert_eq!(state.mode, ClientShellMode::Navigate);
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::SwitchWorkspace(1)),
+        &mut outcome,
+    );
+    assert!(focus_requests(&outcome).is_empty());
+    // `4` names mobile-app, which is drawn.
+    let outcome = press(&mut state, KeyCode::Char('4'), KeyModifiers::empty());
+    assert_eq!(focus_requests(&outcome), ["ws_4"]);
+}
+
+#[test]
 fn esc_clears_and_closes_and_reset_link_clears() {
     let mut state = shell_with(filter_snapshot());
     open_filter(&mut state);

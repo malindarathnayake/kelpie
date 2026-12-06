@@ -832,10 +832,19 @@ impl ClientShellState {
                 (KeyCode::Char(digit), KeyModifiers::empty()),
             )
         }) {
+            // Digits keep the sidebar's numbering; a space the filter hides is not a
+            // target (the same rule the switch itself applies).
             let valid = self.snapshot.as_deref().is_some_and(|snapshot| {
                 self.navigation_workspace_entries(snapshot)
                     .get(index)
-                    .is_some()
+                    .and_then(|entry| snapshot.workspaces.get(entry.index))
+                    .is_some_and(|workspace| {
+                        !Self::workspace_hidden_by_filter(
+                            self.applied_sidebar_filter(),
+                            &self.active_endpoint_id,
+                            &workspace.workspace_id,
+                        )
+                    })
             });
             if valid {
                 self.mode = ClientShellMode::Terminal;

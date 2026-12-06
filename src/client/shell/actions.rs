@@ -982,6 +982,14 @@ impl ClientShellState {
                     .get(entries.get(index)?.index)?
                     .workspace_id
                     .clone();
+                // Fork (0.3.5): never focus a space the sidebar filter hides.
+                if Self::workspace_hidden_by_filter(
+                    self.applied_sidebar_filter(),
+                    &self.active_endpoint_id,
+                    &workspace_id,
+                ) {
+                    return None;
+                }
                 self.reveal_workspace(&workspace_id);
                 Some(Method::WorkspaceFocus(WorkspaceTarget { workspace_id }))
             }
