@@ -319,6 +319,12 @@ impl ClientShellState {
             dialog.notice = Some("Nothing ticked; space ticks the selected row".to_owned());
             return;
         }
+        // The last frame drew no row (the window is too short for the list): the owner
+        // could not review what would be confirmed.
+        if dialog.plan_id.is_some() && self.hits.agent_restart_rows.is_empty() {
+            dialog.notice = Some("Window too small to list the panes; enlarge it first".to_owned());
+            return;
+        }
         let Some(plan_id) = dialog.plan_id.take() else {
             // The plan was used by an earlier run: show a fresh one before confirming.
             dialog.notice = Some("Plan reloaded; review it and press ↵ again".to_owned());

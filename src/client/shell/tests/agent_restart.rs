@@ -135,6 +135,29 @@ fn dialog_asks_for_the_plan_and_sends_only_ticked_restartable_panes() {
 }
 
 #[test]
+fn a_window_too_short_to_list_the_rows_cannot_confirm() {
+    // MEDIUM 2: in a 10-row terminal the header and controls take every row, so no pane
+    // is shown; Enter must not confirm the preselected panes.
+    let (mut state, _) = open_dialog();
+    state.receive_agent_restart(&ClientEndpointId::Local, plan_document());
+    state.compose(80, 10).expect("frame");
+    assert!(state.hits.agent_restart_rows.is_empty(), "no row drawn");
+    let sent = state.handle_input_bytes(b"\r");
+    assert!(controls(&sent, crate::protocol::agent_restart::RUN_KIND).is_empty());
+    assert!(dialog(&state)
+        .notice
+        .as_deref()
+        .is_some_and(|notice| notice.contains("too small")));
+    // Once the rows can be shown, the same plan is confirmed.
+    state.compose(106, 30).expect("frame");
+    let sent = state.handle_input_bytes(b"\r");
+    assert_eq!(
+        controls(&sent, crate::protocol::agent_restart::RUN_KIND).len(),
+        1
+    );
+}
+
+#[test]
 fn nothing_ticked_sends_nothing() {
     let (mut state, _) = open_dialog();
     state.receive_agent_restart(&ClientEndpointId::Local, plan_document());

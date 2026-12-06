@@ -82,10 +82,14 @@ impl HeadlessServer {
         changed
     }
 
-    /// Scheduled tick: moves an active run forward and tells the windows watching it.
+    /// Scheduled tick: moves an active run forward and tells the windows watching it,
+    /// also when only a relaunched pane's resume evidence changed (it can settle after
+    /// the run finished). Returns true when the run moved.
     pub(super) fn advance_agent_restart(&mut self, now: Instant) -> bool {
         self.app.refresh_agent_restart_tracking(now);
-        if !self.app.agent_restart_active() || !self.app.advance_agent_restart(now) {
+        let advanced = self.app.agent_restart_active() && self.app.advance_agent_restart(now);
+        let evidence_changed = self.app.take_agent_restart_evidence_change(now);
+        if !advanced && !evidence_changed {
             return false;
         }
         let document = PlanDocument {
@@ -98,6 +102,6 @@ impl HeadlessServer {
                 self.send_agent_restart_document(client_id, &document);
             }
         }
-        true
+        advanced
     }
 }

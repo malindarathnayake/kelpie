@@ -78,6 +78,8 @@ pub(crate) struct AgentRestartState {
     observers: Vec<u64>,
     stagger: Duration,
     exit_timeout: Duration,
+    /// Resume evidence of the run's relaunched panes as last sent to its observers.
+    reported_evidence: Vec<AgentRestartReason>,
     /// Test seam: parks each exit write (the debug submit hold) so a test can act
     /// before its first byte.
     #[cfg(test)]
@@ -99,6 +101,7 @@ impl AgentRestartState {
             plans: Vec::new(),
             plan_serial: 0,
             observers: Vec::new(),
+            reported_evidence: Vec::new(),
             stagger: Duration::from_millis(stagger_ms.min(MAX_RESTART_STAGGER_MS).into()),
             exit_timeout: Duration::from_millis(
                 exit_timeout_ms
@@ -695,6 +698,7 @@ impl App {
         }
         self.agent_restart.serial = self.agent_restart.serial.wrapping_add(1);
         self.agent_restart.observers = vec![client_id];
+        self.agent_restart.reported_evidence.clear();
         self.agent_restart.run = Some(Run {
             started_at_ms: crate::supervisor::now_ms(),
             finished_at_ms: None,
@@ -1292,6 +1296,34 @@ impl App {
             .entries[index]
     }
 
+    /// True once each time the resume evidence of the run's relaunched panes changed
+    /// since it was last taken, while the run is active or its evidence window is open.
+    /// The windows watching the run are told then, so a session the last agent reports
+    /// after the run finished still reaches an open dialog.
+    pub(crate) fn take_agent_restart_evidence_change(&mut self, now: Instant) -> bool {
+        let Some(run) = self.agent_restart.run.as_ref() else {
+            return false;
+        };
+        if run
+            .finished_at
+            .is_some_and(|finished| now.saturating_duration_since(finished) >= EVIDENCE_WINDOW)
+        {
+            return false;
+        }
+        let current = || {
+            run.entries
+                .iter()
+                .filter(|entry| entry.outcome == AgentRestartOutcome::Restarted)
+                .map(|entry| self.restart_evidence(entry))
+        };
+        if current().eq(self.agent_restart.reported_evidence.iter().copied()) {
+            return false;
+        }
+        let evidence = current().collect();
+        self.agent_restart.reported_evidence = evidence;
+        true
+    }
+
     /// The active or last run, with the resume evidence of restarted panes.
     pub(crate) fn agent_restart_report(&self) -> Option<AgentRestartRunReport> {
         let run = self.agent_restart.run.as_ref()?;
@@ -1682,8 +1714,17 @@ mod tests {
             session_ref: AgentSessionRef::id("sess-0"),
         });
         assert_eq!(f.run().panes[0].reason, Some(AgentRestartReason::Pending));
+        let after = Instant::now();
+        assert!(
+            f.app.take_agent_restart_evidence_change(after),
+            "the relaunch itself"
+        );
+        assert!(!f.app.take_agent_restart_evidence_change(after));
         f.report_session(0, "sess-0", "resume", 50);
         assert_eq!(f.run().panes[0].reason, Some(AgentRestartReason::Verified));
+        // MEDIUM 3: the run has finished; the verdict still reaches watching windows.
+        assert!(f.app.take_agent_restart_evidence_change(after));
+        assert!(!f.app.take_agent_restart_evidence_change(after));
         // Settled once: a later report does not change it.
         f.report_session(0, "other", "startup", 51);
         assert_eq!(f.run().panes[0].reason, Some(AgentRestartReason::Verified));
