@@ -242,7 +242,14 @@ fn api_command() -> Command {
 fn workspace_command() -> Command {
     Command::new("workspace")
         .about("Manage workspaces over the socket API")
-        .subcommand(Command::new("list").about("List workspaces"))
+        .subcommand(
+            Command::new("list")
+                .about("List workspaces; filter flags call workspace.search")
+                .arg(repeatable_option("agent", "NAME"))
+                .arg(option("activity", "GROUP").value_parser(["active", "recent", "stale"]))
+                .arg(option("search", "TEXT"))
+                .arg(option("stale-after", "DURATION")),
+        )
         .subcommand(
             Command::new("create")
                 .about("Create a workspace")

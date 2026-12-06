@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 
 use crate::api::schema::{
-    Method, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceReportMetadataParams,
+    Method, WorkspaceActivityFilter, WorkspaceCreateParams, WorkspaceRenameParams,
+    WorkspaceReportMetadataParams, WorkspaceSearchParams,
 };
+
+const WORKSPACE_LIST_USAGE: &str = "usage: kelpie workspace list [--agent NAME]... [--activity active|recent|stale] [--search TEXT] [--stale-after DURATION]";
+const OLD_SERVER_HINT: &str = "this kelpie server does not support workspace filters; restart it after upgrading (kelpie server stop), or run kelpie workspace list without filters";
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
     let Some(subcommand) = args.first().map(|arg| arg.as_str()) else {
@@ -30,12 +34,114 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
 }
 
 fn workspace_list(args: &[String]) -> std::io::Result<i32> {
-    if !args.is_empty() {
-        eprintln!("usage: kelpie workspace list");
-        return Ok(2);
+    if args.is_empty() {
+        return super::runtime::workspace_list();
     }
+    let default_stale_after_ms = crate::config::Config::load()
+        .config
+        .ui
+        .filter_stale_after
+        .as_millis();
+    let params = match parse_workspace_search_args(args, default_stale_after_ms) {
+        Ok(params) => params,
+        Err(message) => {
+            eprintln!("{message}");
+            eprintln!("{WORKSPACE_LIST_USAGE}");
+            return Ok(2);
+        }
+    };
+    let response = super::send_request(&crate::api::schema::Request {
+        id: "cli:workspace:search".into(),
+        method: Method::WorkspaceSearch(params),
+    })?;
+    if response_is_unknown_search_method(&response) {
+        eprintln!("{OLD_SERVER_HINT}");
+        return Ok(1);
+    }
+    let status = super::print_response(&response)?;
+    if status == 0
+        && response
+            .pointer("/result/workspaces")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        eprintln!("no workspaces match");
+    }
+    Ok(status)
+}
 
-    super::runtime::workspace_list()
+/// Filter flags of `kelpie workspace list`, checked before any request is sent.
+fn parse_workspace_search_args(
+    args: &[String],
+    default_stale_after_ms: u64,
+) -> Result<WorkspaceSearchParams, String> {
+    use crate::workspace_filter as filter;
+
+    let mut params = WorkspaceSearchParams::default();
+    let mut stale_after_ms = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = || {
+            args.get(index + 1)
+                .map(String::as_str)
+                .ok_or_else(|| format!("missing value for {flag}"))
+        };
+        match flag {
+            "--agent" => params.agents.push(value()?.to_owned()),
+            "--activity" => {
+                let value = value()?;
+                params.activity = Some(
+                    match filter::ActivityGroup::parse(value)
+                        .ok_or_else(|| format!("unknown activity: {value}"))?
+                    {
+                        filter::ActivityGroup::Active => WorkspaceActivityFilter::Active,
+                        filter::ActivityGroup::Recent => WorkspaceActivityFilter::Recent,
+                        filter::ActivityGroup::Stale => WorkspaceActivityFilter::Stale,
+                    },
+                );
+            }
+            "--search" => {
+                let text = filter::validate_text(value()?)
+                    .map_err(|message| format!("--search: {message}"))?;
+                params.text = Some(text.to_owned());
+            }
+            "--stale-after" => {
+                let value = value()?;
+                let parsed = crate::config::StaleAfterConfig::parse(value)
+                    .map(crate::config::StaleAfterConfig::as_millis)
+                    .filter(|ms| {
+                        (filter::MIN_STALE_AFTER_MS..=filter::MAX_STALE_AFTER_MS).contains(ms)
+                    })
+                    .ok_or_else(|| {
+                        format!("--stale-after must be a duration from 1m to 30d, got {value}")
+                    })?;
+                stale_after_ms = Some(parsed);
+            }
+            other => return Err(format!("unknown option: {other}")),
+        }
+        index += 2;
+    }
+    filter::parse_agent_names(&params.agents)?;
+    params.stale_after_ms = Some(stale_after_ms.unwrap_or(
+        default_stale_after_ms.clamp(filter::MIN_STALE_AFTER_MS, filter::MAX_STALE_AFTER_MS),
+    ));
+    Ok(params)
+}
+
+/// An older server rejects the unknown method while parsing the request, with
+/// `invalid_request` naming the variant. Any other error is reported as it is.
+fn response_is_unknown_search_method(response: &serde_json::Value) -> bool {
+    let Some(error) = response.get("error") else {
+        return false;
+    };
+    error.get("code").and_then(serde_json::Value::as_str) == Some("invalid_request")
+        && error
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|message| {
+                message.contains("unknown variant") && message.contains("workspace.search")
+            })
 }
 
 fn workspace_create(args: &[String]) -> std::io::Result<i32> {
@@ -243,11 +349,79 @@ fn workspace_close(args: &[String]) -> std::io::Result<i32> {
 
 fn print_workspace_help() {
     eprintln!("kelpie workspace commands:");
-    eprintln!("  kelpie workspace list");
+    eprintln!("  kelpie workspace list [--agent NAME]... [--activity active|recent|stale] [--search TEXT] [--stale-after DURATION]");
     eprintln!("  kelpie workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]");
     eprintln!("  kelpie workspace get <workspace_id>");
     eprintln!("  kelpie workspace focus <workspace_id>");
     eprintln!("  kelpie workspace rename <workspace_id> <label>");
     eprintln!("  kelpie workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]");
     eprintln!("  kelpie workspace close <workspace_id> [--group]");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    const DAY_MS: u64 = 86_400_000;
+
+    #[test]
+    fn filter_flags_build_search_params() {
+        let params = parse_workspace_search_args(
+            &args(&[
+                "--agent",
+                "claude",
+                "--agent",
+                "other",
+                "--activity",
+                "stale",
+                "--search",
+                " api ",
+            ]),
+            DAY_MS,
+        )
+        .expect("valid flags");
+        assert_eq!(params.agents, ["claude", "other"]);
+        assert_eq!(params.activity, Some(WorkspaceActivityFilter::Stale));
+        assert_eq!(params.text.as_deref(), Some("api"));
+        assert_eq!(params.stale_after_ms, Some(DAY_MS), "config default");
+        let params =
+            parse_workspace_search_args(&args(&["--stale-after", "90m"]), DAY_MS).expect("90m");
+        assert_eq!(params.stale_after_ms, Some(90 * 60_000));
+    }
+
+    #[test]
+    fn bad_flags_fail_before_any_request() {
+        for (input, expected) in [
+            (&["--activity", "foo"][..], "unknown activity: foo"),
+            (&["--agent", "droid"], "unknown agent: droid"),
+            (&["--agent"], "missing value for --agent"),
+            (&["--search", "   "], "--search: text must be"),
+            (&["--stale-after", "10s"], "--stale-after must be"),
+            (&["--stale-after", "31d"], "--stale-after must be"),
+            (&["--bogus", "x"], "unknown option: --bogus"),
+        ] {
+            let error = parse_workspace_search_args(&args(input), DAY_MS).expect_err(expected);
+            assert!(error.starts_with(expected), "{input:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn only_the_unknown_method_error_means_an_old_server() {
+        let old = serde_json::json!({"id": "x", "error": {
+            "code": "invalid_request",
+            "message": "invalid request: unknown variant `workspace.search`, expected one of `ping`, `server.stop` at line 1 column 40"
+        }});
+        assert!(response_is_unknown_search_method(&old));
+        let bad_agent = serde_json::json!({"id": "x", "error": {
+            "code": "invalid_request",
+            "message": "unknown agent: droid; known: pi, claude"
+        }});
+        assert!(!response_is_unknown_search_method(&bad_agent));
+        let success = serde_json::json!({"id": "x", "result": {"workspaces": []}});
+        assert!(!response_is_unknown_search_method(&success));
+    }
 }
