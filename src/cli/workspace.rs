@@ -36,11 +36,11 @@ fn workspace_list(args: &[String]) -> std::io::Result<i32> {
     if args.is_empty() {
         return super::runtime::workspace_list();
     }
+    // The same validated value the sidebar uses.
     let default_stale_after_ms = crate::config::Config::load()
         .config
         .ui
-        .filter_stale_after
-        .as_millis();
+        .filter_stale_after_ms();
     let params = match parse_workspace_search_args(args, default_stale_after_ms) {
         Ok(params) => params,
         Err(message) => {
@@ -122,9 +122,7 @@ fn parse_workspace_search_args(
         index += 2;
     }
     filter::parse_agent_names(&params.agents)?;
-    params.stale_after_ms = Some(stale_after_ms.unwrap_or(
-        default_stale_after_ms.clamp(filter::MIN_STALE_AFTER_MS, filter::MAX_STALE_AFTER_MS),
-    ));
+    params.stale_after_ms = Some(stale_after_ms.unwrap_or(default_stale_after_ms));
     Ok(params)
 }
 

@@ -1668,6 +1668,29 @@ impl Default for UiConfig {
 }
 
 impl UiConfig {
+    /// `filter_stale_after` in milliseconds, inside the 1m to 30d range the sidebar
+    /// filter and `workspace.search` accept. A value outside it gives the 24h default
+    /// and a config diagnostic, so the sidebar and the CLI always use the same cutoff.
+    pub fn filter_stale_after_ms(&self) -> u64 {
+        let ms = self.filter_stale_after.as_millis();
+        if self.filter_stale_after_diagnostic().is_some() {
+            crate::workspace_filter::DEFAULT_STALE_AFTER_MS
+        } else {
+            ms
+        }
+    }
+
+    pub(crate) fn filter_stale_after_diagnostic(&self) -> Option<String> {
+        use crate::workspace_filter::{MAX_STALE_AFTER_MS, MIN_STALE_AFTER_MS};
+        let ms = self.filter_stale_after.as_millis();
+        (!(MIN_STALE_AFTER_MS..=MAX_STALE_AFTER_MS).contains(&ms)).then(|| {
+            format!(
+                "ui.filter_stale_after must be from 1m to 30d (got {}s); using 24h",
+                ms / 1000
+            )
+        })
+    }
+
     pub fn mouse_scroll_lines(&self) -> usize {
         self.mouse_scroll_lines
             .map(NonZeroUsize::get)

@@ -543,6 +543,25 @@ fn filter_stale_after_defaults_to_a_day_and_parses_durations() {
 }
 
 #[test]
+fn an_out_of_range_filter_cutoff_is_reported_and_replaced_everywhere() {
+    for (value, expected) in [("30s", 24 * HOUR), ("31d", 24 * HOUR), ("1m", MIN)] {
+        let config: Config =
+            toml::from_str(&format!("[ui]\nfilter_stale_after = \"{value}\"\n")).expect("config");
+        let diagnostics = config.collect_diagnostics();
+        let reported = diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.starts_with("ui.filter_stale_after must be"));
+        assert_eq!(reported, expected != MIN, "{value}: {diagnostics:?}");
+        assert_eq!(config.ui.filter_stale_after_ms(), expected, "{value}");
+        let state = ClientShellState::new(ClientShellConfig::from_config(&config));
+        assert_eq!(
+            state.config.filter_stale_after_ms, expected,
+            "{value}: the sidebar uses what the CLI sends"
+        );
+    }
+}
+
+#[test]
 fn the_visible_set_is_rebuilt_only_when_its_inputs_change() {
     let mut state = shell_with(filter_snapshot());
     for _ in 0..3 {
