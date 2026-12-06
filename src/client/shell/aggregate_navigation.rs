@@ -280,7 +280,8 @@ pub(super) fn navigator_rows(
     active_endpoint_id: &ClientEndpointId,
     navigator: &ClientNavigatorOverlay,
 ) -> Vec<ClientNavigatorRow> {
-    let query = navigator.query.trim().to_lowercase();
+    // Shared with the sidebar filter so both searches agree on words and case.
+    let query = crate::workspace_filter::TextQuery::new(&navigator.query);
     let filter = |status| match navigator.filter {
         Some(ClientNavigatorFilter::Blocked) => status == crate::api::schema::AgentStatus::Blocked,
         Some(ClientNavigatorFilter::Working) => status == crate::api::schema::AgentStatus::Working,
@@ -288,14 +289,7 @@ pub(super) fn navigator_rows(
         Some(ClientNavigatorFilter::Done) => status == crate::api::schema::AgentStatus::Done,
         None => true,
     };
-    let words = query.split_whitespace().collect::<Vec<_>>();
-    let text = |value: &str| {
-        if words.is_empty() {
-            return true;
-        }
-        let value = value.to_lowercase();
-        words.iter().all(|word| value.contains(word))
-    };
+    let text = |value: &str| query.matches_value(value);
     let filtering = navigator.filter.is_some() || !query.is_empty();
     let federated = endpoints.len() > 1;
     let depth_offset = u8::from(federated);

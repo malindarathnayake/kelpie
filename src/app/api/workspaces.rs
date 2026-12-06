@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceCloseParams,
     WorkspaceCreateParams, WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceRenameParams,
-    WorkspaceReportMetadataParams, WorkspaceTarget,
+    WorkspaceReportMetadataParams, WorkspaceSearchParams, WorkspaceTarget,
 };
 use crate::app::App;
 
@@ -18,6 +18,97 @@ impl App {
                 workspaces: self.workspace_list_info(),
             },
         )
+    }
+
+    /// `workspace.search`: the `workspace.list` entries that match the filter, in list
+    /// order. Facts come from the same sources as the client-shell snapshot, so the
+    /// sidebar filter and this method agree.
+    pub(super) fn handle_workspace_search(
+        &mut self,
+        id: String,
+        params: WorkspaceSearchParams,
+    ) -> String {
+        use crate::workspace_filter as filter;
+
+        let text = match params
+            .text
+            .as_deref()
+            .map(filter::validate_text)
+            .transpose()
+        {
+            Ok(text) => text,
+            Err(message) => return encode_error(id, "invalid_request", message),
+        };
+        let (agents, other_agents) = match filter::parse_agent_names(&params.agents) {
+            Ok(agents) => agents,
+            Err(message) => return encode_error(id, "invalid_request", message),
+        };
+        let stale_after_ms = params
+            .stale_after_ms
+            .unwrap_or(filter::DEFAULT_STALE_AFTER_MS);
+        if !(filter::MIN_STALE_AFTER_MS..=filter::MAX_STALE_AFTER_MS).contains(&stale_after_ms) {
+            return encode_error(
+                id,
+                "invalid_request",
+                format!(
+                    "stale_after_ms must be between {} and {}",
+                    filter::MIN_STALE_AFTER_MS,
+                    filter::MAX_STALE_AFTER_MS
+                ),
+            );
+        }
+        let workspace_filter = filter::WorkspaceFilter {
+            text: text.map(filter::TextQuery::new).unwrap_or_default(),
+            agents,
+            other_agents,
+            activity: params.activity.map(|activity| match activity {
+                crate::api::schema::WorkspaceActivityFilter::Active => {
+                    filter::ActivityGroup::Active
+                }
+                crate::api::schema::WorkspaceActivityFilter::Recent => {
+                    filter::ActivityGroup::Recent
+                }
+                crate::api::schema::WorkspaceActivityFilter::Stale => filter::ActivityGroup::Stale,
+            }),
+        };
+        let agent_infos = self.collect_agent_infos();
+        let activity_facts = self.supervisor_activity_facts();
+        let now_ms = crate::supervisor::now_ms();
+        let workspaces = self
+            .state
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(ws_idx, workspace)| {
+                let info = self.workspace_info(ws_idx);
+                let activity = self.workspace_activity(ws_idx, &activity_facts);
+                let branch = workspace.branch();
+                let cwd = self
+                    .resolved_new_workspace_cwd_from_tab(ws_idx, Some(workspace.active_tab))
+                    .display()
+                    .to_string();
+                let panes = agent_infos
+                    .iter()
+                    .filter(|agent| agent.workspace_id == info.workspace_id)
+                    .map(|agent| filter::PaneAgentFact {
+                        status: agent.agent_status,
+                        agent: agent.agent.as_deref(),
+                        background_jobs: agent.tokens.get("background_jobs").map(String::as_str),
+                    });
+                let facts = filter::WorkspaceFacts {
+                    label: &info.label,
+                    cwd: &cwd,
+                    branch: branch.as_deref(),
+                    idle_ms: activity
+                        .last_activity_ms
+                        .map(|last| now_ms.saturating_sub(last)),
+                    ..filter::WorkspaceFacts::default()
+                }
+                .with_panes(info.agent_status, activity.open_questions, panes);
+                filter::matches(&facts, &workspace_filter, stale_after_ms).then_some(info)
+            })
+            .collect::<Vec<_>>();
+        encode_success(id, ResponseResult::WorkspaceList { workspaces })
     }
 
     pub(super) fn handle_workspace_get(&mut self, id: String, target: WorkspaceTarget) -> String {
@@ -1150,5 +1241,127 @@ mod tests {
         };
         assert_eq!(workspaces[0].workspace_id, moved_id);
         assert!(event_hub.events_after(0).is_empty());
+    }
+
+    fn search_app() -> App {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![
+            Workspace::test_new("billing-api"),
+            Workspace::test_new("telemetry"),
+            Workspace::test_new("API docs"),
+        ];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app
+    }
+
+    fn search(app: &mut App, params: serde_json::Value) -> Result<Vec<String>, (String, String)> {
+        let request = serde_json::json!({
+            "id": "search",
+            "method": "workspace.search",
+            "params": params,
+        });
+        let response = app.handle_api_request(serde_json::from_value(request).unwrap());
+        if let Ok(success) = serde_json::from_str::<SuccessResponse>(&response) {
+            let ResponseResult::WorkspaceList { workspaces } = success.result else {
+                panic!("expected a workspace list: {response}");
+            };
+            return Ok(workspaces
+                .into_iter()
+                .map(|workspace| workspace.label)
+                .collect());
+        }
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        Err((error.error.code, error.error.message))
+    }
+
+    #[test]
+    fn workspace_search_without_params_returns_the_list_in_order() {
+        let mut app = search_app();
+        let list = app.handle_workspace_list("list".into());
+        let success: SuccessResponse = serde_json::from_str(&list).unwrap();
+        let ResponseResult::WorkspaceList { workspaces } = success.result else {
+            panic!("expected workspace list");
+        };
+        let labels = workspaces
+            .into_iter()
+            .map(|workspace| workspace.label)
+            .collect::<Vec<_>>();
+        assert_eq!(search(&mut app, serde_json::json!({})), Ok(labels));
+    }
+
+    #[test]
+    fn workspace_search_matches_text_words_case_insensitively() {
+        let mut app = search_app();
+        assert_eq!(
+            search(&mut app, serde_json::json!({"text": "api"})),
+            Ok(vec!["billing-api".to_owned(), "API docs".to_owned()])
+        );
+        assert_eq!(
+            search(&mut app, serde_json::json!({"text": "DOCS api"})),
+            Ok(vec!["API docs".to_owned()])
+        );
+        assert_eq!(
+            search(&mut app, serde_json::json!({"text": "zzz"})),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            search(&mut app, serde_json::json!({"agents": ["claude", "other"]})),
+            Ok(Vec::new()),
+            "no pane runs an agent"
+        );
+        assert_eq!(
+            search(&mut app, serde_json::json!({"activity": "active"})),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn workspace_search_rejects_out_of_bounds_params() {
+        let mut app = search_app();
+        let invalid = |result: Result<Vec<String>, (String, String)>| match result {
+            Err((code, message)) if code == "invalid_request" => message,
+            other => panic!("expected invalid_request, got {other:?}"),
+        };
+        assert_eq!(
+            invalid(search(
+                &mut app,
+                serde_json::json!({"text": "a".repeat(257)})
+            )),
+            "text must be 1-256 bytes without control characters"
+        );
+        assert_eq!(
+            invalid(search(&mut app, serde_json::json!({"text": "a\u{7}b"}))),
+            "text must be 1-256 bytes without control characters"
+        );
+        assert_eq!(
+            invalid(search(
+                &mut app,
+                serde_json::json!({"agents": vec!["claude"; 17]})
+            )),
+            "agents allows at most 16 entries"
+        );
+        let unknown = invalid(search(&mut app, serde_json::json!({"agents": ["droid"]})));
+        assert!(
+            unknown.starts_with("unknown agent: droid; known: pi, claude"),
+            "{unknown}"
+        );
+        assert!(invalid(search(
+            &mut app,
+            serde_json::json!({"agents": ["Claude Code"]})
+        ))
+        .starts_with("unknown agent: Claude Code"));
+        assert!(invalid(search(
+            &mut app,
+            serde_json::json!({"stale_after_ms": 1000})
+        ))
+        .starts_with("stale_after_ms must be between"));
     }
 }

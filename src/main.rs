@@ -66,6 +66,7 @@ mod thread_spawn;
 mod ui;
 mod update;
 mod workspace;
+mod workspace_filter;
 mod worktree;
 
 const DEFAULT_CONFIG: &str = r##"# kelpie configuration

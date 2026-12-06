@@ -58,6 +58,40 @@ pub struct WorkspaceReportMetadataParams {
     pub ttl_ms: Option<u64>,
 }
 
+/// Parameters for `workspace.search`. Every field is optional; an empty search
+/// returns the same workspaces as `workspace.list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WorkspaceSearchParams {
+    /// Case-insensitive words; each must occur in the workspace name, its new-pane
+    /// directory or its git branch. 1-256 bytes, no control characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    pub text: Option<String>,
+    /// Built-in agent labels such as `claude` or `codex`, or `other` for any agent
+    /// outside the built-in list. A workspace matches when any pane runs one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<WorkspaceActivityFilter>,
+    /// Idle time after which a quiet workspace counts as stale. Default: 86400000 (24h).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 60_000, max = 2_592_000_000_u64))]
+    pub stale_after_ms: Option<u64>,
+}
+
+/// Activity group for `workspace.search`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceActivityFilter {
+    /// An agent is working, blocked or has an open question.
+    Active,
+    /// Not active and idle no longer than `stale_after_ms`.
+    Recent,
+    /// Not active, idle longer than `stale_after_ms` and no background jobs.
+    Stale,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceInfo {
     pub workspace_id: String,

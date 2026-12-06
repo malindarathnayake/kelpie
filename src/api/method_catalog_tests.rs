@@ -33,6 +33,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ("session.snapshot", r#"{}"#),
     ("workspace.create", r#"{}"#),
     ("workspace.list", r#"{}"#),
+    ("workspace.search", r#"{}"#),
     ("workspace.get", r#"{"workspace_id":"w1"}"#),
     ("workspace.focus", r#"{"workspace_id":"w1"}"#),
     ("workspace.rename", r#"{"workspace_id":"w1","label":"x"}"#),
@@ -272,6 +273,7 @@ const NO_UI_CHANGE: &[&str] = &[
     "client_shell.surface.set",
     "session.snapshot",
     "workspace.list",
+    "workspace.search",
     "workspace.get",
     "worktree.list",
     "tab.list",
@@ -316,7 +318,7 @@ const NO_UI_CHANGE: &[&str] = &[
 ];
 
 /// Number of `Method` variants; `variant_ordinal` returns 0..VARIANT_COUNT.
-const VARIANT_COUNT: usize = 114;
+const VARIANT_COUNT: usize = 115;
 
 /// Returns the declaration position of a variant. The match is exhaustive on
 /// purpose: adding a `Method` variant fails to compile here until the variant
@@ -437,6 +439,7 @@ fn variant_ordinal(method: &Method) -> usize {
         Method::PaneResetInputModes(_) => 111,
         Method::HostStats(_) => 112,
         Method::AgentRestartPlan(_) => 113,
+        Method::WorkspaceSearch(_) => 114,
     }
 }
 

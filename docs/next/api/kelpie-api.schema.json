@@ -4558,6 +4558,26 @@
           ],
           "type": "string"
         },
+        "WorkspaceActivityFilter": {
+          "description": "Activity group for `workspace.search`.",
+          "oneOf": [
+            {
+              "const": "active",
+              "description": "An agent is working, blocked or has an open question.",
+              "type": "string"
+            },
+            {
+              "const": "recent",
+              "description": "Not active and idle no longer than `stale_after_ms`.",
+              "type": "string"
+            },
+            {
+              "const": "stale",
+              "description": "Not active, idle longer than `stale_after_ms` and no background jobs.",
+              "type": "string"
+            }
+          ]
+        },
         "WorkspaceCloseParams": {
           "properties": {
             "close_group": {
@@ -4702,6 +4722,49 @@
             "source",
             "tokens"
           ],
+          "type": "object"
+        },
+        "WorkspaceSearchParams": {
+          "description": "Parameters for `workspace.search`. Every field is optional; an empty search\nreturns the same workspaces as `workspace.list`.",
+          "properties": {
+            "activity": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/WorkspaceActivityFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "agents": {
+              "description": "Built-in agent labels such as `claude` or `codex`, or `other` for any agent\noutside the built-in list. A workspace matches when any pane runs one of them.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            "stale_after_ms": {
+              "description": "Idle time after which a quiet workspace counts as stale. Default: 86400000 (24h).",
+              "format": "uint64",
+              "maximum": 2592000000,
+              "minimum": 60000,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "Case-insensitive words; each must occur in the workspace name, its new-pane\ndirectory or its git branch. 1-256 bytes, no control characters.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           "type": "object"
         },
         "WorkspaceTarget": {
@@ -5169,6 +5232,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.search",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceSearchParams"
             }
           },
           "required": [
