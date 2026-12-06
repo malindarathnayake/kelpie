@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.6] - 2026-12-06
+
+### Changed
+- The `active`, `recent` and `stale` chips are always shown under the spaces header in the sidebar. Click one to show only that group and click it again to clear; the keyboard stays with the pane. `prefix+/` still opens the search text and the agent chips.
+
 ## [0.3.5] - 2026-12-06
 
 ### Added
