@@ -25,8 +25,8 @@ use super::env::{
     pi_extension_dir, qwen_dir,
 };
 use super::file_ops::{
-    make_executable, remove_dir_all_if_exists, remove_file_if_exists, remove_legacy_bash_hook_file,
-    write_managed_asset,
+    check_managed_target, remove_dir_all_if_exists, remove_file_if_exists,
+    remove_legacy_bash_hook_file, write_managed_asset, write_managed_hook,
 };
 use super::opencode_config::{
     add_cli_plugin, add_tui_plugin, remove_cli_plugin, remove_tui_plugin,
@@ -88,8 +88,7 @@ pub(crate) fn install_claude() -> io::Result<ClaudeInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(CLAUDE_HOOK_INSTALL_NAME);
-    write_managed_asset(&hook_path, CLAUDE_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
+    write_managed_hook(&hook_path, CLAUDE_HOOK_ASSET)?;
 
     let settings_path = dir.join("settings.json");
     let existing_settings = if settings_path.is_file() {
@@ -121,8 +120,7 @@ pub(crate) fn install_codex() -> io::Result<CodexInstallPaths> {
     }
 
     let hook_path = dir.join(CODEX_HOOK_INSTALL_NAME);
-    write_managed_asset(&hook_path, CODEX_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
+    write_managed_hook(&hook_path, CODEX_HOOK_ASSET)?;
 
     let hooks_path = dir.join("hooks.json");
     let mut hooks_file = if hooks_path.is_file() {
@@ -194,8 +192,7 @@ pub(crate) fn install_copilot() -> io::Result<CopilotInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(COPILOT_HOOK_INSTALL_NAME);
-    write_managed_asset(&hook_path, COPILOT_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
+    write_managed_hook(&hook_path, COPILOT_HOOK_ASSET)?;
 
     let settings_path = dir.join("settings.json");
     let mut settings = if settings_path.is_file() {
@@ -251,6 +248,15 @@ pub(crate) fn install_opencode() -> io::Result<OpenCodeInstallPaths> {
     }
 
     validate_tui_plugin_config(&dir)?;
+    // Every managed destination is checked before the first write, so a refused
+    // path cannot leave a half-installed plugin set behind.
+    for asset in [
+        dir.join("plugins").join(OPENCODE_PLUGIN_INSTALL_NAME),
+        dir.join(OPENCODE_TUI_PLUGIN_INSTALL_NAME),
+        dir.join(super::OPENCODE_V2_TUI_PLUGIN_DIR).join("tui.js"),
+    ] {
+        check_managed_target(&asset)?;
+    }
     let plugins_dir = dir.join("plugins");
     fs::create_dir_all(&plugins_dir)?;
 
@@ -558,8 +564,7 @@ pub(crate) fn install_qwen() -> io::Result<QwenInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(QWEN_HOOK_INSTALL_NAME);
-    write_managed_asset(&hook_path, QWEN_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
+    write_managed_hook(&hook_path, QWEN_HOOK_ASSET)?;
 
     let settings_path = dir.join("settings.json");
     let mut settings = if settings_path.is_file() {
@@ -609,8 +614,7 @@ pub(crate) fn install_cursor() -> io::Result<CursorInstallPaths> {
     }
 
     let hook_path = dir.join(CURSOR_HOOK_INSTALL_NAME);
-    write_managed_asset(&hook_path, CURSOR_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
+    write_managed_hook(&hook_path, CURSOR_HOOK_ASSET)?;
 
     let hooks_path = dir.join("hooks.json");
     let mut hooks_file = if hooks_path.is_file() {
@@ -764,8 +768,7 @@ pub(crate) fn install_antigravity_cli() -> io::Result<AntigravityCliInstallPaths
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(ANTIGRAVITY_CLI_HOOK_INSTALL_NAME);
-    write_managed_asset(&hook_path, ANTIGRAVITY_CLI_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
+    write_managed_hook(&hook_path, ANTIGRAVITY_CLI_HOOK_ASSET)?;
 
     let hooks_path = dir.join("hooks.json");
     let mut hooks_file = if hooks_path.is_file() {
@@ -920,8 +923,7 @@ pub(crate) fn install_grok() -> io::Result<GrokInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(GROK_HOOK_INSTALL_NAME);
-    write_managed_asset(&hook_path, GROK_HOOK_ASSET)?;
-    make_executable(&hook_path)?;
+    write_managed_hook(&hook_path, GROK_HOOK_ASSET)?;
 
     let config_path = hooks_dir.join(GROK_HOOK_CONFIG_INSTALL_NAME);
     write_managed_asset(

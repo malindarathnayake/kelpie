@@ -45,6 +45,8 @@ pub(crate) fn remove_dir_all_if_exists(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Test helper: marks a fake agent binary executable.
+#[cfg(test)]
 pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -70,33 +72,49 @@ pub(crate) fn write_managed_asset(
     path: impl AsRef<Path>,
     contents: impl AsRef<[u8]>,
 ) -> io::Result<()> {
+    write_asset(path.as_ref(), contents.as_ref(), false)
+}
+
+/// `write_managed_asset` for a hook script: on Unix the file is made
+/// executable (0755) through the staged file's handle before it is renamed
+/// into place, so the mode change cannot land on another file.
+pub(crate) fn write_managed_hook(
+    path: impl AsRef<Path>,
+    contents: impl AsRef<[u8]>,
+) -> io::Result<()> {
+    write_asset(path.as_ref(), contents.as_ref(), true)
+}
+
+/// Refuses a managed asset path that is a link, a non-file or a hard-linked
+/// file. Returns the existing file's metadata when there is one. Installs
+/// that write several assets call this for all of them before the first write.
+pub(crate) fn check_managed_target(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::other(format!(
+            "refusing to write {}: it is a symbolic link or junction; remove it and install again",
+            path.display()
+        ))),
+        Ok(metadata) if !metadata.is_file() => Err(io::Error::other(format!(
+            "refusing to write {}: it is not a regular file",
+            path.display()
+        ))),
+        Ok(_) if crate::platform::config_file_link_count(path)? > 1 => {
+            Err(io::Error::other(format!(
+                "refusing to write {}: it has more than one hard link; remove it and install again",
+                path.display()
+            )))
+        }
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn write_asset(path: &Path, contents: &[u8], executable: bool) -> io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::Ordering;
 
-    let path = path.as_ref();
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(io::Error::other(format!(
-                "refusing to write {}: it is a symbolic link or junction; remove it and install again",
-                path.display()
-            )));
-        }
-        Ok(metadata) if !metadata.is_file() => {
-            return Err(io::Error::other(format!(
-                "refusing to write {}: it is not a regular file",
-                path.display()
-            )));
-        }
-        Ok(_) if crate::platform::config_file_link_count(path)? > 1 => {
-            return Err(io::Error::other(format!(
-                "refusing to write {}: it has more than one hard link; remove it and install again",
-                path.display()
-            )));
-        }
-        Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-    }
+    let existing = check_managed_target(path)?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -117,7 +135,8 @@ pub(crate) fn write_managed_asset(
             Err(err) => return Err(err),
         };
         let written = file
-            .write_all(contents.as_ref())
+            .write_all(contents)
+            .and_then(|()| set_staged_mode(&file, existing.as_ref(), executable))
             .and_then(|()| file.sync_all());
         drop(file);
         if let Err(err) = written.and_then(|()| fs::rename(&temporary, path)) {
@@ -130,6 +149,29 @@ pub(crate) fn write_managed_asset(
         "could not create a temporary file in {}",
         parent.display()
     )))
+}
+
+/// Unix: a hook gets 0755; any other asset keeps the mode of the file it
+/// replaces (a new one keeps the umask default). Set on the open handle.
+/// Windows: the staged file takes the directory's inherited ACL.
+fn set_staged_mode(
+    _file: &fs::File,
+    _existing: Option<&fs::Metadata>,
+    _executable: bool,
+) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if _executable {
+            Some(0o755)
+        } else {
+            _existing.map(|metadata| metadata.permissions().mode() & 0o7777)
+        };
+        if let Some(mode) = mode {
+            _file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -159,6 +201,24 @@ mod managed_asset_tests {
         let leftovers = fs::read_dir(&dir).unwrap().count();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(leftovers, 1, "no temporary file left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_is_executable_and_an_asset_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("mode");
+        let hook = dir.join("hook.sh");
+        write_managed_hook(&hook, "#!/bin/sh").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&hook), 0o755);
+        let plugin = dir.join("plugin.ts");
+        fs::write(&plugin, "old").unwrap();
+        fs::set_permissions(&plugin, fs::Permissions::from_mode(0o600)).unwrap();
+        write_managed_asset(&plugin, "new").unwrap();
+        let kept = mode(&plugin);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(kept, 0o600);
     }
 
     #[test]

@@ -46,13 +46,15 @@ const OBSERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum input payload size (bytes) for a single `ClientMessage::Input`.
 ///
-/// This bounds one message, not the total: interactive input from an attached
-/// client (typing, paste) is never refused or charged against the pane input
-/// budget (`pty::actor` `MAX_PENDING_INPUT_BYTES`), so a client that keeps
-/// sending while the pane's program does not read stdin grows that pane's write
-/// queue without a cap [CWE-770]. This is by design: refusing keystrokes would
-/// lose the owner's input. Only the owner's own processes can reach this socket
-/// (same user), so the risk is self-inflicted memory use, not a remote one.
+/// This bounds one message, not the total. Interactive input from an attached
+/// client (typing, paste), including a client bridged over an authenticated SSH
+/// attach, is not charged against the pane input byte budget (`pty::actor`
+/// `MAX_PENDING_INPUT_BYTES`); it is limited only by the actor's bounded command
+/// channel (an input arriving while it is full is refused) and by this per-message
+/// cap. While the pane's program does not read stdin, queued writes can therefore
+/// grow up to channel slots times this size [CWE-770]. This is by design:
+/// refusing keystrokes would lose the owner's input, and only the owner's own
+/// processes (same user, or the owner's own SSH login) can reach this socket.
 const MAX_INPUT_PAYLOAD: usize = 1024 * 1024; // 1 MB
 const MAX_CLIENT_CONTROL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CLIENT_SHELL_DIMENSION: u16 = 4096;
