@@ -194,7 +194,11 @@ impl ClientShellState {
     }
 
     fn prepare_committed_text(&mut self, text: &str, outcome: &mut ClientShellInput) -> bool {
-        if !(self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked())
+        // Fork (0.3.5): a focused sidebar filter takes committed and pasted text as it
+        // takes keys, before a copy-mode search prompt.
+        let filter_focused = self.overlay.is_none() && self.sidebar_filter_takes_keys();
+        if !filter_focused
+            && !(self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked())
             && self.insert_copy_search_text(text)
         {
             outcome.repaint = true;
@@ -606,11 +610,24 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
         read_clipboard_text: impl FnOnce() -> Option<String>,
     ) -> bool {
-        if !is_modal_paste_shortcut(key) || !self.modal_paste_target_active() {
+        if !is_modal_paste_shortcut(key) {
+            return false;
+        }
+        // Fork (0.3.5): the focused sidebar filter reads the clipboard for a host paste
+        // shortcut too, as the other text fields do.
+        let filter_focused = self.overlay.is_none()
+            && !self.popup_pending
+            && self.popup_input_target().is_none()
+            && self.sidebar_filter_takes_keys();
+        if !filter_focused && !self.modal_paste_target_active() {
             return false;
         }
         if let Some(text) = read_clipboard_text() {
-            let inserted = self.insert_copy_search_text(&text) || self.insert_overlay_text(&text);
+            let inserted = if filter_focused {
+                self.insert_sidebar_filter_text(&text, outcome)
+            } else {
+                self.insert_copy_search_text(&text) || self.insert_overlay_text(&text)
+            };
             outcome.repaint |= inserted;
         }
         true

@@ -25,7 +25,9 @@ const NO_MATCHES_FOCUSED: &str = "no matching spaces · esc to reset";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FilterFocus {
     Text,
-    Chip(usize),
+    /// Held by identity: the chip list changes as agents come and go, and Space must
+    /// toggle the chip the owner focused, never whatever moved into its place.
+    Chip(FilterChip),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -527,14 +529,24 @@ impl ClientShellState {
         let chips = self.sidebar_filter.chips();
         let backward =
             code == KeyCode::BackTab || code == KeyCode::Tab && modifiers == KeyModifiers::SHIFT;
+        let focused_index = match focus {
+            FilterFocus::Text => None,
+            FilterFocus::Chip(chip) => chips.iter().position(|candidate| *candidate == chip),
+        };
         if code == KeyCode::Tab || code == KeyCode::BackTab {
-            let next = match (focus, backward) {
-                (FilterFocus::Text, false) => (!chips.is_empty()).then_some(0),
-                (FilterFocus::Text, true) => chips.len().checked_sub(1),
-                (FilterFocus::Chip(index), false) => (index + 1 < chips.len()).then_some(index + 1),
-                (FilterFocus::Chip(index), true) => index.checked_sub(1),
+            let next = match (focus, focused_index, backward) {
+                (FilterFocus::Text, _, false) => (!chips.is_empty()).then_some(0),
+                (FilterFocus::Text, _, true) => chips.len().checked_sub(1),
+                (FilterFocus::Chip(_), Some(index), false) => {
+                    (index + 1 < chips.len()).then_some(index + 1)
+                }
+                (FilterFocus::Chip(_), Some(index), true) => index.checked_sub(1),
+                (FilterFocus::Chip(_), None, _) => None,
             };
-            self.sidebar_filter.focus = Some(next.map_or(FilterFocus::Text, FilterFocus::Chip));
+            self.sidebar_filter.focus = Some(
+                next.and_then(|index| chips.get(index).copied())
+                    .map_or(FilterFocus::Text, FilterFocus::Chip),
+            );
             outcome.repaint = true;
             return;
         }
@@ -553,25 +565,28 @@ impl ClientShellState {
                     outcome.repaint = true;
                 }
             }
-            FilterFocus::Chip(index) => {
-                let index = index.min(chips.len().saturating_sub(1));
+            FilterFocus::Chip(chip) => {
+                let Some(index) = focused_index else {
+                    // The focused chip left the list (its agent is gone): focus goes
+                    // back to the text and the key does nothing else.
+                    self.sidebar_filter.focus = Some(FilterFocus::Text);
+                    outcome.repaint = true;
+                    return;
+                };
                 match code {
                     KeyCode::Left if modifiers.is_empty() => {
                         self.sidebar_filter.focus =
-                            Some(FilterFocus::Chip(index.saturating_sub(1)));
+                            Some(FilterFocus::Chip(chips[index.saturating_sub(1)]));
                         outcome.repaint = true;
                     }
                     KeyCode::Right if modifiers.is_empty() => {
                         let next = (index + 1).min(chips.len().saturating_sub(1));
-                        self.sidebar_filter.focus = Some(FilterFocus::Chip(next));
+                        self.sidebar_filter.focus = Some(FilterFocus::Chip(chips[next]));
                         outcome.repaint = true;
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
-                        if let Some(chip) = chips.get(index).copied() {
-                            self.sidebar_filter.toggle(chip);
-                            self.sidebar_filter.focus = Some(FilterFocus::Chip(index));
-                            self.sidebar_filter_edited(outcome);
-                        }
+                        self.sidebar_filter.toggle(chip);
+                        self.sidebar_filter_edited(outcome);
                     }
                     KeyCode::Backspace => {
                         self.sidebar_filter.focus = Some(FilterFocus::Text);
@@ -599,12 +614,10 @@ impl ClientShellState {
                 }
                 true
             }
-            Some(FilterFocus::Chip(index)) => {
-                if text == " " {
-                    if let Some(chip) = self.sidebar_filter.chips().get(index).copied() {
-                        self.sidebar_filter.toggle(chip);
-                        self.sidebar_filter_edited(outcome);
-                    }
+            Some(FilterFocus::Chip(chip)) => {
+                if text == " " && self.sidebar_filter.chips().contains(&chip) {
+                    self.sidebar_filter.toggle(chip);
+                    self.sidebar_filter_edited(outcome);
                 }
                 true
             }
@@ -630,12 +643,12 @@ impl ClientShellState {
         {
             let chip = self.hits.sidebar_filter_chips[index].1;
             self.sidebar_filter.toggle(chip);
-            let position = self
-                .sidebar_filter
-                .chips()
-                .iter()
-                .position(|candidate| *candidate == chip);
-            self.focus_sidebar_filter(position.map_or(FilterFocus::Text, FilterFocus::Chip));
+            let focus = if self.sidebar_filter.chips().contains(&chip) {
+                FilterFocus::Chip(chip)
+            } else {
+                FilterFocus::Text
+            };
+            self.focus_sidebar_filter(focus);
             self.sidebar_filter_edited(outcome);
             return true;
         }
@@ -915,7 +928,9 @@ pub(super) fn render_rows(
         .collect::<Vec<_>>();
     // Scroll the chips so the focused one stays in view.
     let cursor = match filter.focus {
-        Some(FilterFocus::Chip(index)) => index.min(chips.len().saturating_sub(1)),
+        Some(FilterFocus::Chip(focused)) => {
+            chips.iter().position(|chip| *chip == focused).unwrap_or(0)
+        }
         _ => 0,
     };
     let mut start = 0;
@@ -958,7 +973,7 @@ pub(super) fn render_rows(
             break;
         }
         let selected = filter.chip_selected(*chip);
-        let focused = filter.focus == Some(FilterFocus::Chip(index));
+        let focused = filter.focus == Some(FilterFocus::Chip(*chip));
         let mut style = if selected {
             Style::default()
                 .fg(palette.sidebar_bg)

@@ -444,6 +444,36 @@ fn tab_walks_the_chips_and_space_toggles_them() {
 }
 
 #[test]
+fn a_focused_chip_keeps_its_meaning_when_the_agent_list_changes() {
+    // LOW 2: focus `active`, then every Claude agent leaves, so the Claude chip goes
+    // away and the chips after it move left. Space still toggles `active`.
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    sidebar_text(&mut state);
+    press(&mut state, KeyCode::Tab, KeyModifiers::empty());
+    for _ in 0..3 {
+        press(&mut state, KeyCode::Right, KeyModifiers::empty());
+    }
+    let mut projected = state.snapshot.as_deref().expect("snapshot").clone();
+    projected
+        .agents
+        .retain(|agent| agent.agent.as_deref() != Some("claude"));
+    state.set_snapshot(Box::new(projected));
+    sidebar_text(&mut state);
+    assert!(!state
+        .sidebar_filter
+        .chips()
+        .contains(&FilterChip::Agent(Agent::Claude)));
+    press(&mut state, KeyCode::Char(' '), KeyModifiers::empty());
+    assert!(state
+        .sidebar_filter
+        .chip_selected(FilterChip::Activity(ActivityGroup::Active)));
+    assert!(!state
+        .sidebar_filter
+        .chip_selected(FilterChip::Activity(ActivityGroup::Recent)));
+}
+
+#[test]
 fn a_worktree_parent_stays_while_a_member_matches() {
     let mut projected = filter_snapshot();
     let worktree = |linked: bool| ClientShellWorktree {
@@ -721,6 +751,55 @@ fn a_focused_filter_takes_keys_before_navigate_and_resize_bindings() {
         }
         assert_eq!(state.sidebar_filter.text_value(), "aXh", "{mode:?}");
     }
+}
+
+#[test]
+fn a_focused_filter_takes_the_paste_shortcut_and_pastes_before_copy_search() {
+    // LOW 1: a host Ctrl+V reads the clipboard into the focused filter.
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    let mut outcome = ClientShellInput::default();
+    assert!(state.handle_modal_paste_shortcut_with(
+        &crate::input::TerminalKey::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
+        &mut outcome,
+        || Some("tele".into())
+    ));
+    assert_eq!(state.sidebar_filter.text_value(), "tele");
+    press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+
+    // With copy mode's search prompt open, a click on the filter sends keys and pasted
+    // text alike to the filter.
+    let mut pane_surface = surface();
+    pane_surface.panes[0].scroll = Some(crate::protocol::PaneSurfaceScrollMetrics {
+        offset_from_bottom: 0,
+        max_offset_from_bottom: 20,
+        viewport_rows: 2,
+    });
+    state.set_pane_surface(pane_surface);
+    sidebar_text(&mut state);
+    assert!(state.enter_copy_mode(&mut ClientShellInput::default()));
+    state.copy_mode.as_mut().unwrap().search_prompt = Some(ClientCopySearchPrompt {
+        direction: crate::api::schema::PaneCopySearchDirection::Forward,
+        query: "original".into(),
+    });
+    sidebar_text(&mut state);
+    let row = state.hits.sidebar_filter_row;
+    click(&mut state, row);
+    assert!(state.sidebar_filter.text_focused());
+    type_text(&mut state, "m");
+    state.handle_raw_events(vec![RawInputEvent::Paste("etry".into())]);
+    assert_eq!(state.sidebar_filter.text_value(), "telemetry");
+    assert_eq!(
+        state
+            .copy_mode
+            .as_ref()
+            .unwrap()
+            .search_prompt
+            .as_ref()
+            .unwrap()
+            .query,
+        "original".into()
+    );
 }
 
 #[test]
