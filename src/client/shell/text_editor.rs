@@ -95,6 +95,22 @@ impl TextEditor {
         content_changed
     }
 
+    /// Drops text past `max_bytes`, on a character boundary, so a field with a length
+    /// limit never shows text that is ignored. Returns true when text was cut.
+    pub fn truncate_to(&mut self, max_bytes: usize) -> bool {
+        if self.text.len() <= max_bytes {
+            return false;
+        }
+        let mut end = max_bytes;
+        while !self.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.text.truncate(end);
+        self.cursor = self.cursor.min(end);
+        self.repair_cursor();
+        true
+    }
+
     fn previous(&self) -> usize {
         self.text[..self.cursor]
             .grapheme_indices(true)

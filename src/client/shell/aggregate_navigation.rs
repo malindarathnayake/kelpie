@@ -323,9 +323,14 @@ pub(super) fn navigator_rows(
                     .push(pane);
             }
             for workspace in &snapshot.workspaces {
+                // Same field rule as the sidebar filter: each word may match a
+                // different field of the space (name, directory, branch).
                 let workspace_matches = endpoint_query_matches
-                    || text(&workspace.label)
-                    || workspace.branch.as_deref().is_some_and(text);
+                    || query.matches_workspace(
+                        &workspace.label,
+                        &workspace.new_workspace_cwd,
+                        workspace.branch.as_deref(),
+                    );
                 let mut children = Vec::new();
                 let workspace_tabs = tabs_by_workspace
                     .get(workspace.workspace_id.as_str())

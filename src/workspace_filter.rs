@@ -69,6 +69,12 @@ impl TextQuery {
             .iter()
             .all(|word| fields.iter().any(|field| field.contains(word.as_str())))
     }
+
+    /// Every word occurs in the workspace's name, its new-pane directory or its git
+    /// branch. The sidebar filter, Go To and `workspace.search` all match spaces this way.
+    pub(crate) fn matches_workspace(&self, label: &str, cwd: &str, branch: Option<&str>) -> bool {
+        self.matches_fields(&[label, cwd, branch.unwrap_or_default()])
+    }
 }
 
 /// Activity groups of the filter. A workspace is in at most one.
@@ -248,11 +254,11 @@ pub(crate) fn matches(
     filter: &WorkspaceFilter,
     stale_after_ms: u64,
 ) -> bool {
-    if !filter.text.is_empty() {
-        let fields = [facts.label, facts.cwd, facts.branch.unwrap_or_default()];
-        if !filter.text.matches_fields(&fields) {
-            return false;
-        }
+    if !filter
+        .text
+        .matches_workspace(facts.label, facts.cwd, facts.branch)
+    {
+        return false;
     }
     if (!filter.agents.is_empty() || filter.other_agents)
         && !(facts.agents.intersects(filter.agents) || filter.other_agents && facts.has_other_agent)
@@ -264,11 +270,20 @@ pub(crate) fn matches(
         .is_none_or(|group| activity_group(facts, stale_after_ms) == Some(group))
 }
 
-/// Validates API search text: 1-256 bytes after trimming, no control characters.
+/// Validates API search text: no control characters anywhere in the text as sent,
+/// 1-256 bytes after trimming, and at least one word once format characters (zero
+/// width, bidi) are removed, so a supplied query never silently matches everything.
 pub(crate) fn validate_text(text: &str) -> Result<&str, &'static str> {
+    const MESSAGE: &str = "text must be 1-256 bytes without control characters";
+    if text.chars().any(char::is_control) {
+        return Err(MESSAGE);
+    }
     let text = text.trim();
-    if text.is_empty() || text.len() > MAX_TEXT_BYTES || text.chars().any(char::is_control) {
-        return Err("text must be 1-256 bytes without control characters");
+    if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+        return Err(MESSAGE);
+    }
+    if TextQuery::new(text).is_empty() {
+        return Err("text must contain a word after format characters are removed");
     }
     Ok(text)
 }
@@ -555,6 +570,29 @@ mod tests {
         assert!(validate_text(&"a".repeat(MAX_TEXT_BYTES)).is_ok());
         assert!(validate_text("a\u{7}b").is_err());
         assert!(validate_text("a\nb").is_err());
+    }
+
+    #[test]
+    fn api_text_checks_controls_before_trimming_and_needs_a_word() {
+        for edged in ["\napi\t", "\tapi", "api\r\n", "\u{85}api"] {
+            assert!(validate_text(edged).is_err(), "{edged:?}");
+        }
+        for empty in ["\u{200b}", " \u{200b}\u{feff} ", "\u{202e}\u{2066}"] {
+            assert_eq!(
+                validate_text(empty),
+                Err("text must contain a word after format characters are removed"),
+                "{empty:?}"
+            );
+        }
+        assert_eq!(validate_text("  ap\u{200b}i "), Ok("ap\u{200b}i"));
+    }
+
+    #[test]
+    fn workspace_words_may_match_different_fields() {
+        let query = TextQuery::new("billing api");
+        assert!(query.matches_workspace("billing", "/src/web", Some("feature/api")));
+        assert!(query.matches_workspace("x", "/src/billing", Some("api")));
+        assert!(!query.matches_workspace("billing", "/src/web", None));
     }
 
     #[test]

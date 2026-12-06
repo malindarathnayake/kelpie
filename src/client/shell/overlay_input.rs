@@ -461,6 +461,10 @@ impl ClientShellState {
             }
             Some(ClientShellOverlay::Navigator(navigator)) if navigator.search_focused => {
                 if navigator.query.insert(text) {
+                    // The search reads at most this much; the field shows no more.
+                    navigator
+                        .query
+                        .truncate_to(crate::workspace_filter::MAX_TEXT_BYTES);
                     navigator.filter = None;
                     navigator.selected = None;
                 }
@@ -669,6 +673,9 @@ impl ClientShellState {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     if let Some(content_changed) = navigator.query.handle_key(key) {
                         if content_changed {
+                            navigator
+                                .query
+                                .truncate_to(crate::workspace_filter::MAX_TEXT_BYTES);
                             navigator.filter = None;
                             navigator.selected = None;
                         }
