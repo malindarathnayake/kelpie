@@ -1452,14 +1452,21 @@ mod tests {
         let first = generate_workspace_id();
         let second = generate_workspace_id();
 
-        assert!(first.starts_with('w'));
-        assert!(second.starts_with('w'));
         assert_ne!(first, second);
-        assert!(first.len() <= 3, "unexpectedly long workspace id: {first}");
-        assert!(
-            second.len() <= 3,
-            "unexpectedly long workspace id: {second}"
-        );
+        // The counter is process-global and other tests create workspaces, so the
+        // length bound comes from the counter, not a fixed number.
+        let longest =
+            1 + encode_public_number(NEXT_WORKSPACE_ID.load(Ordering::Relaxed) as usize).len();
+        for id in [&first, &second] {
+            let digits = id.strip_prefix('w').expect("workspace ids start with w");
+            assert!(
+                !digits.is_empty() && digits.bytes().all(|b| PUBLIC_ID_ALPHABET.contains(&b)),
+                "not a base32 handle: {id}"
+            );
+            assert!(id.len() <= longest, "unexpectedly long workspace id: {id}");
+        }
+        assert_eq!(format!("w{}", encode_public_number(1)), "w1");
+        assert_eq!(format!("w{}", encode_public_number(1023)).len(), 3);
     }
 
     #[test]
