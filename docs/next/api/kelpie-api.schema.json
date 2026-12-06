@@ -4756,7 +4756,7 @@
               ]
             },
             "text": {
-              "description": "Case-insensitive words; each must occur in the workspace name, its new-pane\ndirectory or its git branch. 1-256 bytes, no control characters.",
+              "description": "Case-insensitive words; each must occur in the workspace name, its new-pane\ndirectory or its git branch. 1-256 bytes, no control characters, and at least\none word once zero-width and bidi characters are removed.",
               "maxLength": 256,
               "minLength": 1,
               "type": [

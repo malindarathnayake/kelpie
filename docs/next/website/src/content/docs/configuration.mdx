@@ -339,11 +339,11 @@ Separators appear only between visible entries. Set `tab_bar_right_separator = "
 
 Press `prefix+/` (`keys.search_workspaces`) to open a filter row at the top of the spaces list. Type to show only spaces whose name, new-pane directory or git branch contains every word; pane titles are not searched. Below the text field, chips narrow the list by agent (built-in agents, plus one `other` chip for any other agent) and by activity: `active` (working, blocked or asking), `recent` (idle up to the cutoff) or `stale` (idle longer, with no background jobs). `tab` moves between the text and the chips, `space` or `enter` toggles a chip, `enter` in the text field returns focus to the pane, and `esc` clears the filter and closes the row. The header shows how many spaces are hidden and a `reset` link.
 
-The focused space stays visible, dimmed, when it does not match. Next/previous workspace and navigate mode move only through visible spaces. The filter lives in the client and is not saved.
+The focused space stays visible, dimmed, when it does not match. Next/previous workspace and navigate mode move only through visible spaces; with several machines, next/previous also skips collapsed machines and worktree groups, as the sidebar does. While the text field has focus it takes every key, navigate-mode keys included, and a paste is search text, never a file or image for the pane. When the row cannot be shown (mobile layout, collapsed sidebar or a very short spaces list) it gives focus back to the pane. Go To (`prefix+w`) matches spaces by the same rule: each word in the name, directory or branch. The filter lives in the client and is not saved.
 
 ```toml
 [ui]
-filter_stale_after = "24h"   # cutoff between recent and stale; 1m to 30d
+filter_stale_after = "24h"   # cutoff between recent and stale; 1m to 30d, others warn and use 24h
 ```
 
 ### Outer terminal window title

@@ -63,7 +63,8 @@ pub struct WorkspaceReportMetadataParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WorkspaceSearchParams {
     /// Case-insensitive words; each must occur in the workspace name, its new-pane
-    /// directory or its git branch. 1-256 bytes, no control characters.
+    /// directory or its git branch. 1-256 bytes, no control characters, and at least
+    /// one word once zero-width and bidi characters are removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 256))]
     pub text: Option<String>,
