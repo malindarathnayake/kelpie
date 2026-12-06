@@ -548,6 +548,12 @@
           "description": "Open the session navigator."
         },
         {
+          "key": "keys.search_workspaces",
+          "type": "keybinding",
+          "default": "\"prefix+/\"",
+          "description": "Open the sidebar filter and focus its search field."
+        },
+        {
           "key": "keys.navigate_workspace_up",
           "type": "keybinding",
           "default": "\"up\"",
@@ -1063,6 +1069,12 @@
           "type": "string",
           "default": "\"{hostname}: {workspace}\"",
           "description": "Title Kelpie writes to the terminal it runs in. Tokens: {hostname}, {workspace}, {tab}, {pane}, {terminal_title}. Empty leaves the outer title alone."
+        },
+        {
+          "key": "ui.filter_stale_after",
+          "type": "string",
+          "default": "\"24h\"",
+          "description": "Idle time after which the sidebar filter's activity chips and kelpie workspace list --activity count a quiet space as stale. A duration such as \"30m\", \"24h\" or \"7d\"; the filter uses 1m to 30d."
         },
         {
           "key": "ui.agent_panel_sort",

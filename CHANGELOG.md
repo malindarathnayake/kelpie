@@ -11,6 +11,8 @@
 - agy (Antigravity CLI) gets a supervisor profile: `agent submit`, `reset` and `resume` work, and its hook confirms each prompt. `agent interrupt` is not supported for agy. `kelpie integration install agy` works as a shorter name.
 - Every supported agent has a glyph next to the status dot in the sidebar, set by `[ui.sidebar] agent_glyphs` (`"unicode"`, `"ascii"` or `"off"`) or settings › glyphs.
 - Restart agents (global menu or the `restart_agents` key): after an agent update, restart idle Claude Code and Codex sessions in place, each resuming its own conversation. `kelpie agent restart --dry-run` shows the plan.
+- Sidebar filter: press `prefix+/` to show only spaces whose name, folder or branch matches, or that run a chosen agent or are active, recent or stale (`ui.filter_stale_after`, default 24h). Next/previous workspace skips hidden spaces.
+- `kelpie workspace list --agent NAME --activity active|recent|stale --search TEXT` and the `workspace.search` API method filter the same way.
 
 ### Upgrade notes
 - The agy integration is now version 6. Run `kelpie integration install agy` again to get prompt confirmation.
@@ -18,6 +20,7 @@
 - Saved sessions for these agents restore as a plain shell. Their `[ui.sound.agents]` and `[ui.sidebar.agents.rows_by_agent]` entries are ignored and can be deleted.
 - Every supported agent now has a glyph next to the status dot. Turn it off with `[ui.sidebar] agent_glyphs = "off"`, or use `"ascii"` if your font shows boxes.
 - Custom `[ui.sidebar.agents] rows` and `[ui.sidebar.spaces] rows` do not get the glyph; add `"agent_glyph"` where you want it. While glyphs are on, `status_indicators = "agents"`, `"agent-shapes"` and `"agent-letters"` draw status dots in the expanded sidebar, so the Codex and Cursor marks (◎ ⬢) move to the glyph column as ⌬ and ⌖; the collapsed sidebar keeps the marks.
+- A custom `[[keys.command]]` on `prefix+/` keeps that key, and the sidebar filter is left unbound; set `keys.search_workspaces` to another key to use it.
 
 ### Removed
 - Kelpie no longer supports Letta Code, Mastra Code, Maki, oh-my-pi, Kilo Code, Kimi Code, Devin CLI, Factory Droid and Qoder CLI. They are no longer detected, and their integrations can no longer be installed.

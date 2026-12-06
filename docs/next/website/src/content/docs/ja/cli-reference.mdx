@@ -149,7 +149,7 @@ kelpie session delete <name> [--json]
 ## ワークスペース
 
 ```bash
-kelpie workspace list
+kelpie workspace list [--agent NAME]... [--activity active|recent|stale] [--search TEXT] [--stale-after DURATION]
 kelpie workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
 kelpie workspace get <workspace_id>
 kelpie workspace focus <workspace_id>
@@ -163,6 +163,15 @@ kelpie workspace close <workspace_id> [--group]
 ```bash
 kelpie workspace create --cwd ~/project --label api --no-focus
 ```
+
+エージェント、アクティビティ、テキストで一覧を絞り込みます:
+
+```bash
+kelpie workspace list --agent claude --agent other --activity stale --stale-after 7d
+kelpie workspace list --search "billing api"
+```
+
+`--agent` は繰り返し指定でき、組み込みエージェント名または `other` を受け付けます。`--activity` は `active`、`recent`、`stale` のいずれかです。`--stale-after` は recent と stale の境界を設定します（デフォルトは `ui.filter_stale_after`、1m〜30d）。`--search` は各単語をワークスペース名、新規ペインのディレクトリ、git ブランチと照合します。フィルターは AND で組み合わされ、出力は `workspace list` と同じ JSON 形式です。結果が空の場合は終了コード 0 で、stderr に `no workspaces match` を出力します。このクライアントより古いサーバーは、フィルター非対応であることを報告します。
 
 ワークスペースは最上位のプロジェクトまたは作業コンテキストです。作成時に最初のタブとルートペインも作られます。JSON レスポンスの `.result.workspace.workspace_id`、`.result.tab.tab_id`、`.result.root_pane.pane_id` から各 ID を取得できます。
 
