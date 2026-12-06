@@ -89,7 +89,13 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(ws_idx, workspace)| {
-                let info = self.workspace_info(ws_idx);
+                // The full row (its label may need a process directory lookup) is built
+                // only for a match; the label is read before that only for text.
+                let label = needs_text.then(|| {
+                    workspace.display_name_from(&self.state.terminals, &self.terminal_runtimes)
+                });
+                let (aggregate, seen) = workspace.aggregate_state(&self.state.terminals);
+                let agent_status = super::super::api_helpers::pane_agent_status(aggregate, seen);
                 let branch = needs_text.then(|| workspace.branch()).flatten();
                 let cwd = if needs_text {
                     self.resolved_new_workspace_cwd_from_tab(ws_idx, Some(workspace.active_tab))
@@ -109,14 +115,15 @@ impl App {
                     Vec::new()
                 };
                 let facts = filter::WorkspaceFacts {
-                    label: &info.label,
+                    label: label.as_deref().unwrap_or_default(),
                     cwd: &cwd,
                     branch: branch.as_deref(),
                     idle_ms: last_activity_ms.map(|last| now_ms.saturating_sub(last)),
                     ..filter::WorkspaceFacts::default()
                 }
-                .with_panes(info.agent_status, open_questions, panes);
-                filter::matches(&facts, &workspace_filter, stale_after_ms).then_some(info)
+                .with_panes(agent_status, open_questions, panes);
+                filter::matches(&facts, &workspace_filter, stale_after_ms)
+                    .then(|| self.workspace_info(ws_idx))
             })
             .collect::<Vec<_>>();
         encode_success(id, ResponseResult::WorkspaceList { workspaces })
