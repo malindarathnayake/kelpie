@@ -45,6 +45,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 const OBSERVER_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum input payload size (bytes) for a single `ClientMessage::Input`.
+///
+/// This bounds one message, not the total: interactive input from an attached
+/// client (typing, paste) is never refused or charged against the pane input
+/// budget (`pty::actor` `MAX_PENDING_INPUT_BYTES`), so a client that keeps
+/// sending while the pane's program does not read stdin grows that pane's write
+/// queue without a cap [CWE-770]. This is by design: refusing keystrokes would
+/// lose the owner's input. Only the owner's own processes can reach this socket
+/// (same user), so the risk is self-inflicted memory use, not a remote one.
 const MAX_INPUT_PAYLOAD: usize = 1024 * 1024; // 1 MB
 const MAX_CLIENT_CONTROL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CLIENT_SHELL_DIMENSION: u16 = 4096;

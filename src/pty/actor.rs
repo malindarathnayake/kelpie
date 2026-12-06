@@ -15,6 +15,11 @@ const PANE_INPUT_FULL: &str = "pane input queue is full";
 /// child has stopped reading its input, so further replies are dropped and
 /// logged once per stall.
 const MAX_PENDING_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Budget charged per queued terminal response on top of its bytes: the queue
+/// entry, its `Bytes` handle and its reservation. Without it a flood of tiny
+/// replies (`ESC[5n` answered by `ESC[0n`) would queue millions of entries
+/// whose memory far exceeds their few payload bytes [CWE-770].
+const RESPONSE_ENTRY_OVERHEAD: usize = 128;
 
 /// A shared byte budget. Each `ByteReservation` returns its bytes on drop:
 /// after the write completes, or when the queued write is discarded (queue
@@ -48,6 +53,11 @@ impl ByteBudget {
             budget: Arc::clone(self),
             len,
         })
+    }
+
+    /// Reserves one terminal response: its bytes plus `RESPONSE_ENTRY_OVERHEAD`.
+    fn try_reserve_response(self: &Arc<Self>, len: usize) -> Option<ByteReservation> {
+        self.try_reserve(len.saturating_add(RESPONSE_ENTRY_OVERHEAD))
     }
 
     /// True for the first rejection since the last admission (log once).
@@ -225,6 +235,19 @@ mod budget_tests {
     use super::*;
 
     #[test]
+    fn a_response_is_charged_its_entry_overhead() {
+        let budget = ByteBudget::new(4 + RESPONSE_ENTRY_OVERHEAD);
+        let reply = budget.try_reserve_response(4).expect("one reply fits");
+        assert_eq!(budget.used(), 4 + RESPONSE_ENTRY_OVERHEAD);
+        assert!(
+            budget.try_reserve_response(1).is_none(),
+            "a second tiny reply is charged its entry, not one byte"
+        );
+        drop(reply);
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
     fn reservations_release_on_drop() {
         let budget = ByteBudget::new(10);
         let first = budget.try_reserve(6).expect("fits");
@@ -322,7 +345,7 @@ mod windows {
         budget: &Arc<ByteBudget>,
         bytes: Bytes,
     ) -> bool {
-        let Some(reservation) = budget.try_reserve(bytes.len()) else {
+        let Some(reservation) = budget.try_reserve_response(bytes.len()) else {
             if budget.first_rejection() {
                 warn!(pane_id, "PTY input stalled; dropping terminal responses");
             }

@@ -26,6 +26,7 @@ use super::env::{
 };
 use super::file_ops::{
     make_executable, remove_dir_all_if_exists, remove_file_if_exists, remove_legacy_bash_hook_file,
+    write_managed_asset,
 };
 use super::opencode_config::{
     add_cli_plugin, add_tui_plugin, remove_cli_plugin, remove_tui_plugin,
@@ -69,7 +70,7 @@ pub(crate) fn install_pi() -> io::Result<PathBuf> {
     ensure_extension_dir(&dir, "pi")?;
 
     let path = dir.join(PI_EXTENSION_INSTALL_NAME);
-    fs::write(&path, PI_EXTENSION_ASSET)?;
+    write_managed_asset(&path, PI_EXTENSION_ASSET)?;
     Ok(path)
 }
 
@@ -87,7 +88,7 @@ pub(crate) fn install_claude() -> io::Result<ClaudeInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(CLAUDE_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, CLAUDE_HOOK_ASSET)?;
+    write_managed_asset(&hook_path, CLAUDE_HOOK_ASSET)?;
     make_executable(&hook_path)?;
 
     let settings_path = dir.join("settings.json");
@@ -120,7 +121,7 @@ pub(crate) fn install_codex() -> io::Result<CodexInstallPaths> {
     }
 
     let hook_path = dir.join(CODEX_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, CODEX_HOOK_ASSET)?;
+    write_managed_asset(&hook_path, CODEX_HOOK_ASSET)?;
     make_executable(&hook_path)?;
 
     let hooks_path = dir.join("hooks.json");
@@ -193,7 +194,7 @@ pub(crate) fn install_copilot() -> io::Result<CopilotInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(COPILOT_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, COPILOT_HOOK_ASSET)?;
+    write_managed_asset(&hook_path, COPILOT_HOOK_ASSET)?;
     make_executable(&hook_path)?;
 
     let settings_path = dir.join("settings.json");
@@ -254,13 +255,13 @@ pub(crate) fn install_opencode() -> io::Result<OpenCodeInstallPaths> {
     fs::create_dir_all(&plugins_dir)?;
 
     let plugin_path = plugins_dir.join(OPENCODE_PLUGIN_INSTALL_NAME);
-    fs::write(&plugin_path, OPENCODE_PLUGIN_ASSET)?;
+    write_managed_asset(&plugin_path, OPENCODE_PLUGIN_ASSET)?;
     let tui_plugin_path = dir.join(OPENCODE_TUI_PLUGIN_INSTALL_NAME);
-    fs::write(&tui_plugin_path, OPENCODE_TUI_PLUGIN_ASSET)?;
+    write_managed_asset(&tui_plugin_path, OPENCODE_TUI_PLUGIN_ASSET)?;
     let tui_config_path = add_tui_plugin(&dir, OPENCODE_TUI_PLUGIN_SPEC)?;
     let v2_dir = dir.join(super::OPENCODE_V2_TUI_PLUGIN_DIR);
     fs::create_dir_all(&v2_dir)?;
-    fs::write(v2_dir.join("tui.js"), super::OPENCODE_V2_TUI_PLUGIN_ASSET)?;
+    write_managed_asset(v2_dir.join("tui.js"), super::OPENCODE_V2_TUI_PLUGIN_ASSET)?;
     let cli_config_path = add_cli_plugin(
         &dir,
         &opencode_state_dir()?,
@@ -287,11 +288,11 @@ pub(crate) fn install_hermes() -> io::Result<HermesInstallPaths> {
 
     let plugin_dir = hermes_plugin_dir()?;
     fs::create_dir_all(&plugin_dir)?;
-    fs::write(
+    write_managed_asset(
         plugin_dir.join(HERMES_PLUGIN_MANIFEST_INSTALL_NAME),
         HERMES_PLUGIN_MANIFEST_ASSET,
     )?;
-    fs::write(
+    write_managed_asset(
         plugin_dir.join(HERMES_PLUGIN_INIT_INSTALL_NAME),
         HERMES_PLUGIN_INIT_ASSET,
     )?;
@@ -557,7 +558,7 @@ pub(crate) fn install_qwen() -> io::Result<QwenInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(QWEN_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, QWEN_HOOK_ASSET)?;
+    write_managed_asset(&hook_path, QWEN_HOOK_ASSET)?;
     make_executable(&hook_path)?;
 
     let settings_path = dir.join("settings.json");
@@ -608,7 +609,7 @@ pub(crate) fn install_cursor() -> io::Result<CursorInstallPaths> {
     }
 
     let hook_path = dir.join(CURSOR_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, CURSOR_HOOK_ASSET)?;
+    write_managed_asset(&hook_path, CURSOR_HOOK_ASSET)?;
     make_executable(&hook_path)?;
 
     let hooks_path = dir.join("hooks.json");
@@ -763,7 +764,7 @@ pub(crate) fn install_antigravity_cli() -> io::Result<AntigravityCliInstallPaths
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(ANTIGRAVITY_CLI_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, ANTIGRAVITY_CLI_HOOK_ASSET)?;
+    write_managed_asset(&hook_path, ANTIGRAVITY_CLI_HOOK_ASSET)?;
     make_executable(&hook_path)?;
 
     let hooks_path = dir.join("hooks.json");
@@ -919,11 +920,11 @@ pub(crate) fn install_grok() -> io::Result<GrokInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(GROK_HOOK_INSTALL_NAME);
-    fs::write(&hook_path, GROK_HOOK_ASSET)?;
+    write_managed_asset(&hook_path, GROK_HOOK_ASSET)?;
     make_executable(&hook_path)?;
 
     let config_path = hooks_dir.join(GROK_HOOK_CONFIG_INSTALL_NAME);
-    fs::write(
+    write_managed_asset(
         &config_path,
         serde_json::to_string_pretty(&grok_hook_config(&hook_path))?,
     )?;

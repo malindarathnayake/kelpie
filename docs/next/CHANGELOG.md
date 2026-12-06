@@ -22,6 +22,10 @@
 ### Removed
 - Kelpie no longer supports Letta Code, Mastra Code, Maki, oh-my-pi, Kilo Code, Kimi Code, Devin CLI, Factory Droid and Qoder CLI. They are no longer detected, and their integrations can no longer be installed.
 
+### Fixed
+- Integration installs no longer write a hook or plugin file through a symbolic link, junction or hard link: the install is refused, and new files are written to a temporary file and renamed into place.
+- Terminal replies queued for a pane that has stopped reading its input are charged per entry as well as per byte, so a flood of tiny replies cannot hold large amounts of memory.
+
 ## [0.3.1] - 2026-12-04
 
 ### Added

@@ -1060,7 +1060,7 @@ impl PtyIoActorRunner {
             if bytes.is_empty() {
                 continue;
             }
-            let Some(reservation) = self.response_budget.try_reserve(bytes.len()) else {
+            let Some(reservation) = self.response_budget.try_reserve_response(bytes.len()) else {
                 // The child is not reading its input, so it cannot be waiting
                 // on this reply; drop it rather than grow without bound.
                 if self.response_budget.first_rejection() {
