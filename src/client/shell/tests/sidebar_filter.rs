@@ -398,6 +398,7 @@ fn typing_in_the_filter_never_reaches_the_pane() {
         RawInputEvent::Paste(" x".into()),
     ]);
     assert!(outcome.actions.is_empty(), "{:?}", outcome.actions.len());
+    assert!(outcome.requests.is_empty(), "no pane input");
     assert_eq!(state.sidebar_filter.text_value(), "api x");
 }
 
@@ -598,7 +599,392 @@ fn an_activity_filter_rebuilds_when_a_space_crosses_the_cutoff() {
     );
 }
 
-/// Compose cost with the filter off and on, 1 and 16 spaces. Run with
+fn remote_profile() -> crate::client::endpoint::SavedSshEndpoint {
+    crate::client::endpoint::SavedSshEndpoint {
+        id: crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Build".into(),
+        target: "dev@build.example".into(),
+        session: "agents".into(),
+        enabled: true,
+    }
+}
+
+/// Adds the "Build" machine with `remote` as its snapshot.
+fn add_remote(state: &mut ClientShellState, mut remote: ClientShellSnapshot) -> ClientEndpointId {
+    let profile = remote_profile();
+    let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
+    remote.boot_id = "remote-boot".into();
+    state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
+    endpoint_id
+}
+
+/// The space a workspace move asked for: (local machine, workspace id).
+fn moved_to(outcome: &ClientShellInput) -> Vec<(bool, String)> {
+    outcome
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                Method::WorkspaceFocus(target) => Some((true, target.workspace_id.clone())),
+                _ => None,
+            },
+            ClientShellAction::ActivateEndpoint {
+                endpoint_id,
+                target: Some(ClientEndpointFocusTarget::Workspace(workspace_id)),
+            } => Some((endpoint_id.is_local(), workspace_id.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_focused_filter_takes_keys_before_navigate_and_resize_bindings() {
+    for mode in [ClientShellMode::Navigate, ClientShellMode::Resize] {
+        let mut state = shell_with(filter_snapshot());
+        open_filter(&mut state);
+        type_text(&mut state, "a");
+        press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+        sidebar_text(&mut state);
+        assert!(state.sidebar_filter.focus.is_none());
+        state.mode = mode;
+        let row = state.hits.sidebar_filter_row;
+        click(&mut state, row);
+        assert!(state.sidebar_filter.text_focused(), "{mode:?}");
+        assert_ne!(state.mode, mode, "taking focus ends {mode:?} mode");
+        // `X` is close_tab in navigate mode and `h` resizes in resize mode.
+        for key in [KeyCode::Char('X'), KeyCode::Char('h')] {
+            let outcome = press(&mut state, key, KeyModifiers::empty());
+            assert!(outcome.actions.is_empty(), "{mode:?} {key:?}");
+            assert!(outcome.requests.is_empty(), "{mode:?} {key:?}");
+        }
+        assert_eq!(state.sidebar_filter.text_value(), "aXh", "{mode:?}");
+    }
+}
+
+#[test]
+fn a_focused_filter_is_never_a_clipboard_image_or_file_drop_target() {
+    let mut state = shell_with(filter_snapshot());
+    assert!(
+        state.clipboard_image_target().is_some(),
+        "the pane, unfocused"
+    );
+    open_filter(&mut state);
+    assert_eq!(state.clipboard_image_target(), None);
+    press(&mut state, KeyCode::Esc, KeyModifiers::empty());
+    assert!(state.clipboard_image_target().is_some());
+}
+
+#[test]
+fn a_filter_that_cannot_be_drawn_gives_focus_back() {
+    // Mobile width: the sidebar is gone, so typing reaches the pane.
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    sidebar_text(&mut state);
+    let mobile_cols = state.config.mobile_width_threshold;
+    state.compose(mobile_cols, 30).expect("mobile frame");
+    let outcome = press(&mut state, KeyCode::Char('q'), KeyModifiers::empty());
+    assert!(state.sidebar_filter.focus.is_none());
+    assert!(!outcome.requests.is_empty(), "the key went to the pane");
+    assert_eq!(state.sidebar_filter.text_value(), "");
+
+    // A space list too short for the row: the frame cannot draw it.
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    state.compose(110, 8).expect("short frame");
+    assert_eq!(state.hits.sidebar_filter_row, Rect::default());
+    assert!(state.sidebar_filter.focus.is_none());
+    let outcome = press(&mut state, KeyCode::Char('q'), KeyModifiers::empty());
+    assert!(!outcome.requests.is_empty(), "the key went to the pane");
+
+    // A collapsed sidebar has no row either.
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    state.sidebar_collapsed = true;
+    let outcome = press(&mut state, KeyCode::Char('q'), KeyModifiers::empty());
+    assert!(state.sidebar_filter.focus.is_none());
+    assert!(!outcome.requests.is_empty(), "the key went to the pane");
+}
+
+#[test]
+fn esc_to_reset_is_offered_only_while_the_row_has_focus() {
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    type_text(&mut state, "zzz");
+    let text = sidebar_text(&mut state).join("\n");
+    assert!(text.contains("esc to reset"), "{text}");
+    press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+    let text = sidebar_text(&mut state).join("\n");
+    assert!(text.contains("no matching spaces"), "{text}");
+    assert!(
+        !text.contains("esc"),
+        "esc would reach the pane now:\n{text}"
+    );
+    assert!(
+        text.contains("reset"),
+        "the header link still resets:\n{text}"
+    );
+}
+
+#[test]
+fn a_pane_patch_keeps_the_caret_in_the_focused_filter() {
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    let frame = state.compose(110, 30).expect("frame");
+    let caret = frame.cursor.clone().expect("filter caret");
+    assert_eq!(caret.y, state.hits.sidebar_filter_row.y);
+    let mut pane = surface().panes[0].clone();
+    pane.content_revision = 2;
+    let patch = crate::protocol::PaneSurfacePatch {
+        boot_id: "boot-1".into(),
+        projection_revision: 1,
+        base_surface_revision: 1,
+        surface_revision: 2,
+        rows: vec![crate::protocol::PaneSurfacePatchRow {
+            x: 0,
+            y: 0,
+            cells: vec![
+                crate::protocol::CellData {
+                    symbol: "N".into(),
+                    fg: 0,
+                    bg: 0,
+                    modifier: 0,
+                    skip: false,
+                    hyperlink: None,
+                };
+                4
+            ],
+        }],
+        panes: vec![pane],
+        cursor: Some(crate::protocol::CursorState {
+            x: 2,
+            y: 0,
+            visible: true,
+            shape: 2,
+        }),
+    };
+    let ClientPaneSurfacePatchOutcome::Applied(Some(patch)) = state.apply_pane_surface_patch(patch)
+    else {
+        panic!("expected the fast patch path");
+    };
+    assert_eq!(patch.cursor, Some(caret), "the caret stays in the filter");
+}
+
+#[test]
+fn the_repaint_timer_wakes_when_a_space_crosses_the_filter_cutoff() {
+    // One space idle 30 h: its label reads "1d" until 48 h, but a 36 h activity
+    // filter must drop it from "recent" after 6 h.
+    let mut projected = filter_snapshot();
+    projected.workspaces = vec![ws(3, "docs-site", AgentStatus::Idle, 30 * HOUR)];
+    projected.agents.clear();
+    let mut state = shell_with(projected);
+    state.config.filter_stale_after_ms = 36 * HOUR;
+    open_filter(&mut state);
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_3"]);
+    let (start, _) = state.sidebar_test_clock.expect("clock");
+    state.sidebar_label_deadline = None;
+    state.tick_sidebar_activity(start);
+    let due = start + std::time::Duration::from_millis(6 * HOUR + 1);
+    assert_eq!(state.sidebar_label_deadline, Some(due));
+    state.sidebar_test_clock = Some((start, NOW_MS + 6 * HOUR + 1));
+    assert!(state.tick_sidebar_activity(due), "repaint at the cutoff");
+    sidebar_text(&mut state);
+    assert!(hit_ids(&state).is_empty(), "docs-site is stale now");
+}
+
+#[test]
+fn a_preview_the_filter_hides_cannot_be_accepted() {
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Active));
+    state.sidebar_filter.focus = None;
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_6"]);
+    state.mode = ClientShellMode::Navigate;
+    state.move_navigate_workspace(1);
+    state.move_navigate_workspace(1);
+    assert_eq!(
+        state
+            .navigate_workspace_id
+            .as_ref()
+            .map(|target| target.workspace_id.as_str()),
+        Some("ws_6")
+    );
+    // erp-ui's blocked agent finishes: it leaves the "active" set.
+    let mut projected = state.snapshot.as_deref().expect("snapshot").clone();
+    projected.workspaces[5].agent_status = AgentStatus::Idle;
+    projected.agents[4].agent_status = AgentStatus::Idle;
+    state.set_snapshot(Box::new(projected));
+    let outcome = press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+    assert!(
+        focus_requests(&outcome).is_empty(),
+        "hidden erp-ui is not focused"
+    );
+    assert!(state.workspace_preview_action_blocked());
+}
+
+#[test]
+fn federated_next_and_previous_walk_the_drawn_rows() {
+    let mut state = shell_with(filter_snapshot());
+    let mut remote = filter_snapshot();
+    let worktree = |linked: bool| ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: linked,
+    };
+    remote.workspaces[1].worktree = Some(worktree(false));
+    remote.workspaces[3].worktree = Some(worktree(true));
+    let endpoint_id = add_remote(&mut state, remote);
+    state
+        .remote_collapsed_groups
+        .insert(endpoint_id.clone(), HashSet::from(["repo".to_owned()]));
+    open_filter(&mut state);
+    type_text(&mut state, "mobile");
+    press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+    sidebar_text(&mut state);
+    let drawn = state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| (hit.endpoint_id.is_local(), hit.workspace_id.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        drawn,
+        [
+            (true, "ws_1".to_owned()),
+            (true, "ws_4".to_owned()),
+            (false, "ws_2".to_owned()),
+        ],
+        "the remote match sits in a collapsed group under its parent"
+    );
+    let step = |state: &mut ClientShellState, action| {
+        let mut outcome = ClientShellInput::default();
+        state.record_binding(crate::input::KeybindMatch::Action(action), &mut outcome);
+        moved_to(&outcome)
+    };
+    use crate::input::KeybindAction::{NextWorkspace, PreviousWorkspace};
+    assert_eq!(step(&mut state, NextWorkspace), [(true, "ws_4".to_owned())]);
+    assert_eq!(
+        step(&mut state, PreviousWorkspace),
+        [(false, "ws_2".to_owned())],
+        "the last drawn row, not the folded child"
+    );
+    state.collapsed_endpoints.insert(endpoint_id);
+    sidebar_text(&mut state);
+    assert_eq!(
+        step(&mut state, PreviousWorkspace),
+        [(true, "ws_4".to_owned())],
+        "a collapsed machine has no rows"
+    );
+}
+
+#[test]
+fn primaries_that_only_share_a_repository_are_counted_apart() {
+    let mut projected = filter_snapshot();
+    let primary = ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: false,
+    };
+    projected.workspaces[1].worktree = Some(primary.clone());
+    projected.workspaces[2].worktree = Some(primary);
+    let mut state = shell_with(projected);
+    open_filter(&mut state);
+    type_text(&mut state, "telemetry");
+    let lines = sidebar_text(&mut state);
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_1", "ws_2"],
+        "docs-site is not a parent"
+    );
+    assert!(lines[0].contains("4 hidden"), "{}", lines[0]);
+}
+
+#[test]
+fn go_to_matches_words_across_a_space_name_and_branch() {
+    let mut projected = filter_snapshot();
+    projected.workspaces[0].label = "billing".into();
+    projected.workspaces[0].branch = Some("feature/api".into());
+    let mut state = shell_with(projected);
+    state.overlay = Some(ClientShellOverlay::Navigator(ClientNavigatorOverlay {
+        query: Default::default(),
+        search_focused: true,
+        selected: None,
+        scroll: 0,
+        filter: None,
+    }));
+    state.handle_raw_events(vec![RawInputEvent::Paste("billing api".into())]);
+    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_ref() else {
+        panic!("navigator");
+    };
+    let rows =
+        render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, navigator);
+    assert!(
+        rows.iter().any(|row| matches!(
+            &row.target,
+            ClientNavigatorTarget::Workspace { workspace_id, .. } if workspace_id == "ws_1"
+        )),
+        "billing (name) + api (branch), as in the sidebar"
+    );
+
+    // The field keeps no more than the search reads.
+    state.handle_raw_events(vec![RawInputEvent::Paste("x".repeat(400))]);
+    let Some(ClientShellOverlay::Navigator(navigator)) = state.overlay.as_ref() else {
+        panic!("navigator");
+    };
+    assert_eq!(
+        navigator.query.len(),
+        crate::workspace_filter::MAX_TEXT_BYTES
+    );
+}
+
+#[test]
+fn the_sidebar_filter_field_stops_at_the_byte_limit() {
+    let mut state = shell_with(filter_snapshot());
+    open_filter(&mut state);
+    state.handle_raw_events(vec![RawInputEvent::Paste("y".repeat(300))]);
+    assert_eq!(
+        state.sidebar_filter.text_value().len(),
+        crate::workspace_filter::MAX_TEXT_BYTES
+    );
+}
+
+/// A surface with `count` one-row panes in tab_1, each with output, so a frame
+/// blits populated panes.
+fn populated_surface(count: u16) -> PaneSurfaceFrame {
+    let lines = (0..count)
+        .map(|index| format!("pane {index:02} output line"))
+        .collect::<Vec<_>>();
+    let buffer = Buffer::with_lines(lines.iter().map(String::as_str));
+    let width = buffer.area.width;
+    let mut frame = surface();
+    frame.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+    frame.panes = (0..count)
+        .map(|index| {
+            let mut pane = surface().panes[0].clone();
+            pane.pane_id = format!("pane_{}", index + 1);
+            pane.focused = index == 0;
+            let rect = SurfaceRect {
+                x: 0,
+                y: index,
+                width,
+                height: 1,
+            };
+            pane.rect = rect;
+            pane.inner_rect = rect;
+            pane
+        })
+        .collect();
+    frame
+}
+
+/// Compose cost with the filter off and on: 1 and 16 spaces on one machine, then two
+/// machines with 1 and 15 populated panes. Run with
 /// `cargo test --release --bin kelpie sidebar_filter_compose_profile -- --ignored --nocapture`.
 #[test]
 #[ignore = "profile"]
@@ -631,6 +1017,57 @@ fn sidebar_filter_compose_profile() {
             }
             let per_frame = start.elapsed() / frames;
             eprintln!("sidebar filter profile: spaces={count} filtered={filtered} per_frame={per_frame:?}");
+        }
+    }
+
+    // Federated: two machines of 16 spaces each, 1 or 15 populated panes in the
+    // focused tab, filter off and on.
+    for panes in [1u16, 15] {
+        let mut projected = filter_snapshot();
+        let template = projected.workspaces[1].clone();
+        projected.workspaces.truncate(1);
+        for number in 2..=16 {
+            let mut workspace = template.clone();
+            workspace.workspace_id = format!("ws_{number}");
+            workspace.number = number;
+            workspace.label = format!("space-{number}");
+            projected.workspaces.push(workspace);
+        }
+        let pane_template = projected.panes[0].clone();
+        projected.panes = (1..=panes)
+            .map(|index| {
+                let mut pane = pane_template.clone();
+                pane.pane_id = format!("pane_{index}");
+                pane.focused = index == 1;
+                pane
+            })
+            .collect();
+        projected.agents = (1..=usize::from(panes))
+            .map(|index| {
+                let mut agent = agent(1, "claude", AgentStatus::Working);
+                agent.pane_id = format!("pane_{index}");
+                agent
+            })
+            .collect();
+        for filtered in [false, true] {
+            let mut state = shell_with(projected.clone());
+            state.set_pane_surface(populated_surface(panes));
+            add_remote(&mut state, projected.clone());
+            if filtered {
+                open_filter(&mut state);
+                type_text(&mut state, "space-1");
+                press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+            }
+            for _ in 0..50 {
+                state.compose(110, 40).expect("frame");
+            }
+            let start = Instant::now();
+            let frames = 2_000u32;
+            for _ in 0..frames {
+                state.compose(110, 40).expect("frame");
+            }
+            let per_frame = start.elapsed() / frames;
+            eprintln!("sidebar filter profile: federated panes={panes} filtered={filtered} per_frame={per_frame:?}");
         }
     }
 }

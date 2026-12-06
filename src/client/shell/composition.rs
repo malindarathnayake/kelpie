@@ -167,6 +167,8 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
+        self.sidebar_filter
+            .release_if_undrawn(self.hits.sidebar_filter_row);
         FrameData::from_ratatui_buffer_with_hyperlinks(
             &buffer,
             self.hits.sidebar_filter_cursor.clone(),
@@ -292,6 +294,8 @@ impl ClientShellState {
                 }),
             },
         );
+        self.sidebar_filter
+            .release_if_undrawn(self.hits.sidebar_filter_row);
         self.hits.panes = surface
             .panes
             .iter()

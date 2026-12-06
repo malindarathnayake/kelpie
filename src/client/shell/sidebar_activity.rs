@@ -549,17 +549,24 @@ impl ClientShellState {
             self.sidebar_label_deadline = None;
         }
         if self.sidebar_label_deadline.is_none() {
-            if let Some(snapshot) = self.snapshot.as_deref() {
-                let (_, now_ms) = self.sidebar_clock();
-                let idle = next_label_change_ms(snapshot, now_ms, self.config.stale_after_ms);
-                let delegation =
-                    next_delegation_change_ms(snapshot, now_ms, self.attention_pulses_allowed());
-                self.sidebar_label_deadline = [idle, delegation]
-                    .into_iter()
-                    .flatten()
-                    .min()
-                    .map(|ms| now + Duration::from_millis(ms));
-            }
+            let (_, now_ms) = self.sidebar_clock();
+            // Fork (0.3.5): an activity filter changes rows when a space crosses its
+            // cutoff, which the idle labels may not mark for a day.
+            let filter = self
+                .sidebar_filter
+                .rebuild_due_at_ms()
+                .map(|due| due.saturating_sub(now_ms));
+            let (idle, delegation) = self.snapshot.as_deref().map_or((None, None), |snapshot| {
+                (
+                    next_label_change_ms(snapshot, now_ms, self.config.stale_after_ms),
+                    next_delegation_change_ms(snapshot, now_ms, self.attention_pulses_allowed()),
+                )
+            });
+            self.sidebar_label_deadline = [idle, delegation, filter]
+                .into_iter()
+                .flatten()
+                .min()
+                .map(|ms| now + Duration::from_millis(ms));
         }
         repaint
     }

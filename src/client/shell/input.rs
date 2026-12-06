@@ -677,10 +677,9 @@ impl ClientShellState {
             outcome.repaint = true;
         }
 
-        if self.sidebar_filter.focus.is_some()
-            && matches!(self.mode, ClientShellMode::Terminal | ClientShellMode::Copy)
-        {
-            // Fork (0.3.5): the sidebar filter row has focus; keys edit it.
+        if self.sidebar_filter_takes_keys() {
+            // Fork (0.3.5): the sidebar filter row has focus; keys edit it before any
+            // terminal, navigate or resize binding sees them.
             self.route_sidebar_filter_key(key, outcome);
             return None;
         }
@@ -772,6 +771,9 @@ impl ClientShellState {
         use crate::input::{KeybindAction, KeybindDispatch, KeybindMatch};
 
         self.pending_workspace_highlight = None;
+        // Fork (0.3.5): a preview the sidebar filter now hides must not take an action.
+        let (_, now_ms) = self.sidebar_clock();
+        self.refresh_sidebar_filter(now_ms);
         if key.code == KeyCode::Esc || self.config.keybinds.matches_prefix(key) {
             self.cancel_navigate(outcome);
             return;
@@ -1133,7 +1135,13 @@ impl ClientShellState {
                 terminal_id,
             ));
         }
-        if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
+        if self.popup_pending
+            || self.overlay.is_some()
+            || self.mode != ClientShellMode::Terminal
+            // Fork (0.3.5): a paste into the sidebar filter is search text, never a
+            // file drop or clipboard image sent to the pane.
+            || self.sidebar_filter.focus.is_some()
+        {
             return None;
         }
         self.focused_pane_id()

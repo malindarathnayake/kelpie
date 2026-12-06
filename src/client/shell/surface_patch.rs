@@ -186,14 +186,23 @@ impl ClientShellState {
                     cells: row.cells.clone(),
                 })
                 .collect(),
-            cursor: patch
-                .cursor
+            // Fork (0.3.5): while the sidebar filter has focus its caret stays put; a
+            // pane update must not move it into the pane.
+            cursor: self
+                .hits
+                .sidebar_filter_cursor
                 .clone()
-                .map(|cursor| crate::protocol::CursorState {
-                    x: area.x.saturating_add(cursor.x),
-                    y: area.y.saturating_add(cursor.y),
-                    visible: cursor.visible,
-                    shape: cursor.shape,
+                .filter(|_| self.sidebar_filter.text_focused())
+                .or_else(|| {
+                    patch
+                        .cursor
+                        .clone()
+                        .map(|cursor| crate::protocol::CursorState {
+                            x: area.x.saturating_add(cursor.x),
+                            y: area.y.saturating_add(cursor.y),
+                            visible: cursor.visible,
+                            shape: cursor.shape,
+                        })
                 }),
         });
         if let Some(area) = fast_path_area {

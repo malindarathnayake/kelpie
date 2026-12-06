@@ -12,6 +12,30 @@ fn collapsed_groups_for_endpoint<'a>(
     }
 }
 
+/// The workspace rows one machine adds to the expanded federated sidebar, in drawn
+/// order: none while the machine is collapsed, collapsed worktree groups folded, and
+/// spaces the sidebar filter hides left out. Next/previous workspace walks these rows.
+pub(super) fn endpoint_workspace_rows(
+    endpoint: &ClientShellEndpoint,
+    collapsed_endpoints: &HashSet<ClientEndpointId>,
+    collapsed_groups: Option<&HashSet<String>>,
+    filter: Option<&super::sidebar_filter::EndpointFilterView>,
+) -> Vec<WorkspaceEntry> {
+    if collapsed_endpoints.contains(&endpoint.endpoint_id) {
+        return Vec::new();
+    }
+    let Some(snapshot) = endpoint.snapshot.as_deref() else {
+        return Vec::new();
+    };
+    let empty_collapsed_groups = HashSet::new();
+    let mut entries = super::sidebar::workspace_entries(
+        snapshot,
+        collapsed_groups.unwrap_or(&empty_collapsed_groups),
+    );
+    super::sidebar_filter::retain_visible(&mut entries, snapshot, filter);
+    entries
+}
+
 pub(super) fn render_collapsed(
     buffer: &mut Buffer,
     area: Rect,
@@ -48,7 +72,11 @@ pub(super) fn render_collapsed(
                         .map(|index| total_rows + index);
                 }
             }
-            total_rows += snapshot.workspaces.iter().filter(shown).count();
+            // Closed filter: the plain count, no walk over every space.
+            total_rows += match view {
+                Some(_) => snapshot.workspaces.iter().filter(shown).count(),
+                None => snapshot.workspaces.len(),
+            };
         }
     }
     let height = usize::from(workspace_area.height);
@@ -308,23 +336,19 @@ pub(super) fn render_expanded(
     let mut rows = Vec::new();
     for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
         rows.push(Row::Endpoint(endpoint_index));
-        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
-            continue;
-        }
-        if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                .unwrap_or(&empty_collapsed_groups);
-            let mut entries = super::sidebar::workspace_entries(snapshot, collapsed_groups);
-            super::sidebar_filter::retain_visible(
-                &mut entries,
-                snapshot,
+        rows.extend(
+            endpoint_workspace_rows(
+                endpoint,
+                state.collapsed_endpoints,
+                collapsed_groups_for_endpoint(state, &endpoint.endpoint_id),
                 filter.view_for(&endpoint.endpoint_id),
-            );
-            rows.extend(entries.into_iter().map(|entry| Row::Workspace {
+            )
+            .into_iter()
+            .map(|entry| Row::Workspace {
                 endpoint: endpoint_index,
                 entry,
-            }));
-        }
+            }),
+        );
     }
     let body = Rect::new(
         workspace_area.x,
@@ -579,6 +603,7 @@ pub(super) fn render_expanded(
                 body.width,
                 body.bottom().saturating_sub(below),
             ),
+            filter,
             palette,
         );
     }

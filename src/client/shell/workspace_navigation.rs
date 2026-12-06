@@ -87,7 +87,12 @@ impl ClientShellState {
                             .iter()
                             .any(|workspace| workspace.workspace_id == target.workspace_id)
                 })
-        })
+        }) && !Self::workspace_hidden_by_filter(
+            // Fork (0.3.5): a space the sidebar filter hides is no longer a target.
+            self.applied_sidebar_filter(),
+            &target.endpoint_id,
+            &target.workspace_id,
+        )
     }
 
     pub(super) fn workspace_preview_action_blocked(&self) -> bool {
@@ -172,6 +177,9 @@ impl ClientShellState {
     }
 
     pub(super) fn accept_navigate_workspace(&mut self, outcome: &mut ClientShellInput) {
+        // Fork (0.3.5): revalidate against the current snapshots, not the last frame.
+        let (_, now_ms) = self.sidebar_clock();
+        self.refresh_sidebar_filter(now_ms);
         let Some(target) = self.navigate_workspace_id.clone() else {
             self.mode = self.copy_or_terminal_mode();
             outcome.repaint = true;

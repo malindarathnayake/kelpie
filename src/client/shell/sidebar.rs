@@ -419,6 +419,7 @@ pub(crate) fn render_sidebar(
                 body.width,
                 body.bottom().saturating_sub(below),
             ),
+            filter,
             palette,
         );
     }

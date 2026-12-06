@@ -18,7 +18,9 @@ use crate::workspace_filter::{
 /// Rows the open filter adds above the space list: the search text, then the chips.
 /// The first one reuses the spacer under the header, so the list moves down by one.
 pub(super) const FILTER_ROWS: u16 = 2;
-const NO_MATCHES: &str = "no matching spaces · esc to reset";
+const NO_MATCHES: &str = "no matching spaces";
+/// Only while the row has focus does Esc reach the filter, so only then is it offered.
+const NO_MATCHES_FOCUSED: &str = "no matching spaces · esc to reset";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FilterFocus {
@@ -197,14 +199,8 @@ impl SidebarFilter {
     }
 
     fn text_changed(&mut self) {
-        if self.text.len() > filter::MAX_TEXT_BYTES {
-            let mut end = filter::MAX_TEXT_BYTES;
-            while !self.text.is_char_boundary(end) {
-                end -= 1;
-            }
-            let kept = self.text[..end].to_owned();
-            self.text = TextEditor::new(&kept, false);
-        }
+        // The editor keeps no more than the matcher reads, so what is shown is searched.
+        self.text.truncate_to(filter::MAX_TEXT_BYTES);
         let query = TextQuery::new(&self.text);
         if query != self.query {
             self.query = query;
@@ -224,6 +220,24 @@ impl SidebarFilter {
         self.focus = None;
         if was_active {
             self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// The cached view stops matching at this unix ms (a space crosses the activity
+    /// cutoff). The repaint timer wakes then so the rows change on an idle screen.
+    pub(super) fn rebuild_due_at_ms(&self) -> Option<u64> {
+        if !self.is_active() {
+            return None;
+        }
+        self.view.as_ref()?.valid_until_ms
+    }
+
+    /// After a frame: a focused row the frame could not draw (`row` is its drawn area;
+    /// the space list was too short or the sidebar hidden) releases focus, so typing
+    /// reaches the pane instead of an invisible field.
+    pub(super) fn release_if_undrawn(&mut self, row: Rect) {
+        if self.focus.is_some() && row.is_empty() {
+            self.blur();
         }
     }
 
@@ -264,10 +278,16 @@ impl ClientShellState {
     }
 
     /// Each filtered snapshot: the active endpoint reads `self.snapshot`, which is the
-    /// copy the single-machine sidebar draws.
-    fn filter_snapshots(&self) -> Vec<(ClientEndpointId, Option<&ClientShellSnapshot>, bool)> {
-        let mut snapshots = self
+    /// copy the single-machine sidebar draws. Iterates without allocating, so a frame
+    /// that reuses the cached view does no heap work.
+    fn filter_snapshots(
+        &self,
+    ) -> impl Iterator<Item = (&ClientEndpointId, Option<&ClientShellSnapshot>, bool)> {
+        let active_listed = self
             .endpoints
+            .iter()
+            .any(|endpoint| endpoint.endpoint_id == self.active_endpoint_id);
+        self.endpoints
             .iter()
             .map(|endpoint| {
                 let snapshot = if endpoint.endpoint_id == self.active_endpoint_id {
@@ -276,23 +296,52 @@ impl ClientShellState {
                     endpoint.snapshot.as_deref()
                 };
                 (
-                    endpoint.endpoint_id.clone(),
+                    &endpoint.endpoint_id,
                     snapshot,
                     endpoint.status == ClientEndpointStatus::Online,
                 )
             })
-            .collect::<Vec<_>>();
-        if !snapshots
-            .iter()
-            .any(|(endpoint_id, _, _)| *endpoint_id == self.active_endpoint_id)
-        {
-            snapshots.push((
-                self.active_endpoint_id.clone(),
+            .chain((!active_listed).then_some((
+                &self.active_endpoint_id,
                 self.snapshot.as_deref(),
                 true,
-            ));
+            )))
+    }
+
+    fn view_key(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        snapshot: Option<&ClientShellSnapshot>,
+        online: bool,
+    ) -> (usize, u64, bool, bool) {
+        let (snapshot, revision) = snapshot.map_or((0, 0), snapshot_key);
+        (
+            snapshot,
+            revision,
+            online,
+            *endpoint_id == self.active_endpoint_id,
+        )
+    }
+
+    /// The cached view still describes the current snapshots.
+    fn filter_inputs_unchanged(&self, keys: &[ViewKey]) -> bool {
+        let mut count = 0;
+        for (endpoint_id, snapshot, online) in self.filter_snapshots() {
+            let Some(key) = keys.get(count) else {
+                return false;
+            };
+            let (snapshot, revision, online, active) = self.view_key(endpoint_id, snapshot, online);
+            if key.endpoint_id != *endpoint_id
+                || key.snapshot != snapshot
+                || key.revision != revision
+                || key.online != online
+                || key.active != active
+            {
+                return false;
+            }
+            count += 1;
         }
-        snapshots
+        count == keys.len()
     }
 
     /// Rebuilds the cached visible set when its inputs changed. Called before each
@@ -303,34 +352,35 @@ impl ClientShellState {
             return;
         }
         let stale_after_ms = self.config.filter_stale_after_ms;
-        let snapshots = self.filter_snapshots();
-        let keys = snapshots
-            .iter()
-            .map(|(endpoint_id, snapshot, online)| {
-                let (snapshot, revision) = snapshot.map_or((0, 0), snapshot_key);
-                ViewKey {
-                    endpoint_id: endpoint_id.clone(),
-                    snapshot,
-                    revision,
-                    online: *online,
-                    active: *endpoint_id == self.active_endpoint_id,
-                }
-            })
-            .collect::<Vec<_>>();
         let generation = self.sidebar_filter.generation;
-        let previous_generation = self
+        let previous = self
             .sidebar_filter
             .view
             .as_ref()
-            .map(|view| view.generation);
+            .map(|view| (view.generation, view.valid_until_ms));
         if self.sidebar_filter.view.as_ref().is_some_and(|view| {
             view.generation == generation
                 && view.stale_after_ms == stale_after_ms
-                && view.keys == keys
                 && view.valid_until_ms.is_none_or(|until| now_ms < until)
+                && self.filter_inputs_unchanged(&view.keys)
         }) {
             return;
         }
+        let snapshots = self.filter_snapshots().collect::<Vec<_>>();
+        let keys = snapshots
+            .iter()
+            .map(|(endpoint_id, snapshot, online)| {
+                let (snapshot, revision, online, active) =
+                    self.view_key(endpoint_id, *snapshot, *online);
+                ViewKey {
+                    endpoint_id: (*endpoint_id).clone(),
+                    snapshot,
+                    revision,
+                    online,
+                    active,
+                }
+            })
+            .collect::<Vec<_>>();
         let workspace_filter = self.sidebar_filter.workspace_filter();
         let filtering = workspace_filter.is_active();
         let mut view = FilterView {
@@ -360,7 +410,7 @@ impl ClientShellState {
                             .map(|workspace| workspace.workspace_id.clone()),
                     );
                 }
-                view.endpoints.insert(endpoint_id.clone(), endpoint_view);
+                view.endpoints.insert((*endpoint_id).clone(), endpoint_view);
                 continue;
             }
             build_endpoint_view(
@@ -368,14 +418,15 @@ impl ClientShellState {
                 &workspace_filter,
                 stale_after_ms,
                 now_ms,
-                *endpoint_id == self.active_endpoint_id,
+                **endpoint_id == self.active_endpoint_id,
                 &mut endpoint_view,
                 &mut view,
             );
-            view.endpoints.insert(endpoint_id.clone(), endpoint_view);
+            view.endpoints.insert((*endpoint_id).clone(), endpoint_view);
         }
         view.keys = keys;
-        if previous_generation != Some(generation) {
+        let valid_until_ms = view.valid_until_ms;
+        if previous.map(|(generation, _)| generation) != Some(generation) {
             // Counts only: the search text is never logged.
             tracing::debug!(
                 visible = view.visible_count,
@@ -385,10 +436,40 @@ impl ClientShellState {
             );
         }
         self.sidebar_filter.view = Some(view);
+        if previous.map(|(_, until)| until) != Some(valid_until_ms) {
+            // The repaint timer recomputes its wake-up with the new cutoff.
+            self.sidebar_label_deadline = None;
+        }
         #[cfg(test)]
         {
             self.sidebar_filter.builds += 1;
         }
+    }
+
+    /// Gives the text field (or a chip) focus. Navigate, resize and prefix modes end
+    /// first, so their bindings cannot run on keys typed into the field.
+    fn focus_sidebar_filter(&mut self, focus: FilterFocus) {
+        if matches!(
+            self.mode,
+            ClientShellMode::Navigate | ClientShellMode::Resize | ClientShellMode::Prefix
+        ) {
+            self.mode = self.copy_or_terminal_mode();
+            self.navigate_workspace_id = None;
+        }
+        self.sidebar_filter.focus = Some(focus);
+    }
+
+    /// True when the next key belongs to the focused filter row. A row that cannot be
+    /// drawn (mobile layout, compact sidebar) gives focus back instead of eating keys.
+    pub(super) fn sidebar_filter_takes_keys(&mut self) -> bool {
+        if self.sidebar_filter.focus.is_none() || self.mode == ClientShellMode::Prefix {
+            return false;
+        }
+        if self.mobile_layout_active() || self.sidebar_collapsed {
+            self.sidebar_filter.blur();
+            return false;
+        }
+        true
     }
 
     fn sidebar_filter_edited(&mut self, outcome: &mut ClientShellInput) {
@@ -411,7 +492,7 @@ impl ClientShellState {
             outcome.resize = true;
         }
         self.sidebar_filter.open = true;
-        self.sidebar_filter.focus = Some(FilterFocus::Text);
+        self.focus_sidebar_filter(FilterFocus::Text);
         self.sidebar_filter_edited(outcome);
     }
 
@@ -554,12 +635,12 @@ impl ClientShellState {
                 .chips()
                 .iter()
                 .position(|candidate| *candidate == chip);
-            self.sidebar_filter.focus = Some(position.map_or(FilterFocus::Text, FilterFocus::Chip));
+            self.focus_sidebar_filter(position.map_or(FilterFocus::Text, FilterFocus::Chip));
             self.sidebar_filter_edited(outcome);
             return true;
         }
         if super::contains(self.hits.sidebar_filter_row, point) {
-            self.sidebar_filter.focus = Some(FilterFocus::Text);
+            self.focus_sidebar_filter(FilterFocus::Text);
             outcome.repaint = true;
             return true;
         }
@@ -638,13 +719,16 @@ fn build_endpoint_view(
         view.visible_count += snapshot.workspaces.len();
         return;
     }
-    // A worktree group's parent row stays while any member matches.
+    // A worktree group's parent row stays while a linked member matches. Same rule as
+    // the renderer: a group needs a linked worktree, so primaries that only share a
+    // repository key are separate rows and each is counted on its own.
     let matched_groups = snapshot
         .workspaces
         .iter()
         .zip(&matched)
         .filter(|(_, matched)| **matched)
         .filter_map(|(workspace, _)| workspace.worktree.as_ref())
+        .filter(|worktree| worktree.is_linked_worktree)
         .map(|worktree| worktree.key.as_str())
         .collect::<HashSet<_>>();
     for (workspace, matched) in snapshot.workspaces.iter().zip(matched) {
@@ -897,18 +981,29 @@ pub(super) fn render_rows(
 }
 
 /// The body text shown when no space matches; two lines when the sidebar is narrow.
-pub(super) fn render_no_matches(buffer: &mut Buffer, body: Rect, palette: &Palette) {
+/// "esc to reset" appears only while the row has focus, the only time Esc clears it.
+pub(super) fn render_no_matches(
+    buffer: &mut Buffer,
+    body: Rect,
+    filter: &SidebarFilter,
+    palette: &Palette,
+) {
     if body.is_empty() {
         return;
     }
+    let text = if filter.focus.is_some() {
+        NO_MATCHES_FOCUSED
+    } else {
+        NO_MATCHES
+    };
     let width = body.width.saturating_sub(1);
     let style = Style::default().fg(palette.overlay0);
     let x = body.x.saturating_add(1);
-    if display_width(NO_MATCHES) <= width || body.height < 2 {
-        put_text(buffer, x, body.y, width, NO_MATCHES, style);
+    if display_width(text) <= width || body.height < 2 {
+        put_text(buffer, x, body.y, width, text, style);
         return;
     }
-    let (first, second) = NO_MATCHES.split_once(" · ").unwrap_or((NO_MATCHES, ""));
+    let (first, second) = text.split_once(" · ").unwrap_or((text, ""));
     put_text(buffer, x, body.y, width, first, style);
     put_text(buffer, x, body.y.saturating_add(1), width, second, style);
 }

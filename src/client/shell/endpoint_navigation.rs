@@ -116,35 +116,53 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
         ) {
+            // Fork (0.3.5): walk the rows the sidebar draws. Expanded: the same rows as
+            // the federated sidebar (collapsed machines and groups, filter). Compact: every
+            // space of each open machine, filter applied. Mobile keeps the full list.
             let filter = self.applied_sidebar_filter();
+            let mobile = self.mobile_layout_active();
+            let empty_collapsed_groups = HashSet::new();
             let workspaces = self
                 .endpoints
                 .iter()
                 .filter(|endpoint| endpoint.status == ClientEndpointStatus::Online)
                 .flat_map(|endpoint| {
-                    endpoint
-                        .snapshot
-                        .as_deref()
-                        .map_or_else(Vec::new, |snapshot| {
-                            render::workspace_entries(snapshot, &HashSet::new())
-                                .into_iter()
-                                .filter_map(|entry| {
-                                    snapshot.workspaces.get(entry.index).map(|workspace| {
-                                        (
-                                            endpoint.endpoint_id.clone(),
-                                            workspace.workspace_id.clone(),
-                                        )
-                                    })
+                    let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                        return Vec::new();
+                    };
+                    let view = filter.and_then(|filter| filter.view_for(&endpoint.endpoint_id));
+                    let entries = if mobile {
+                        render::workspace_entries(snapshot, &empty_collapsed_groups)
+                    } else if self.sidebar_collapsed {
+                        if self.collapsed_endpoints.contains(&endpoint.endpoint_id) {
+                            Vec::new()
+                        } else {
+                            let mut entries = (0..snapshot.workspaces.len())
+                                .map(|index| WorkspaceEntry {
+                                    index,
+                                    indented: false,
+                                    last_child: false,
                                 })
-                                .filter(|(endpoint_id, workspace_id)| {
-                                    !Self::workspace_hidden_by_filter(
-                                        filter,
-                                        endpoint_id,
-                                        workspace_id,
-                                    )
-                                })
-                                .collect()
+                                .collect();
+                            super::sidebar_filter::retain_visible(&mut entries, snapshot, view);
+                            entries
+                        }
+                    } else {
+                        super::endpoint_sidebar::endpoint_workspace_rows(
+                            endpoint,
+                            &self.collapsed_endpoints,
+                            self.collapsed_groups_for_endpoint(&endpoint.endpoint_id),
+                            view,
+                        )
+                    };
+                    entries
+                        .into_iter()
+                        .filter_map(|entry| {
+                            snapshot.workspaces.get(entry.index).map(|workspace| {
+                                (endpoint.endpoint_id.clone(), workspace.workspace_id.clone())
+                            })
                         })
+                        .collect()
                 })
                 .collect::<Vec<_>>();
             if workspaces.is_empty() {
