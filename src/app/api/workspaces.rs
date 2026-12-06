@@ -71,8 +71,17 @@ impl App {
                 crate::api::schema::WorkspaceActivityFilter::Stale => filter::ActivityGroup::Stale,
             }),
         };
-        let agent_infos = self.collect_agent_infos();
-        let activity_facts = self.supervisor_activity_facts();
+        if !workspace_filter.is_active() {
+            // Nothing narrows the list: answer exactly as workspace.list does.
+            return self.handle_workspace_list(id);
+        }
+        // Collect only what the requested dimensions read. The directory is the
+        // workspace's server-side active tab; a TUI sidebar searches the tab that client
+        // shows, so the two can differ while clients look at different tabs.
+        let needs_text = !workspace_filter.text.is_empty();
+        let needs_activity = workspace_filter.activity.is_some();
+        let needs_agents = needs_activity || !agents.is_empty() || other_agents;
+        let activity_facts = needs_activity.then(|| self.supervisor_activity_facts());
         let now_ms = crate::supervisor::now_ms();
         let workspaces = self
             .state
@@ -81,34 +90,67 @@ impl App {
             .enumerate()
             .filter_map(|(ws_idx, workspace)| {
                 let info = self.workspace_info(ws_idx);
-                let activity = self.workspace_activity(ws_idx, &activity_facts);
-                let branch = workspace.branch();
-                let cwd = self
-                    .resolved_new_workspace_cwd_from_tab(ws_idx, Some(workspace.active_tab))
-                    .display()
-                    .to_string();
-                let panes = agent_infos
-                    .iter()
-                    .filter(|agent| agent.workspace_id == info.workspace_id)
-                    .map(|agent| filter::PaneAgentFact {
-                        status: agent.agent_status,
-                        agent: agent.agent.as_deref(),
-                        background_jobs: agent.tokens.get("background_jobs").map(String::as_str),
+                let branch = needs_text.then(|| workspace.branch()).flatten();
+                let cwd = if needs_text {
+                    self.resolved_new_workspace_cwd_from_tab(ws_idx, Some(workspace.active_tab))
+                        .display()
+                        .to_string()
+                } else {
+                    String::new()
+                };
+                let (last_activity_ms, open_questions) =
+                    activity_facts.as_ref().map_or((None, 0), |facts| {
+                        let activity = self.workspace_activity(ws_idx, facts);
+                        (activity.last_activity_ms, activity.open_questions)
                     });
+                let panes = if needs_agents {
+                    self.workspace_agent_facts(ws_idx)
+                } else {
+                    Vec::new()
+                };
                 let facts = filter::WorkspaceFacts {
                     label: &info.label,
                     cwd: &cwd,
                     branch: branch.as_deref(),
-                    idle_ms: activity
-                        .last_activity_ms
-                        .map(|last| now_ms.saturating_sub(last)),
+                    idle_ms: last_activity_ms.map(|last| now_ms.saturating_sub(last)),
                     ..filter::WorkspaceFacts::default()
                 }
-                .with_panes(info.agent_status, activity.open_questions, panes);
+                .with_panes(info.agent_status, open_questions, panes);
                 filter::matches(&facts, &workspace_filter, stale_after_ms).then_some(info)
             })
             .collect::<Vec<_>>();
         encode_success(id, ResponseResult::WorkspaceList { workspaces })
+    }
+
+    /// The agent panes of one workspace as the filter sees them: status, agent label
+    /// and the `background_jobs` token. The same values `agent.list` reports, read
+    /// straight from terminal state, with no directory or process lookups.
+    fn workspace_agent_facts(
+        &self,
+        ws_idx: usize,
+    ) -> Vec<crate::workspace_filter::PaneAgentFact<'_>> {
+        let Some(workspace) = self.state.workspaces.get(ws_idx) else {
+            return Vec::new();
+        };
+        workspace
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.layout.pane_ids())
+            .filter_map(|pane_id| {
+                let pane = workspace.pane_state(pane_id)?;
+                let terminal = self.state.terminals.get(&pane.attached_terminal_id)?;
+                terminal
+                    .is_agent_terminal()
+                    .then(|| crate::workspace_filter::PaneAgentFact {
+                        status: super::super::api_helpers::pane_agent_status(
+                            terminal.state,
+                            pane.seen,
+                        ),
+                        agent: terminal.effective_agent_label(),
+                        background_jobs: terminal.metadata_tokens.get("background_jobs"),
+                    })
+            })
+            .collect()
     }
 
     pub(super) fn handle_workspace_get(&mut self, id: String, target: WorkspaceTarget) -> String {
@@ -1321,6 +1363,72 @@ mod tests {
             search(&mut app, serde_json::json!({"activity": "active"})),
             Ok(Vec::new())
         );
+    }
+
+    #[test]
+    fn an_empty_workspace_search_is_the_plain_list_response() {
+        let mut app = search_app();
+        let list = app.handle_workspace_list("same".into());
+        for params in [serde_json::json!({}), serde_json::json!({"agents": []})] {
+            let request = serde_json::json!({
+                "id": "same",
+                "method": "workspace.search",
+                "params": params,
+            });
+            let search = app.handle_api_request(serde_json::from_value(request).unwrap());
+            assert_eq!(search, list);
+        }
+    }
+
+    #[test]
+    fn workspace_search_reads_agent_facts_from_terminal_state() {
+        let mut app = search_app();
+        app.state.ensure_test_terminals();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0]
+            .pane_state(pane_id)
+            .unwrap()
+            .attached_terminal_id
+            .clone();
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_detected_state(
+                Some(crate::detect::Agent::Claude),
+                crate::detect::AgentState::Working,
+            );
+        let billing = Ok(vec!["billing-api".to_owned()]);
+        assert_eq!(
+            search(&mut app, serde_json::json!({"agents": ["claude"]})),
+            billing
+        );
+        assert_eq!(
+            search(&mut app, serde_json::json!({"activity": "active"})),
+            billing
+        );
+        assert_eq!(
+            search(&mut app, serde_json::json!({"agents": ["codex", "other"]})),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            search(
+                &mut app,
+                serde_json::json!({"text": "billing", "agents": ["claude"]})
+            ),
+            billing
+        );
+    }
+
+    #[test]
+    fn workspace_search_rejects_a_query_with_no_words() {
+        let mut app = search_app();
+        for text in ["\napi\t", "\u{200b}"] {
+            let Err((code, _)) = search(&mut app, serde_json::json!({ "text": text })) else {
+                panic!("{text:?} must be rejected");
+            };
+            assert_eq!(code, "invalid_request");
+        }
     }
 
     #[test]
