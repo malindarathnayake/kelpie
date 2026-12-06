@@ -617,18 +617,22 @@ mod fallback;
 pub use fallback::*;
 
 /// Fork ("restart agents"): true when the pane's root process `root_name` is a shell and
-/// the agent at `agent_pid` runs in its own job, so the shell takes the prompt back when
-/// the agent exits. False for `exec claude`, where the agent is the root process and its
-/// exit closes the pane.
+/// the agent at `agent_pid` runs in its own job, started by that root shell
+/// (`job_leader_parent`, the parent of the job's leader, is the root), so the root shell
+/// takes the prompt back when the agent exits and the relaunch finds it free. False for
+/// `exec claude`, where the agent is the root process and its exit closes the pane, and
+/// for an agent started from a nested shell, which would hold the prompt instead.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn shell_outlives_agent_job(
     child_pid: u32,
     root_name: &str,
     agent_pid: u32,
+    job_leader_parent: Option<u32>,
     job: &ForegroundJob,
 ) -> bool {
     agent_pid != child_pid
         && job.process_group_id != child_pid
+        && job_leader_parent == Some(child_pid)
         && job.processes.iter().any(|process| process.pid == agent_pid)
         && is_pane_shell_process_name(root_name)
 }
@@ -849,6 +853,40 @@ fn child_exit_classification_only_checkpoints_interruptions() {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn restart_needs_the_agent_job_started_by_the_root_shell() {
+        let process = |pid: u32, name: &str| ForegroundProcess {
+            pid,
+            name: name.into(),
+            argv0: None,
+            argv: None,
+            cmdline: None,
+        };
+        let job = ForegroundJob {
+            process_group_id: 200,
+            processes: vec![process(200, "claude")],
+        };
+        // zsh (100) started claude's job: zsh takes the prompt back.
+        assert!(shell_outlives_agent_job(100, "zsh", 200, Some(100), &job));
+        // zsh -> bash (150) -> claude: bash would hold the prompt, not the root zsh.
+        assert!(!shell_outlives_agent_job(100, "zsh", 200, Some(150), &job));
+        // The job leader is gone: cannot tell.
+        assert!(!shell_outlives_agent_job(100, "zsh", 200, None, &job));
+        // `exec claude`: the agent is the root process.
+        let root_job = ForegroundJob {
+            process_group_id: 100,
+            processes: vec![process(100, "claude")],
+        };
+        assert!(!shell_outlives_agent_job(
+            100,
+            "claude",
+            100,
+            Some(1),
+            &root_job
+        ));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -357,8 +357,10 @@ pub(crate) fn pane_shell_outlives_agent(child_pid: u32, agent_pid: u32) -> bool 
     let Some((root_name, _)) = process_name_and_parent(child_pid) else {
         return false;
     };
-    foreground_job(child_pid)
-        .is_some_and(|job| super::shell_outlives_agent_job(child_pid, &root_name, agent_pid, &job))
+    foreground_job(child_pid).is_some_and(|job| {
+        let leader_parent = process_name_and_parent(job.process_group_id).map(|(_, parent)| parent);
+        super::shell_outlives_agent_job(child_pid, &root_name, agent_pid, leader_parent, &job)
+    })
 }
 
 pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
