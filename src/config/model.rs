@@ -295,6 +295,12 @@ pub struct SessionConfig {
     pub resume_agents_on_restore: bool,
     /// Milliseconds between automatic agent restores. Zero disables spacing.
     pub startup_per_agent_delay_ms: u32,
+    /// "Restart agents": milliseconds between one pane's relaunch and the next pane's
+    /// exit. Default: 1500; at most 60000.
+    pub restart_stagger_ms: u32,
+    /// "Restart agents": milliseconds an agent has to leave after its exit command
+    /// before the pane is reported `exit_timeout`. Default: 10000; 1000 to 120000.
+    pub restart_exit_timeout_ms: u32,
 }
 
 impl Default for SessionConfig {
@@ -302,6 +308,8 @@ impl Default for SessionConfig {
         Self {
             resume_agents_on_restore: true,
             startup_per_agent_delay_ms: 100,
+            restart_stagger_ms: 1500,
+            restart_exit_timeout_ms: 10_000,
         }
     }
 }

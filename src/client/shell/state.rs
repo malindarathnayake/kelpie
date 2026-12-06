@@ -174,6 +174,8 @@ pub(super) struct ShellHitMap {
     pub(super) release_notes_max_scroll: usize,
     /// Fork (Q1): close-stale dialog rows as `(rect, row index, is "also terminate")`.
     pub(super) close_stale_rows: Vec<(Rect, usize, bool)>,
+    /// Fork: restart agents dialog rows as `(rect, row index)`.
+    pub(super) agent_restart_rows: Vec<(Rect, usize)>,
 }
 
 #[derive(Clone)]

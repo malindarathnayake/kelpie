@@ -35,6 +35,7 @@ fn plan_document() -> PlanDocument {
             ],
             run: None,
         },
+        plan_id: Some(41),
         notice: None,
     }
 }
@@ -105,7 +106,32 @@ fn dialog_asks_for_the_plan_and_sends_only_ticked_restartable_panes() {
     assert_eq!(runs.len(), 1);
     let run = RunRequest::parse(&runs[0]).expect("run request");
     assert_eq!(run.pane_ids, vec!["w1:p1"]);
+    assert_eq!(
+        run.plan_id,
+        Some(41),
+        "the confirm names the plan it was shown"
+    );
     assert!(sent.actions.is_empty());
+
+    // The plan is used: a second confirm reloads it instead of sending a run.
+    state.receive_agent_restart(
+        &ClientEndpointId::Local,
+        PlanDocument {
+            plan: AgentRestartPlan {
+                pane_cap: 32,
+                panes: Vec::new(),
+                run: None,
+            },
+            plan_id: None,
+            notice: Some("plan_stale".into()),
+        },
+    );
+    let again = state.handle_input_bytes(b"\r");
+    assert!(controls(&again, crate::protocol::agent_restart::RUN_KIND).is_empty());
+    assert_eq!(
+        controls(&again, crate::protocol::agent_restart::PLAN_REQUEST_KIND).len(),
+        1
+    );
 }
 
 #[test]
@@ -137,6 +163,7 @@ fn finished_run_is_reported_once_after_the_dialog_closed() {
             outcome: AgentRestartOutcome::Restarted,
             reason: Some(AgentRestartReason::Verified),
             error_code: None,
+            exit_submit_id: Some("restart-1-0-exit".into()),
             resume_submit_id: Some("restart-1-0-resume".into()),
         }],
     };
@@ -146,6 +173,7 @@ fn finished_run_is_reported_once_after_the_dialog_closed() {
             panes: Vec::new(),
             run: Some(run),
         },
+        plan_id: None,
         notice: None,
     };
     assert!(state.receive_agent_restart(&ClientEndpointId::Local, document.clone()));
@@ -177,5 +205,119 @@ fn global_menu_opens_the_restart_dialog() {
     assert_eq!(
         controls(&outcome, crate::protocol::agent_restart::PLAN_REQUEST_KIND).len(),
         1
+    );
+}
+
+fn dialog(
+    state: &ClientShellState,
+) -> &crate::client::shell::agent_restart::ClientAgentRestartOverlay {
+    let Some(ClientShellOverlay::AgentRestart(dialog)) = state.overlay.as_ref() else {
+        panic!("restart dialog open");
+    };
+    dialog
+}
+
+#[test]
+fn ticks_stop_at_the_pane_cap_and_unticked_rows_do_not_count() {
+    // M6: the cap applies to the selection; preselection and ticking stop at it.
+    let (mut state, _) = open_dialog();
+    let mut panes: Vec<_> = (0..3)
+        .map(|i| pane(&format!("w1:p{i}"), "codex", None))
+        .collect();
+    panes.extend((3..6).map(|i| pane(&format!("w1:p{i}"), "claude", None)));
+    state.receive_agent_restart(
+        &ClientEndpointId::Local,
+        PlanDocument {
+            plan: AgentRestartPlan {
+                pane_cap: 2,
+                panes,
+                run: None,
+            },
+            plan_id: Some(1),
+            notice: None,
+        },
+    );
+    assert_eq!(dialog(&state).ticked_pane_ids(), vec!["w1:p3", "w1:p4"]);
+    // Ticking a third refuses; unticking one frees a slot for a codex row.
+    state.handle_input_bytes(b" ");
+    assert!(dialog(&state)
+        .notice
+        .as_deref()
+        .is_some_and(|notice| notice.contains("At most 2")));
+    state.handle_input_bytes(b"jjj ");
+    state.handle_input_bytes(b"kkk ");
+    assert_eq!(dialog(&state).ticked_pane_ids(), vec!["w1:p0", "w1:p4"]);
+}
+
+#[test]
+fn an_unanswered_plan_request_ends_as_not_supported() {
+    // M8: an older server ignores the plan control.
+    let (mut state, _) = open_dialog();
+    let now = std::time::Instant::now();
+    assert!(!state.tick_agent_restart(now));
+    assert!(dialog(&state).loading);
+    assert!(state.tick_agent_restart(now + std::time::Duration::from_secs(6)));
+    assert!(!dialog(&state).loading);
+    assert!(dialog(&state)
+        .notice
+        .as_deref()
+        .is_some_and(|notice| notice.contains("does not support")));
+    // Nothing is sent from a dialog without a plan.
+    let sent = state.handle_input_bytes(b"\r");
+    assert!(controls(&sent, crate::protocol::agent_restart::RUN_KIND).is_empty());
+}
+
+#[test]
+fn rows_tick_with_the_mouse() {
+    // L3: clicking a row toggles its tick.
+    let (mut state, _) = open_dialog();
+    state.receive_agent_restart(&ClientEndpointId::Local, plan_document());
+    state.compose(106, 30).expect("dialog");
+    let (rect, _) = state
+        .hits
+        .agent_restart_rows
+        .iter()
+        .find(|(_, index)| *index == 1)
+        .copied()
+        .expect("codex row hit area");
+    let mut outcome = ClientShellInput::default();
+    state.handle_mouse(
+        crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: rect.x + 1,
+            row: rect.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        },
+        &mut outcome,
+    );
+    assert!(state.overlay.is_some(), "a row click keeps the dialog open");
+    assert_eq!(dialog(&state).ticked_pane_ids(), vec!["w1:p1", "w1:p2"]);
+}
+
+#[test]
+fn rows_show_current_eligibility_and_the_last_run_apart() {
+    // L2: a pane restarted by the last run that is busy now reads busy, with the old
+    // result labelled as such.
+    let (mut state, _) = open_dialog();
+    let mut document = plan_document();
+    document.plan.run = Some(AgentRestartRunReport {
+        active: false,
+        started_at_ms: 5,
+        finished_at_ms: Some(9),
+        panes: vec![AgentRestartRunPane {
+            pane_id: "w1:p3".into(),
+            agent: "claude".into(),
+            outcome: AgentRestartOutcome::Restarted,
+            reason: Some(AgentRestartReason::Verified),
+            error_code: None,
+            exit_submit_id: None,
+            resume_submit_id: None,
+        }],
+    });
+    state.receive_agent_restart(&ClientEndpointId::Local, document);
+    let row = dialog(&state).rows[2].clone();
+    assert_eq!(
+        dialog(&state).row_status(&row),
+        "skip · busy (last run: restarted · resumed)"
     );
 }

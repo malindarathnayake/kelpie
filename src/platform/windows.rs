@@ -1907,6 +1907,65 @@ pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
     available_pane_shell_from_snapshot(child_pid, &snapshot)
 }
 
+/// Fork ("restart agents"): true when the pane's root process is a shell that will pass
+/// `available_pane_shell` once the agent at `agent_pid` and its children have exited.
+pub(crate) fn pane_shell_outlives_agent(child_pid: u32, agent_pid: u32) -> bool {
+    let snapshot = ProcessSnapshot::new(snapshot_processes());
+    pane_shell_outlives_agent_in_snapshot(child_pid, agent_pid, &snapshot)
+}
+
+/// The root is a shell; the agent descends from it, not through another shell (a shell
+/// shim's real shell would outlive the agent); `cmd` between them is the launcher of an
+/// npm `.cmd` shim and exits with the agent. Every other descendant of the root belongs
+/// to the agent, so nothing is left beside the shell afterwards.
+fn pane_shell_outlives_agent_in_snapshot(
+    child_pid: u32,
+    agent_pid: u32,
+    snapshot: &ProcessSnapshot,
+) -> bool {
+    let Some(root) = snapshot.entry(child_pid) else {
+        return false;
+    };
+    if agent_pid == child_pid || !super::is_pane_shell_process_name(&root.name) {
+        return false;
+    }
+    // Walk from the agent up to the root; bounded against parent-pid cycles.
+    let mut chain = vec![agent_pid];
+    let mut pid = agent_pid;
+    loop {
+        let Some(entry) = snapshot.entry(pid) else {
+            return false;
+        };
+        if entry.parent_pid == child_pid {
+            break;
+        }
+        if chain.len() > 64 || chain.contains(&entry.parent_pid) {
+            return false;
+        }
+        pid = entry.parent_pid;
+        let Some(parent) = snapshot.entry(pid) else {
+            return false;
+        };
+        if super::is_pane_shell_process_name(&parent.name)
+            && !parent
+                .name
+                .to_ascii_lowercase()
+                .trim_end_matches(".exe")
+                .eq("cmd")
+        {
+            return false;
+        }
+        chain.push(pid);
+    }
+    let agent_subtree = descendant_entries(agent_pid, snapshot)
+        .into_iter()
+        .map(|entry| entry.pid)
+        .collect::<HashSet<_>>();
+    descendant_entries(child_pid, snapshot)
+        .into_iter()
+        .all(|entry| chain.contains(&entry.pid) || agent_subtree.contains(&entry.pid))
+}
+
 fn available_pane_shell_from_snapshot(
     child_pid: u32,
     snapshot: &ProcessSnapshot,
@@ -5587,6 +5646,66 @@ mod tests {
 
         assert_eq!(job.process_group_id, 10);
         assert_eq!(job.processes[0].name, "powershell.exe");
+    }
+
+    #[test]
+    fn restart_needs_a_root_shell_that_outlives_the_agent() {
+        let check = |entries: Vec<super::WindowsProcessEntry>, agent: u32| {
+            super::pane_shell_outlives_agent_in_snapshot(
+                10,
+                agent,
+                &super::ProcessSnapshot::new(entries),
+            )
+        };
+        // Shell -> agent (with its own children): the shell remains.
+        assert!(check(
+            vec![
+                test_entry(10, 1, "pwsh.exe", &["pwsh.exe"]),
+                test_entry(20, 10, "claude.exe", &["claude.exe"]),
+                test_entry(30, 20, "node.exe", &["node.exe", "mcp"]),
+            ],
+            20
+        ));
+        // npm shim: shell -> cmd -> node.
+        assert!(check(
+            vec![
+                test_entry(10, 1, "pwsh.exe", &["pwsh.exe"]),
+                test_entry(20, 10, "cmd.exe", &["cmd.exe", "/c", "claude.cmd"]),
+                test_entry(30, 20, "node.exe", &["node.exe", "claude"]),
+            ],
+            30
+        ));
+        // The agent is the pane's root process: its exit closes the pane.
+        assert!(!check(
+            vec![test_entry(10, 1, "claude.exe", &["claude.exe"])],
+            10
+        ));
+        // Shell shim: the real shell between root and agent would outlive the agent.
+        assert!(!check(
+            vec![
+                test_entry(10, 1, "bash.exe", &["bash.exe"]),
+                test_entry(20, 10, "bash.exe", &["bash.exe", "--login"]),
+                test_entry(30, 20, "claude.exe", &["claude.exe"]),
+            ],
+            30
+        ));
+        // Another job of the shell would still be there.
+        assert!(!check(
+            vec![
+                test_entry(10, 1, "pwsh.exe", &["pwsh.exe"]),
+                test_entry(20, 10, "claude.exe", &["claude.exe"]),
+                test_entry(40, 10, "python.exe", &["python.exe", "serve.py"]),
+            ],
+            20
+        ));
+        // Root is not a shell.
+        assert!(!check(
+            vec![
+                test_entry(10, 1, "vim.exe", &["vim.exe"]),
+                test_entry(20, 10, "claude.exe", &["claude.exe"]),
+            ],
+            20
+        ));
     }
 
     #[test]

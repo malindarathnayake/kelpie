@@ -10,7 +10,7 @@ mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
-pub(crate) use api::restart::parse_restart_agents;
+pub(crate) use api::restart::{parse_restart_agents, RestartStartError};
 mod api;
 #[cfg(test)]
 pub(crate) use api::test_support::exiting_test_command;
@@ -616,6 +616,7 @@ impl App {
                 }
                 supervisor
             },
+            restart_tracking: false,
         };
 
         state.terminals = restored_terminals;
@@ -692,7 +693,10 @@ impl App {
             loaded_host_cursor: config.ui.host_cursor,
             agent_metadata_deadline: None,
             pending_agent_resume_deadline: None,
-            agent_restart: api::restart::AgentRestartState::default(),
+            agent_restart: api::restart::AgentRestartState::new(
+                config.session.restart_stagger_ms,
+                config.session.restart_exit_timeout_ms,
+            ),
             pending_host_appearance_deadline: None,
             pane_host_appearance: None,
             startup_per_agent_delay: Duration::from_millis(
@@ -975,6 +979,12 @@ impl App {
             }
         }
 
+        if !invalid_section("session") {
+            self.set_agent_restart_timings(
+                config.session.restart_stagger_ms,
+                config.session.restart_exit_timeout_ms,
+            );
+        }
         if !invalid_section("session")
             && Duration::from_millis(config.session.startup_per_agent_delay_ms.into())
                 != self.startup_per_agent_delay

@@ -35,6 +35,8 @@ pub(crate) struct OverlayRender {
     pub(crate) release_notes_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(crate) release_notes_max_scroll: usize,
     pub(crate) close_stale_rows: Vec<(Rect, usize, bool)>,
+    /// Fork: restart agents dialog rows as `(rect, row index)`.
+    pub(crate) agent_restart_rows: Vec<(Rect, usize)>,
     pub(crate) cursor: Option<crate::protocol::CursorState>,
 }
 

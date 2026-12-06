@@ -1180,9 +1180,18 @@ pub struct AppState {
     pub(crate) terminal_runtime_shutdowns: Vec<crate::terminal::TerminalId>,
     /// Fork-only supervisor facts registry (per-pane generation and lineage).
     pub(crate) supervisor: crate::supervisor::SupervisorState,
+    /// Fork: "restart agents" needs the registry's generation fence and resume evidence
+    /// while a run (or its resume evidence) is open, even with supervisor mode off.
+    pub(crate) restart_tracking: bool,
 }
 
 impl AppState {
+    /// True when terminal mutations feed the supervisor registry: supervisor mode, or an
+    /// open "restart agents" run.
+    pub(crate) fn supervisor_tracking(&self) -> bool {
+        self.restart_tracking || crate::supervisor::enabled()
+    }
+
     pub(crate) fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
     }
@@ -1413,6 +1422,7 @@ impl AppState {
             session_dirty: false,
             terminal_runtime_shutdowns: Vec::new(),
             supervisor: Default::default(),
+            restart_tracking: false,
         }
     }
 

@@ -1459,6 +1459,14 @@ impl TerminalState {
         self.persisted_agent_session = Some(session);
     }
 
+    /// Fork: the session a managed launch's own arguments named, until the agent's
+    /// integration reports the same session.
+    pub fn managed_agent_launch_session(
+        &self,
+    ) -> Option<&crate::agent_resume::PersistedAgentSession> {
+        self.managed_agent_launch_session.as_ref()
+    }
+
     pub fn set_managed_agent_launch_session(
         &mut self,
         session: crate::agent_resume::PersistedAgentSession,

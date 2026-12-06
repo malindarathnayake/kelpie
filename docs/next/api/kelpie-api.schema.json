@@ -7270,7 +7270,7 @@
           "description": "What a restart would do, pane by pane, plus the current or last run.",
           "properties": {
             "pane_cap": {
-              "description": "Most panes one run restarts; later candidates are skipped with `cap`.",
+              "description": "Most panes one run restarts; the owner selects at most this many.",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
@@ -7415,6 +7415,16 @@
               "type": "string"
             },
             {
+              "const": "session_changed",
+              "description": "The pane hosts a different agent or session than the owner reviewed.",
+              "type": "string"
+            },
+            {
+              "const": "no_shell",
+              "description": "The agent is the pane's root process, or the pane's shell would not take the\nprompt back: exiting would close or strand the pane.",
+              "type": "string"
+            },
+            {
               "const": "owner_input",
               "description": "The owner typed in the pane during its step.",
               "type": "string"
@@ -7459,6 +7469,13 @@
             },
             "error_code": {
               "description": "Rejection code of the exit write or the start path.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "exit_submit_id": {
+              "description": "Receipt of the exit command (`agent.submit_status`).",
               "type": [
                 "string",
                 "null"

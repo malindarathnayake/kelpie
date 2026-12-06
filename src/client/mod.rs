@@ -2510,7 +2510,8 @@ async fn run_client_loop(
                             | shell.tick_host_facts(now)
                             | shell.tick_sidebar_activity(now)
                             | shell.tick_usage(now)
-                            | shell.tick_system_meter(now);
+                            | shell.tick_system_meter(now)
+                            | shell.tick_agent_restart(now);
                         let frame = outcome
                             .repaint
                             .then(|| shell.compose(state.reported_size.0, state.reported_size.1))

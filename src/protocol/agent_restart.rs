@@ -4,7 +4,9 @@
 //! `RUN_KIND`; the server answers both, and reports run progress, with `PLAN_KIND`. The
 //! server accepts these only from an active attached shell client, which is what keeps a
 //! restart owner-only: the JSON API carries no caller identity and offers only the
-//! read-only `agent.restart_plan`. Unknown kinds are ignored by older peers.
+//! read-only `agent.restart_plan`. A run names the `plan_id` the server issued to the same
+//! connection and can touch only that plan's restartable rows. Unknown kinds are ignored
+//! by older peers.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,11 +30,12 @@ pub struct PlanRequest {
     pub agents: Vec<String>,
 }
 
-/// Payload of `RUN_KIND`: restart these panes if they are still eligible.
+/// Payload of `RUN_KIND`: restart these panes of plan `plan_id` if they are still
+/// eligible. A request without a plan id is refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRequest {
     #[serde(default)]
-    pub agents: Vec<String>,
+    pub plan_id: Option<u64>,
     pub pane_ids: Vec<String>,
 }
 
@@ -40,6 +43,9 @@ pub struct RunRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanDocument {
     pub plan: AgentRestartPlan,
+    /// Id of the plan issued to this connection; absent on progress documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<u64>,
     /// Answer to a run request: `started`, or why it did not start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
@@ -70,8 +76,7 @@ impl RunRequest {
             return None;
         }
         let request: Self = serde_json::from_str(data).ok()?;
-        (bounded(&request.agents) && bounded(&request.pane_ids) && !request.pane_ids.is_empty())
-            .then_some(request)
+        (bounded(&request.pane_ids) && !request.pane_ids.is_empty()).then_some(request)
     }
 }
 
@@ -92,10 +97,17 @@ mod tests {
         assert!(PlanRequest::parse(&format!(r#"{{"agents":["{}"]}}"#, "x".repeat(200))).is_none());
         assert!(PlanRequest::parse(&" ".repeat(MAX_REQUEST_BYTES + 1)).is_none());
 
-        let run = RunRequest::parse(r#"{"agents":["claude"],"pane_ids":["w1:p1"]}"#).unwrap();
+        let run = RunRequest::parse(r#"{"plan_id":3,"pane_ids":["w1:p1"]}"#).unwrap();
         assert_eq!(run.pane_ids, vec!["w1:p1".to_string()]);
+        assert_eq!(run.plan_id, Some(3));
+        assert_eq!(
+            RunRequest::parse(r#"{"pane_ids":["w1:p1"]}"#)
+                .unwrap()
+                .plan_id,
+            None
+        );
         assert!(RunRequest::parse(r#"{"pane_ids":[]}"#).is_none());
-        assert!(RunRequest::parse(r#"{"agents":["claude"]}"#).is_none());
+        assert!(RunRequest::parse(r#"{"plan_id":3}"#).is_none());
         let many = (0..=MAX_ITEMS)
             .map(|i| format!("\"w1:p{i}\""))
             .collect::<Vec<_>>()

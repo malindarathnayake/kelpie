@@ -63,14 +63,33 @@ fn restart_server() -> (
     (server, pane_id, input, control)
 }
 
+fn plan_id(documents: &[PlanDocument]) -> u64 {
+    documents
+        .iter()
+        .rev()
+        .find_map(|document| document.plan_id)
+        .expect("an issued plan")
+}
+
+fn live_handoff(server: &mut HeadlessServer) -> String {
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: "handoff".into(),
+            method: api::schema::Method::ServerLiveHandoff(
+                api::schema::ServerLiveHandoffParams::default(),
+            ),
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+    response_rx.recv().unwrap()
+}
+
 #[tokio::test]
 async fn agent_restart_runs_only_from_an_attached_shell() {
     let _reset = SupervisorOverrideReset;
     let (mut server, pane_id, mut input, control) = restart_server();
-    let run = RunRequest {
-        agents: vec!["claude".into()],
-        pane_ids: vec![pane_id.clone()],
-    };
 
     // Not an attached shell client: no plan, no run, nothing written.
     server.handle_server_event(ServerEvent::ClientShellAgentRestartPlan {
@@ -80,14 +99,34 @@ async fn agent_restart_runs_only_from_an_attached_shell() {
     assert!(
         !server.handle_server_event(ServerEvent::ClientShellAgentRestart {
             client_id: 4242,
-            request: run.clone(),
+            request: RunRequest {
+                plan_id: Some(1),
+                pane_ids: vec![pane_id.clone()],
+            },
         })
     );
     assert!(server.app.agent_restart_report().is_none());
     assert!(restart_documents(&control).is_empty());
     assert!(input.try_recv().is_err());
 
-    // The attached shell gets the plan.
+    // An attached shell that was never shown a plan cannot start one (H1).
+    for plan_id in [None, Some(1)] {
+        server.handle_server_event(ServerEvent::ClientShellAgentRestart {
+            client_id: 91,
+            request: RunRequest {
+                plan_id,
+                pane_ids: vec![pane_id.clone()],
+            },
+        });
+        let documents = restart_documents(&control);
+        assert_eq!(
+            documents.last().unwrap().notice.as_deref(),
+            Some("plan_stale")
+        );
+        assert!(server.app.agent_restart_report().is_none());
+    }
+
+    // The attached shell gets the plan, issued to it.
     server.handle_server_event(ServerEvent::ClientShellAgentRestartPlan {
         client_id: 91,
         request: PlanRequest::default(),
@@ -97,6 +136,10 @@ async fn agent_restart_runs_only_from_an_attached_shell() {
     assert_eq!(documents[0].plan.panes.len(), 1);
     assert_eq!(documents[0].plan.panes[0].pane_id, pane_id);
     assert!(documents[0].notice.is_none());
+    let run = RunRequest {
+        plan_id: Some(plan_id(&documents)),
+        pane_ids: vec![pane_id.clone()],
+    };
 
     // A live handoff refuses a run.
     server.handoff_in_progress = true;
@@ -133,5 +176,55 @@ async fn agent_restart_runs_only_from_an_attached_shell() {
         documents.last().unwrap().notice.as_deref(),
         Some("restart_running")
     );
+
+    // M4: a live handoff is refused while the run is active.
+    let response = live_handoff(&mut server);
+    assert!(
+        response.contains("restart agents run is active"),
+        "{response}"
+    );
+    assert!(!server.handoff_in_progress);
+    shutdown_test_runtimes(&mut server);
+}
+
+#[tokio::test]
+async fn a_window_that_opens_the_dialog_during_a_run_sees_its_progress() {
+    // M7: progress goes to every window watching the run, not only the one that started
+    // it (a reconnect is a new connection).
+    let _reset = SupervisorOverrideReset;
+    let (mut server, pane_id, _input, control) = restart_server();
+    server.handle_server_event(ServerEvent::ClientShellAgentRestartPlan {
+        client_id: 91,
+        request: PlanRequest::default(),
+    });
+    let plan_id = plan_id(&restart_documents(&control));
+    server.handle_server_event(ServerEvent::ClientShellAgentRestart {
+        client_id: 91,
+        request: RunRequest {
+            plan_id: Some(plan_id),
+            pane_ids: vec![pane_id],
+        },
+    });
+    assert!(server.app.agent_restart_active());
+    restart_documents(&control);
+    // The first window goes away; a new one opens the dialog.
+    server.handle_server_event(ServerEvent::ClientDisconnected { client_id: 91 });
+    let (second, _render) = connect_test_shell(&mut server, 92, 100, 30);
+    while second.recv_timeout(Duration::from_millis(100)).is_ok() {}
+    server.handle_server_event(ServerEvent::ClientShellAgentRestartPlan {
+        client_id: 92,
+        request: PlanRequest::default(),
+    });
+    let documents = restart_documents(&second);
+    assert!(documents[0].plan.run.as_ref().is_some_and(|run| run.active));
+    // The run times out its exit; the watching window hears about it.
+    let deadline = server.app.agent_restart_deadline().expect("exit deadline");
+    assert!(server.advance_agent_restart(deadline));
+    let documents = restart_documents(&second);
+    let run = documents
+        .last()
+        .and_then(|document| document.plan.run.as_ref())
+        .expect("progress");
+    assert!(!run.active);
     shutdown_test_runtimes(&mut server);
 }

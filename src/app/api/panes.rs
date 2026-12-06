@@ -1291,7 +1291,7 @@ impl App {
         };
 
         // Destination insert succeeded: the move is committed.
-        if crate::supervisor::enabled() {
+        if self.state.supervisor_tracking() {
             self.state.supervisor.bump_generation(
                 moved_pane_id,
                 crate::api::schema::supervisor::GenerationReason::PaneMoved,

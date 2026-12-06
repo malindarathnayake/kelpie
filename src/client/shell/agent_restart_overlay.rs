@@ -1,9 +1,7 @@
 //! Fork: draws the "restart agents" review dialog. State and rules live in `agent_restart`.
 
 use super::*;
-use crate::client::shell::agent_restart::{
-    reason_label, AgentRestartRow, ClientAgentRestartOverlay,
-};
+use crate::client::shell::agent_restart::{AgentRestartRow, ClientAgentRestartOverlay};
 
 const WIDTH: u16 = 78;
 const NAME_COLUMN: usize = 24;
@@ -30,18 +28,13 @@ fn pad(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(width.saturating_sub(used)))
 }
 
-/// One row: tick, workspace, pane, agent, then the plan or run status.
-fn row_text(row: &AgentRestartRow, status: Option<String>) -> String {
+/// One row: tick, workspace, pane, agent, then the status.
+fn row_text(row: &AgentRestartRow, status: String) -> String {
     let tick = match (row.restartable(), row.ticked) {
         (false, _) => "   ",
         (true, true) => "[x]",
         (true, false) => "[ ]",
     };
-    let status = status.unwrap_or_else(|| match row.skip {
-        None if row.delegated => "restart · ends delegation".to_owned(),
-        None => "restart".to_owned(),
-        Some(reason) => format!("skip · {}", reason_label(reason)),
-    });
     format!(
         "{tick} {}{}{}{status}",
         pad(&row.workspace_label, NAME_COLUMN),
@@ -110,6 +103,7 @@ pub(super) fn render_agent_restart_overlay(
         .cursor
         .saturating_sub(visible.saturating_sub(1))
         .min(dialog.rows.len());
+    let mut row_hits = Vec::new();
     for (offset, (index, row)) in dialog
         .rows
         .iter()
@@ -119,6 +113,7 @@ pub(super) fn render_agent_restart_overlay(
         .enumerate()
     {
         let y = body_top + offset as u16;
+        row_hits.push((Rect::new(i.x, y, i.width, 1), index));
         let selected = index == dialog.cursor;
         let row_bg = if selected { p.surface0 } else { p.panel_bg };
         if selected {
@@ -142,7 +137,7 @@ pub(super) fn render_agent_restart_overlay(
             i.x + 2,
             y,
             i.width.saturating_sub(2),
-            &row_text(row, dialog.run_status(&row.pane_id)),
+            &row_text(row, dialog.row_status(row)),
             Style::default().bg(row_bg).fg(fg),
         );
     }
@@ -186,13 +181,14 @@ pub(super) fn render_agent_restart_overlay(
         i.x,
         hint_y,
         i.width,
-        " space tick · r refresh · ↑↓ move · nothing restarts until ↵",
+        " space/click tick · r refresh · ↑↓ move · nothing restarts until ↵",
         dim,
     );
     Some(OverlayRender {
         area: q,
         primary: *ok,
         cancel: *cancel,
+        agent_restart_rows: row_hits,
         ..OverlayRender::default()
     })
 }

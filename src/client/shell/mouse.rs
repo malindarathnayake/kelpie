@@ -1726,6 +1726,12 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
+            if matches!(self.overlay, Some(ClientShellOverlay::AgentRestart(_)))
+                && self.click_agent_restart_row(point)
+            {
+                outcome.repaint = true;
+                return;
+            }
             if super::contains(self.hits.overlay_primary, point) {
                 match self.overlay.as_ref() {
                     Some(ClientShellOverlay::Rename(_)) => self.save_rename_overlay(outcome),

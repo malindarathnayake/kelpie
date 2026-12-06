@@ -352,6 +352,15 @@ pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
     super::available_pane_shell_from_job(child_pid, foreground_job(child_pid)?)
 }
 
+/// Fork ("restart agents"): see `super::shell_outlives_agent_job`.
+pub(crate) fn pane_shell_outlives_agent(child_pid: u32, agent_pid: u32) -> bool {
+    let Some((root_name, _)) = process_name_and_parent(child_pid) else {
+        return false;
+    };
+    foreground_job(child_pid)
+        .is_some_and(|job| super::shell_outlives_agent_job(child_pid, &root_name, agent_pid, &job))
+}
+
 pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
     let process_group_id = foreground_process_group_id(child_pid).or_else(|| {
         (process_detection_mode() == ProcessDetectionMode::ChildGroups)

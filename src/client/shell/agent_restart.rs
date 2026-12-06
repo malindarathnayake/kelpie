@@ -1,7 +1,8 @@
 //! Fork: "restart agents" review dialog (0.3.5 spec 04, D4). The server plans; this dialog
-//! shows one row per agent pane, lets the owner tick the panes to restart (Claude rows start
-//! ticked) and sends the confirm on the client control lane. The server re-checks every
-//! pane, runs them one at a time and reports progress back to this dialog.
+//! shows one row per agent pane, lets the owner tick up to the pane cap (Claude rows start
+//! ticked) and sends the confirm, naming the plan it was shown, on the client control lane.
+//! The server re-checks every pane, runs them one at a time and reports progress back to
+//! every window that watches the run.
 
 use super::*;
 use crate::api::schema::restart::{
@@ -14,6 +15,8 @@ use crate::protocol::agent_restart::{PlanDocument, PlanRequest, RunRequest};
 const DIALOG_AGENTS: &[&str] = &["claude", "codex", "agy"];
 /// Rows of this agent start ticked.
 const PRESELECTED_AGENT: &str = "claude";
+/// A server that has not answered the plan request by then does not support restart.
+const PLAN_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AgentRestartRow {
@@ -32,8 +35,14 @@ pub(super) struct ClientAgentRestartOverlay {
     pub(super) rows: Vec<AgentRestartRow>,
     pub(super) run: Option<AgentRestartRunReport>,
     pub(super) cursor: usize,
-    /// Waiting for the server's plan.
+    /// Waiting for the server's plan (since `loading_since`).
     pub(super) loading: bool,
+    pub(super) loading_since: Option<std::time::Instant>,
+    /// The plan the server issued to this window; a confirm names it. None until a plan
+    /// arrives and after it was used.
+    pub(super) plan_id: Option<u64>,
+    /// Most panes one run restarts, from the plan.
+    pub(super) pane_cap: usize,
     pub(super) notice: Option<String>,
 }
 
@@ -53,6 +62,8 @@ pub(super) fn reason_label(reason: AgentRestartReason) -> &'static str {
         R::UnsupportedAgent => "not supported",
         R::AgentUnverified => "awaits live test",
         R::Cap => "over pane cap",
+        R::SessionChanged => "session changed",
+        R::NoShell => "no shell to return to",
         R::OwnerInput => "you typed",
         R::PaneGone => "pane gone",
         R::ExitRejected => "exit refused",
@@ -72,6 +83,7 @@ fn notice_text(notice: &str) -> String {
         "nothing_to_restart" => {
             "Nothing to restart: the ticked panes are no longer idle".to_owned()
         }
+        "plan_stale" => "The plan is out of date; press r to reload it".to_owned(),
         other => format!("Restart refused: {other}"),
     }
 }
@@ -83,20 +95,24 @@ impl AgentRestartRow {
 }
 
 impl ClientAgentRestartOverlay {
-    /// Replaces the rows from a server plan; ticks carry over by pane.
+    /// Replaces the rows from a server plan; ticks carry over by pane, up to the cap.
     fn apply_plan(&mut self, plan: AgentRestartPlan) {
+        self.pane_cap = usize::try_from(plan.pane_cap).unwrap_or(usize::MAX);
+        let mut ticks = 0usize;
         let rows = plan
             .panes
             .into_iter()
             .filter(|pane| pane.action != AgentRestartAction::Unknown)
             .map(|pane| {
                 let restartable = pane.action == AgentRestartAction::Restart;
-                let ticked = restartable
+                let wanted = restartable
                     && self
                         .rows
                         .iter()
                         .find(|old| old.pane_id == pane.pane_id)
                         .map_or(pane.agent == PRESELECTED_AGENT, |old| old.ticked);
+                let ticked = wanted && ticks < self.pane_cap;
+                ticks += usize::from(ticked);
                 AgentRestartRow {
                     pane_id: pane.pane_id,
                     workspace_label: pane.workspace_label,
@@ -111,9 +127,7 @@ impl ClientAgentRestartOverlay {
                 }
             })
             .collect::<Vec<_>>();
-        if !rows.is_empty() || self.loading {
-            self.rows = rows;
-        }
+        self.rows = rows;
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
     }
 
@@ -126,30 +140,51 @@ impl ClientAgentRestartOverlay {
     }
 
     pub(super) fn toggle_tick(&mut self, index: usize) {
+        self.notice = None;
+        let full = self.ticked_pane_ids().len() >= self.pane_cap;
         if let Some(row) = self.rows.get_mut(index).filter(|row| row.restartable()) {
+            if !row.ticked && full {
+                self.notice = Some(format!(
+                    "At most {} panes per run; untick one first",
+                    self.pane_cap
+                ));
+                return;
+            }
             row.ticked = !row.ticked;
         }
-        self.notice = None;
     }
 
-    /// Run status of a row's pane, when the current run includes it.
-    pub(super) fn run_status(&self, pane_id: &str) -> Option<String> {
-        let entry = self
-            .run
-            .as_ref()?
-            .panes
-            .iter()
-            .find(|entry| entry.pane_id == pane_id)?;
-        Some(match entry.reason {
+    /// The row's status: progress while the run that includes it is active, otherwise its
+    /// current eligibility, with the last run's result for the pane after it.
+    pub(super) fn row_status(&self, row: &AgentRestartRow) -> String {
+        let entry = self.run.as_ref().and_then(|run| {
+            run.panes
+                .iter()
+                .find(|entry| entry.pane_id == row.pane_id)
+                .map(|entry| (run.active, entry))
+        });
+        let outcome = |entry: &crate::api::schema::restart::AgentRestartRunPane| match entry.reason
+        {
             Some(reason) => format!("{} · {}", entry.outcome.as_str(), reason_label(reason)),
             None => entry.outcome.as_str().to_owned(),
-        })
+        };
+        if let Some((true, entry)) = entry {
+            return outcome(entry);
+        }
+        let current = match row.skip {
+            None if row.delegated => "restart · ends delegation".to_owned(),
+            None => "restart".to_owned(),
+            Some(reason) => format!("skip · {}", reason_label(reason)),
+        };
+        match entry {
+            Some((false, entry)) => format!("{current} (last run: {})", outcome(entry)),
+            _ => current,
+        }
     }
 
     pub(super) fn summary(&self) -> String {
         if self.loading {
-            return "Asking the server for the plan… (older servers do not support restart)"
-                .to_owned();
+            return "Asking the server for the plan…".to_owned();
         }
         if let Some(run) = self.run.as_ref().filter(|run| run.active) {
             let done = run
@@ -198,7 +233,10 @@ impl ClientShellState {
                 rows: Vec::new(),
                 run: None,
                 cursor: 0,
-                loading: true,
+                loading: false,
+                loading_since: None,
+                plan_id: None,
+                pane_cap: 0,
                 notice: None,
             },
         ));
@@ -211,6 +249,10 @@ impl ClientShellState {
     }
 
     fn request_agent_restart_plan(&mut self, outcome: &mut ClientShellInput) {
+        if let Some(ClientShellOverlay::AgentRestart(dialog)) = self.overlay.as_mut() {
+            dialog.loading = true;
+            dialog.loading_since = Some(std::time::Instant::now());
+        }
         let request = PlanRequest {
             agents: DIALOG_AGENTS
                 .iter()
@@ -246,7 +288,6 @@ impl ClientShellState {
                 dialog.toggle_tick(cursor);
             }
             KeyCode::Char('r') => {
-                dialog.loading = true;
                 dialog.notice = None;
                 self.request_agent_restart_plan(outcome);
             }
@@ -278,11 +319,14 @@ impl ClientShellState {
             dialog.notice = Some("Nothing ticked; space ticks the selected row".to_owned());
             return;
         }
+        let Some(plan_id) = dialog.plan_id.take() else {
+            // The plan was used by an earlier run: show a fresh one before confirming.
+            dialog.notice = Some("Plan reloaded; review it and press ↵ again".to_owned());
+            self.request_agent_restart_plan(outcome);
+            return;
+        };
         let request = RunRequest {
-            agents: DIALOG_AGENTS
-                .iter()
-                .map(|agent| agent.to_string())
-                .collect(),
+            plan_id: Some(plan_id),
             pane_ids,
         };
         let Ok(data) = serde_json::to_string(&request) else {
@@ -302,15 +346,21 @@ impl ClientShellState {
         endpoint_id: &ClientEndpointId,
         document: PlanDocument,
     ) -> bool {
-        let PlanDocument { plan, notice } = document;
+        let PlanDocument {
+            plan,
+            plan_id,
+            notice,
+        } = document;
         let finished_run = plan.run.clone().filter(|run| !run.active);
         if let Some(ClientShellOverlay::AgentRestart(dialog)) = self.overlay.as_mut() {
             if &dialog.endpoint_id == endpoint_id {
                 // Progress documents carry the run only; keep the rows then.
-                if dialog.loading || !plan.panes.is_empty() {
+                if plan_id.is_some() {
                     dialog.apply_plan(plan.clone());
+                    dialog.plan_id = plan_id;
+                    dialog.loading = false;
+                    dialog.loading_since = None;
                 }
-                dialog.loading = false;
                 dialog.run = plan.run;
                 if let Some(notice) = notice {
                     dialog.notice = Some(notice_text(&notice));
@@ -338,5 +388,42 @@ impl ClientShellState {
             }
         }
         false
+    }
+
+    /// A plan request the server never answered: an older server ignores the control,
+    /// so the dialog says restart is not available instead of loading for ever.
+    pub(crate) fn tick_agent_restart(&mut self, now: std::time::Instant) -> bool {
+        let Some(ClientShellOverlay::AgentRestart(dialog)) = self.overlay.as_mut() else {
+            return false;
+        };
+        if !dialog.loading
+            || dialog
+                .loading_since
+                .is_none_or(|since| now.saturating_duration_since(since) < PLAN_REQUEST_TIMEOUT)
+        {
+            return false;
+        }
+        dialog.loading = false;
+        dialog.loading_since = None;
+        dialog.notice = Some("This server does not support restart agents".to_owned());
+        true
+    }
+
+    /// A click on a dialog row selects it and toggles its tick.
+    pub(super) fn click_agent_restart_row(&mut self, point: (u16, u16)) -> bool {
+        let Some(index) = self
+            .hits
+            .agent_restart_rows
+            .iter()
+            .find(|(rect, _)| super::contains(*rect, point))
+            .map(|(_, index)| *index)
+        else {
+            return false;
+        };
+        if let Some(ClientShellOverlay::AgentRestart(dialog)) = self.overlay.as_mut() {
+            dialog.cursor = index;
+            dialog.toggle_tick(index);
+        }
+        true
     }
 }

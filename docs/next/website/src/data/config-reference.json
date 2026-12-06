@@ -1399,6 +1399,18 @@
           "type": "integer",
           "default": "100",
           "description": "Milliseconds between automatic agent restores after a server restart. The first agent starts without this delay; 0 disables spacing. Does not delay manual launches or explicit terminal attaches. Restart the server to apply."
+        },
+        {
+          "key": "session.restart_stagger_ms",
+          "type": "integer",
+          "default": "1500",
+          "description": "Restart agents: milliseconds between one pane's relaunch and the next pane's exit command. At most 60000."
+        },
+        {
+          "key": "session.restart_exit_timeout_ms",
+          "type": "integer",
+          "default": "10000",
+          "description": "Restart agents: milliseconds an agent has to exit after its exit command. A pane still running its agent then is reported exit_timeout and gets nothing else. From 1000 to 120000."
         }
       ]
     },

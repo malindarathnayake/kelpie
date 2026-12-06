@@ -748,6 +748,7 @@ impl ClientShellState {
                 self.hits.release_notes_scroll_metrics = rendered.release_notes_scroll_metrics;
                 self.hits.release_notes_max_scroll = rendered.release_notes_max_scroll;
                 self.hits.close_stale_rows = rendered.close_stale_rows;
+                self.hits.agent_restart_rows = rendered.agent_restart_rows;
                 rendered.cursor
             };
             frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);

@@ -4,18 +4,24 @@
 //!
 //! Security rules (spec R1-R3):
 //! - The relaunch argv comes only from the agent's resume template and a session id that
-//!   passes `valid_resume_session_id`; a reported `resume_argv` is never read. The launch
-//!   goes through the `agent.resume` launcher (`prepare_agent_start`).
+//!   the running agent's integration reported and that passes `valid_resume_session_id`; a
+//!   reported `resume_argv` is never read. The launch goes through the `agent.resume`
+//!   launcher (`prepare_agent_start`).
 //! - Blocked and working panes are never touched. The exit command goes through the same
-//!   draft, owner latch, fence and receipt gates as `agent.submit`; nothing else is sent
-//!   (no ctrl+c fallback). The owner latch and a free shell are re-checked before the
-//!   relaunch.
-//! - A run starts only from an attached Kelpie window (client control lane); the API offers
-//!   the read-only plan. At most `RESTART_PANE_CAP` panes per run; a restarted pane's
-//!   delegation ends.
+//!   draft, fence and receipt gates as `agent.submit`, and an exit that has not reached its
+//!   first byte is dropped when the pane leaves Idle, changes session or loses its agent.
+//!   Nothing else is sent (no ctrl+c fallback). Owner input to a pane after the plan was
+//!   issued cancels that pane for the rest of the run, with or without supervisor mode.
+//!   A pane is exited only when its shell takes the prompt back afterwards.
+//! - A run starts only from an attached Kelpie window (client control lane), and only over
+//!   rows of a plan this server issued to that same connection: each row is bound to the
+//!   pane, agent and session id the owner reviewed. The API offers the read-only plan. At
+//!   most `RESTART_PANE_CAP` panes per run; a restarted pane's delegation ends as soon as
+//!   its exit was written.
 //!
-//! Panes run one at a time, `RESTART_STAGGER` apart. The run is driven by the server's
-//! scheduled-task tick through `advance_agent_restart`; nothing sleeps on the server thread.
+//! Panes run one at a time, `[session] restart_stagger_ms` apart. The run is driven by the
+//! server's scheduled-task tick through `advance_agent_restart`; nothing sleeps on the
+//! server thread.
 
 use std::time::{Duration, Instant};
 
@@ -35,28 +41,105 @@ use super::submit::{ResumeLaunch, ResumeLaunchError};
 
 /// Most panes one run restarts (R3: a hard cap, not configuration).
 pub(crate) const RESTART_PANE_CAP: usize = 32;
-/// Pause after each relaunch before the next pane (owner decision 7).
-pub(crate) const RESTART_STAGGER: Duration = Duration::from_millis(1500);
-/// How long an agent has to leave after its exit command.
-pub(crate) const RESTART_EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default pause after each relaunch before the next pane (owner decision 7).
+pub(crate) const DEFAULT_RESTART_STAGGER_MS: u32 = 1500;
+/// Default time an agent has to leave after its exit command.
+pub(crate) const DEFAULT_RESTART_EXIT_TIMEOUT_MS: u32 = 10_000;
+/// Bounds applied to the configured timings.
+const MAX_RESTART_STAGGER_MS: u32 = 60_000;
+const MIN_RESTART_EXIT_TIMEOUT_MS: u32 = 1_000;
+const MAX_RESTART_EXIT_TIMEOUT_MS: u32 = 120_000;
 /// Agents planned when the request names none.
 const DEFAULT_AGENTS: &[Agent] = &[Agent::Claude];
 /// Most agent labels one request may name.
 const MAX_REQUESTED_AGENTS: usize = 16;
+/// How long an issued plan can be confirmed.
+const PLAN_TTL: Duration = Duration::from_secs(10 * 60);
+/// Most issued plans kept (one per client connection).
+const MAX_ISSUED_PLANS: usize = 16;
+/// How long after a run the resume evidence of its panes keeps being collected.
+const EVIDENCE_WINDOW: Duration = Duration::from_secs(60);
 
-/// Active and last run of this server process. Not persisted.
-#[derive(Debug, Default)]
+/// Active and last run of this server process, and the plans issued to attached
+/// windows. Not persisted.
+#[derive(Debug)]
 pub(crate) struct AgentRestartState {
     run: Option<Run>,
     serial: u64,
+    plans: Vec<IssuedPlan>,
+    plan_serial: u64,
+    /// Client connections shown the active or last run: the one that confirmed it and any
+    /// window that opened the dialog while it ran.
+    observers: Vec<u64>,
+    stagger: Duration,
+    exit_timeout: Duration,
+    /// Test seam: parks each exit write (the debug submit hold) so a test can act
+    /// before its first byte.
+    #[cfg(test)]
+    exit_hold: Option<Duration>,
+}
+
+impl Default for AgentRestartState {
+    fn default() -> Self {
+        Self::new(DEFAULT_RESTART_STAGGER_MS, DEFAULT_RESTART_EXIT_TIMEOUT_MS)
+    }
+}
+
+impl AgentRestartState {
+    /// Timings from `[session] restart_stagger_ms` and `restart_exit_timeout_ms`, bounded.
+    pub(crate) fn new(stagger_ms: u32, exit_timeout_ms: u32) -> Self {
+        Self {
+            run: None,
+            serial: 0,
+            plans: Vec::new(),
+            plan_serial: 0,
+            observers: Vec::new(),
+            stagger: Duration::from_millis(stagger_ms.min(MAX_RESTART_STAGGER_MS).into()),
+            exit_timeout: Duration::from_millis(
+                exit_timeout_ms
+                    .clamp(MIN_RESTART_EXIT_TIMEOUT_MS, MAX_RESTART_EXIT_TIMEOUT_MS)
+                    .into(),
+            ),
+            #[cfg(test)]
+            exit_hold: None,
+        }
+    }
+
+    /// Applies new timings; a step already waiting keeps its deadline.
+    pub(crate) fn set_timings(&mut self, stagger_ms: u32, exit_timeout_ms: u32) {
+        let fresh = Self::new(stagger_ms, exit_timeout_ms);
+        self.stagger = fresh.stagger;
+        self.exit_timeout = fresh.exit_timeout;
+    }
+}
+
+/// A plan as issued to one client connection: the rows the owner can confirm.
+#[derive(Debug)]
+struct IssuedPlan {
+    client_id: u64,
+    plan_id: u64,
+    issued_at: Instant,
+    /// Wall clock at issue; owner input to a pane at or after it cancels that pane.
+    issued_ms: u64,
+    rows: Vec<PlannedRow>,
+}
+
+/// One restartable row of an issued plan, bound to what the owner reviewed.
+#[derive(Debug, Clone)]
+struct PlannedRow {
+    pane: PaneId,
+    public_pane_id: String,
+    agent: Agent,
+    session_id: String,
 }
 
 #[derive(Debug)]
 struct Run {
-    /// Client connection that confirmed the run; progress goes back to it.
-    requested_by: Option<u64>,
     started_at_ms: u64,
     finished_at_ms: Option<u64>,
+    finished_at: Option<Instant>,
+    /// Owner input to a pane at or after this wall clock cancels that pane.
+    plan_issued_ms: u64,
     entries: Vec<RunEntry>,
     /// Index of the entry in progress or next.
     cursor: usize,
@@ -68,12 +151,7 @@ struct Run {
 #[derive(Debug)]
 enum Step {
     Idle,
-    Exiting {
-        exit_submit_id: String,
-        deadline: Instant,
-        /// Wall clock just before the exit write; owner input at or after it cancels.
-        sent_ms: u64,
-    },
+    Exiting { deadline: Instant },
 }
 
 #[derive(Debug)]
@@ -85,8 +163,14 @@ struct RunEntry {
     outcome: AgentRestartOutcome,
     reason: Option<AgentRestartReason>,
     error_code: Option<String>,
+    exit_submit_id: Option<String>,
+    /// Receipt id held for the relaunch from before the exit until it is used.
+    resume_reserved: Option<String>,
     resume_submit_id: Option<String>,
-    launched_at: Option<Instant>,
+    /// The exit command reached the pane: the session it ended is gone.
+    exit_written: bool,
+    /// The agent's name before the exit; the relaunch keeps it.
+    agent_name: Option<String>,
 }
 
 /// One agent pane as the planner sees it.
@@ -108,7 +192,8 @@ struct Candidate {
 pub(crate) enum RestartStartError {
     AlreadyRunning,
     NothingToRestart,
-    InvalidAgents,
+    /// No live plan issued to this connection under that id: the dialog must reload it.
+    PlanStale,
 }
 
 impl RestartStartError {
@@ -116,7 +201,7 @@ impl RestartStartError {
         match self {
             Self::AlreadyRunning => "restart_running",
             Self::NothingToRestart => "nothing_to_restart",
-            Self::InvalidAgents => "invalid_request",
+            Self::PlanStale => "plan_stale",
         }
     }
 }
@@ -176,15 +261,89 @@ impl App {
         )
     }
 
-    /// The restart plan for `agents` with the current or last run.
+    /// The restart plan for `agents` with the current or last run. Read-only.
     pub(crate) fn agent_restart_plan(&mut self, agents: &[Agent]) -> AgentRestartPlan {
-        let panes = self
-            .restart_candidates(agents)
+        let candidates = self.restart_candidates(agents);
+        self.plan_from_candidates(&candidates)
+    }
+
+    /// The plan for `agents`, issued to the attached window `client_id`: its restartable
+    /// rows are the only panes a run confirmed by that window may touch. Replaces the
+    /// window's previous plan. A window that asks while a run is active also gets its
+    /// progress.
+    pub(crate) fn issue_agent_restart_plan(
+        &mut self,
+        client_id: u64,
+        agents: &[Agent],
+    ) -> (AgentRestartPlan, u64) {
+        let candidates = self.restart_candidates(agents);
+        let plan = self.plan_from_candidates(&candidates);
+        let rows = candidates
             .into_iter()
+            .filter(|candidate| candidate.skip.is_none())
+            .filter_map(|candidate| {
+                Some(PlannedRow {
+                    pane: candidate.pane,
+                    public_pane_id: candidate.public_pane_id,
+                    agent: candidate.agent,
+                    session_id: candidate.session_id?,
+                })
+            })
+            .collect();
+        let state = &mut self.agent_restart;
+        state.plan_serial = state.plan_serial.wrapping_add(1);
+        let plan_id = state.plan_serial;
+        state.plans.retain(|issued| issued.client_id != client_id);
+        if state.plans.len() >= MAX_ISSUED_PLANS {
+            state.plans.remove(0);
+        }
+        state.plans.push(IssuedPlan {
+            client_id,
+            plan_id,
+            issued_at: Instant::now(),
+            issued_ms: crate::supervisor::now_ms(),
+            rows,
+        });
+        if self.agent_restart_active() && !self.agent_restart.observers.contains(&client_id) {
+            self.agent_restart.observers.push(client_id);
+        }
+        (plan, plan_id)
+    }
+
+    /// The run alone, for progress documents (no pane rows).
+    pub(crate) fn agent_restart_progress(&self) -> AgentRestartPlan {
+        AgentRestartPlan {
+            pane_cap: RESTART_PANE_CAP as u32,
+            panes: Vec::new(),
+            run: self.agent_restart_report(),
+        }
+    }
+
+    /// Client connections that should see run progress.
+    pub(crate) fn agent_restart_observers(&self) -> Vec<u64> {
+        self.agent_restart.observers.clone()
+    }
+
+    /// A client connection went away: its plan can no longer be confirmed.
+    pub(crate) fn forget_agent_restart_client(&mut self, client_id: u64) {
+        self.agent_restart
+            .plans
+            .retain(|issued| issued.client_id != client_id);
+        self.agent_restart.observers.retain(|id| *id != client_id);
+    }
+
+    /// Applies `[session] restart_stagger_ms` and `restart_exit_timeout_ms`.
+    pub(crate) fn set_agent_restart_timings(&mut self, stagger_ms: u32, exit_timeout_ms: u32) {
+        self.agent_restart.set_timings(stagger_ms, exit_timeout_ms);
+    }
+
+    fn plan_from_candidates(&self, candidates: &[Candidate]) -> AgentRestartPlan {
+        let panes = candidates
+            .iter()
             .map(|candidate| {
                 let workspace = self.state.workspaces.get(candidate.ws_idx);
                 AgentRestartPlanPane {
-                    pane_id: candidate.public_pane_id,
+                    pane_id: candidate.public_pane_id.clone(),
                     workspace_id: workspace.map(|ws| ws.id.clone()).unwrap_or_default(),
                     workspace_label: workspace
                         .map(|ws| {
@@ -210,6 +369,7 @@ impl App {
     }
 
     /// Agent panes of `agents` in workspace order, each with its skip reason. Read-only.
+    /// The pane cap applies to the owner's selection, not here.
     fn restart_candidates(&mut self, agents: &[Agent]) -> Vec<Candidate> {
         let panes: Vec<(usize, PaneId)> = self
             .state
@@ -225,22 +385,10 @@ impl App {
                 })
             })
             .collect();
-        let mut restartable = 0usize;
-        let mut candidates = Vec::new();
-        for (ws_idx, pane_id) in panes {
-            let Some(mut candidate) = self.restart_candidate(ws_idx, pane_id, agents) else {
-                continue;
-            };
-            if candidate.skip.is_none() {
-                if restartable >= RESTART_PANE_CAP {
-                    candidate.skip = Some(AgentRestartReason::Cap);
-                } else {
-                    restartable += 1;
-                }
-            }
-            candidates.push(candidate);
-        }
-        candidates
+        panes
+            .into_iter()
+            .filter_map(|(ws_idx, pane_id)| self.restart_candidate(ws_idx, pane_id, agents))
+            .collect()
     }
 
     /// One pane, or None when it hosts no agent of `agents`.
@@ -267,7 +415,9 @@ impl App {
         let label = crate::detect::agent_label(agent);
         let state = terminal.state;
         let launch_pending = terminal.managed_agent_launch_pending();
-        // R1: only a session ref from the agent's official integration source counts.
+        // R1: only a session ref from the agent's official integration source counts, and
+        // only one the integration reported: a ref taken from a launch's own arguments
+        // (`codex resume <id>`) stays unconfirmed until the running agent reports it.
         // Reported `resume_argv` is never read.
         let session_ref = terminal
             .hook_authority
@@ -284,6 +434,7 @@ impl App {
                     .filter(|session| {
                         crate::detect::parse_agent_label(&session.agent) == Some(agent)
                             && crate::agent_resume::is_official_agent_source(&session.source, label)
+                            && terminal.managed_agent_launch_session() != Some(session)
                     })
                     .map(|session| session.session_ref.clone())
             });
@@ -330,6 +481,9 @@ impl App {
         }
         if candidate.skip.is_none() && !self.restart_draft_clean(ws_idx, pane_id, label) {
             candidate.skip = Some(AgentRestartReason::DraftNotClean);
+        }
+        if candidate.skip.is_none() && !self.restart_shell_returns(ws_idx, pane_id, agent) {
+            candidate.skip = Some(AgentRestartReason::NoShell);
         }
         if candidate.skip.is_some() {
             candidate.session_id = None;
@@ -381,6 +535,39 @@ impl App {
         ) == DraftState::Clean
     }
 
+    /// The agent runs under the pane's shell, which takes the prompt back when it exits.
+    /// False when the agent is the pane's root process (`exec claude`: its exit would
+    /// close the pane) or the shell would not be free for the relaunch.
+    fn restart_shell_returns(&self, ws_idx: usize, pane_id: PaneId, agent: Agent) -> bool {
+        let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
+            return false;
+        };
+        let Some(child_pid) = runtime.child_pid() else {
+            // Test runtimes have no process.
+            return cfg!(test);
+        };
+        let Some(job) = crate::detect::foreground_job(child_pid) else {
+            return false;
+        };
+        let Some((found, _, agent_pid)) = crate::detect::identify_agent_process_in_job(&job) else {
+            return false;
+        };
+        found == agent && crate::platform::pane_shell_outlives_agent(child_pid, agent_pid)
+    }
+
+    /// Owner input reached the pane at or after `since_ms` (stamped with or without
+    /// supervisor mode), or the supervisor owner latch is set.
+    fn restart_owner_typed(&self, ws_idx: usize, pane_id: PaneId, since_ms: u64) -> bool {
+        self.lookup_runtime_sender(ws_idx, pane_id)
+            .map(|runtime| runtime.supervisor_activity())
+            .is_some_and(|activity| {
+                activity.draft_latched()
+                    || activity
+                        .last_owner_input_ms()
+                        .is_some_and(|input_ms| input_ms >= since_ms)
+            })
+    }
+
     /// True while a run is in progress.
     pub(crate) fn agent_restart_active(&self) -> bool {
         self.agent_restart
@@ -389,58 +576,104 @@ impl App {
             .is_some_and(|run| run.finished_at_ms.is_none())
     }
 
-    /// Client that confirmed the active or last run.
-    pub(crate) fn agent_restart_requester(&self) -> Option<u64> {
-        self.agent_restart
-            .run
-            .as_ref()
-            .and_then(|run| run.requested_by)
+    /// Keeps the supervisor registry fed while a run is active and, for a short while
+    /// after it, while a relaunched pane's resume evidence is still pending.
+    pub(crate) fn refresh_agent_restart_tracking(&mut self, now: Instant) {
+        let tracking = self.agent_restart.run.as_ref().is_some_and(|run| {
+            let Some(finished_at) = run.finished_at else {
+                return true;
+            };
+            now.saturating_duration_since(finished_at) < EVIDENCE_WINDOW
+                && run.entries.iter().any(|entry| {
+                    entry.outcome == AgentRestartOutcome::Restarted
+                        && self.restart_evidence(entry) == AgentRestartReason::Pending
+                })
+        });
+        self.state.restart_tracking = tracking;
     }
 
-    /// Starts a run over the panes of `pane_ids` that are still restartable for `agents`.
-    /// Reached only from the owner's confirm in an attached Kelpie window. Returns the
-    /// number of panes queued.
+    /// Starts a run over the panes of `pane_ids` that are restartable rows of the plan
+    /// `plan_id` issued to `client_id`. Reached only from the owner's confirm in that
+    /// attached window. Each pane must still host the agent and session of its row; owner
+    /// input to it since the plan was issued skips it. Returns the number of panes queued.
     pub(crate) fn start_agent_restart(
         &mut self,
-        agent_labels: &[String],
+        client_id: u64,
+        plan_id: u64,
         pane_ids: &[String],
-        requested_by: Option<u64>,
     ) -> Result<usize, RestartStartError> {
         if self.agent_restart_active() {
             return Err(RestartStartError::AlreadyRunning);
         }
-        let agents = parse_restart_agents(agent_labels).ok_or(RestartStartError::InvalidAgents)?;
+        let Some(position) = self.agent_restart.plans.iter().position(|issued| {
+            issued.client_id == client_id
+                && issued.plan_id == plan_id
+                && issued.issued_at.elapsed() < PLAN_TTL
+        }) else {
+            return Err(RestartStartError::PlanStale);
+        };
+        // One confirm per plan.
+        let issued = self.agent_restart.plans.remove(position);
+        let agents: Vec<Agent> = issued.rows.iter().fold(Vec::new(), |mut agents, row| {
+            if !agents.contains(&row.agent) {
+                agents.push(row.agent);
+            }
+            agents
+        });
         let candidates = self.restart_candidates(&agents);
-        let mut entries = Vec::new();
-        for pane_id in pane_ids.iter().take(RESTART_PANE_CAP) {
-            if entries
+        let mut entries: Vec<RunEntry> = Vec::new();
+        let mut selected = 0usize;
+        for pane_id in pane_ids {
+            // Only rows the owner was shown as restartable count.
+            let Some(row) = issued
+                .rows
                 .iter()
-                .any(|entry: &RunEntry| &entry.public_pane_id == pane_id)
-            {
+                .find(|row| &row.public_pane_id == pane_id)
+            else {
+                continue;
+            };
+            if entries.iter().any(|entry| entry.pane == row.pane) {
+                continue;
+            }
+            selected += 1;
+            if selected > RESTART_PANE_CAP {
+                entries.push(RunEntry::skipped(row, AgentRestartReason::Cap));
                 continue;
             }
             let candidate = candidates
                 .iter()
-                .find(|candidate| &candidate.public_pane_id == pane_id);
-            let entry = match candidate {
-                Some(candidate) => match (&candidate.skip, &candidate.session_id) {
-                    (None, Some(session_id)) => RunEntry::queued(candidate, session_id.clone()),
-                    (skip, _) => RunEntry::skipped(
+                .find(|candidate| candidate.pane == row.pane);
+            let skip = match candidate {
+                None => Some(AgentRestartReason::PaneGone),
+                Some(candidate) if candidate.skip.is_some() => candidate.skip,
+                Some(candidate)
+                    if candidate.agent != row.agent
+                        || candidate.session_id.as_deref() != Some(row.session_id.as_str()) =>
+                {
+                    Some(AgentRestartReason::SessionChanged)
+                }
+                Some(candidate)
+                    if self.restart_owner_typed(
+                        candidate.ws_idx,
                         candidate.pane,
-                        candidate.public_pane_id.clone(),
-                        candidate.agent,
-                        skip.unwrap_or(AgentRestartReason::PaneGone),
-                    ),
-                },
-                None => continue,
+                        issued.issued_ms,
+                    ) =>
+                {
+                    Some(AgentRestartReason::OwnerInput)
+                }
+                Some(_) => None,
             };
-            entries.push(entry);
+            entries.push(match skip {
+                Some(reason) => RunEntry::skipped(row, reason),
+                None => RunEntry::queued(row),
+            });
         }
         // Keep plan order, so panes restart in workspace order.
         entries.sort_by_key(|entry| {
-            candidates
+            issued
+                .rows
                 .iter()
-                .position(|candidate| candidate.pane == entry.pane)
+                .position(|row| row.pane == entry.pane)
                 .unwrap_or(usize::MAX)
         });
         let queued = entries
@@ -451,16 +684,19 @@ impl App {
             return Err(RestartStartError::NothingToRestart);
         }
         self.agent_restart.serial = self.agent_restart.serial.wrapping_add(1);
+        self.agent_restart.observers = vec![client_id];
         self.agent_restart.run = Some(Run {
-            requested_by,
             started_at_ms: crate::supervisor::now_ms(),
             finished_at_ms: None,
+            finished_at: None,
+            plan_issued_ms: issued.issued_ms,
             entries,
             cursor: 0,
             step: Step::Idle,
             next_at: Instant::now(),
             serial: self.agent_restart.serial,
         });
+        self.state.restart_tracking = true;
         tracing::info!(
             event = "agent.restart",
             subsystem = "supervisor",
@@ -479,7 +715,7 @@ impl App {
         }
         Some(match &run.step {
             Step::Idle => run.next_at,
-            Step::Exiting { deadline, .. } => *deadline,
+            Step::Exiting { deadline } => *deadline,
         })
     }
 
@@ -487,7 +723,7 @@ impl App {
     pub(crate) fn advance_agent_restart(&mut self, now: Instant) -> bool {
         let mut changed = false;
         // Bounded: every pass settles or starts one entry, or returns.
-        for _ in 0..=RESTART_PANE_CAP + 1 {
+        for _ in 0..=RESTART_PANE_CAP * 2 + 1 {
             let Some(run) = self.agent_restart.run.as_ref() else {
                 return changed;
             };
@@ -506,7 +742,7 @@ impl App {
                         return changed;
                     }
                     if run.cursor >= run.entries.len() {
-                        self.finish_agent_restart();
+                        self.finish_agent_restart(now);
                         return true;
                     }
                     self.restart_begin_entry(now);
@@ -517,11 +753,12 @@ impl App {
         changed
     }
 
-    fn finish_agent_restart(&mut self) {
+    fn finish_agent_restart(&mut self, now: Instant) {
         let Some(run) = self.agent_restart.run.as_mut() else {
             return;
         };
         run.finished_at_ms = Some(crate::supervisor::now_ms());
+        run.finished_at = Some(now);
         let count = |outcome| {
             run.entries
                 .iter()
@@ -536,14 +773,24 @@ impl App {
             skipped = count(AgentRestartOutcome::Skipped),
             failed = count(AgentRestartOutcome::Failed),
         );
+        self.refresh_agent_restart_tracking(now);
     }
 
-    /// Starts the entry at the cursor: re-checks it, then sends the exit command.
+    /// Starts the entry at the cursor: re-checks it, reserves its receipts, then sends
+    /// the exit command.
     fn restart_begin_entry(&mut self, now: Instant) {
-        let Some((index, pane, agent, serial)) = self.agent_restart.run.as_ref().map(|run| {
-            let entry = &run.entries[run.cursor];
-            (run.cursor, entry.pane, entry.agent, run.serial)
-        }) else {
+        let Some((index, pane, agent, serial, plan_issued_ms)) =
+            self.agent_restart.run.as_ref().map(|run| {
+                let entry = &run.entries[run.cursor];
+                (
+                    run.cursor,
+                    entry.pane,
+                    entry.agent,
+                    run.serial,
+                    run.plan_issued_ms,
+                )
+            })
+        else {
             return;
         };
         if self.restart_entry(index).outcome != AgentRestartOutcome::Queued {
@@ -552,52 +799,92 @@ impl App {
             return;
         }
         // Re-check: the pane may have changed since the owner confirmed.
-        let candidate = self
-            .find_pane(pane)
-            .map(|(ws_idx, _)| ws_idx)
-            .and_then(|ws_idx| self.restart_candidate(ws_idx, pane, &[agent]));
-        let candidate = match candidate {
-            Some(candidate) if candidate.skip.is_none() => candidate,
-            other => {
-                let reason = other
-                    .and_then(|candidate| candidate.skip)
-                    .unwrap_or(AgentRestartReason::PaneGone);
-                self.restart_settle(
-                    index,
-                    AgentRestartOutcome::Skipped,
-                    Some(reason),
-                    None,
-                    now,
-                    false,
-                );
-                return;
+        let ws_idx = self.find_pane(pane).map(|(ws_idx, _)| ws_idx);
+        let candidate = ws_idx.and_then(|ws_idx| self.restart_candidate(ws_idx, pane, &[agent]));
+        let skip = match candidate.as_ref() {
+            None => Some(AgentRestartReason::PaneGone),
+            Some(candidate) if candidate.skip.is_some() => candidate.skip,
+            // Bound to the reviewed session: a different conversation is not restarted.
+            Some(candidate)
+                if candidate.session_id.as_deref()
+                    != Some(self.restart_entry(index).session_id.as_str()) =>
+            {
+                Some(AgentRestartReason::SessionChanged)
             }
+            Some(candidate) if self.restart_owner_typed(candidate.ws_idx, pane, plan_issued_ms) => {
+                Some(AgentRestartReason::OwnerInput)
+            }
+            Some(_) => None,
         };
-        if candidate.session_id.as_deref() != Some(self.restart_entry(index).session_id.as_str()) {
-            // The agent switched conversations since the plan: resume the current one.
-            if let Some(session_id) = candidate.session_id.clone() {
-                self.restart_entry_mut(index).session_id = session_id;
-            }
+        let (Some(candidate), None) = (candidate, skip) else {
+            let reason = skip.unwrap_or(AgentRestartReason::PaneGone);
+            self.restart_settle(
+                index,
+                AgentRestartOutcome::Skipped,
+                Some(reason),
+                None,
+                now,
+                false,
+            );
+            return;
+        };
+        let exit_submit_id = format!("restart-{serial}-{index}-exit");
+        let resume_submit_id = format!("restart-{serial}-{index}-resume");
+        // Room and ids for both receipts before anything is sent, so an exited agent
+        // always gets its relaunch receipt.
+        if !self
+            .state
+            .supervisor
+            .submits
+            .reserve(&[&exit_submit_id, &resume_submit_id])
+        {
+            self.restart_settle(
+                index,
+                AgentRestartOutcome::Failed,
+                Some(AgentRestartReason::ExitRejected),
+                Some("submit_capacity".to_string()),
+                now,
+                false,
+            );
+            return;
         }
-        self.restart_entry_mut(index).public_pane_id = candidate.public_pane_id.clone();
+        let agent_name = self
+            .state
+            .workspaces
+            .get(candidate.ws_idx)
+            .and_then(|ws| ws.pane_state(pane))
+            .and_then(|pane| self.state.terminals.get(&pane.attached_terminal_id))
+            .and_then(|terminal| terminal.agent_name.clone());
+        {
+            let entry = self.restart_entry_mut(index);
+            entry.public_pane_id = candidate.public_pane_id.clone();
+            entry.exit_submit_id = Some(exit_submit_id.clone());
+            entry.resume_reserved = Some(resume_submit_id);
+            entry.agent_name = agent_name;
+        }
         let target_ref = self
             .state
             .supervisor
             .target_ref(pane, &candidate.public_pane_id);
-        let exit_submit_id = format!("restart-{serial}-{index}-exit");
-        let sent_ms = crate::supervisor::now_ms();
-        match self.submit_restart_exit(target_ref, exit_submit_id.clone()) {
+        #[cfg(test)]
+        let hold = self.agent_restart.exit_hold;
+        #[cfg(not(test))]
+        let hold = None;
+        match self.submit_restart_exit(target_ref, exit_submit_id.clone(), hold) {
             Ok(_) => {
                 self.restart_entry_mut(index).outcome = AgentRestartOutcome::Exiting;
+                let exit_timeout = self.agent_restart.exit_timeout;
                 if let Some(run) = self.agent_restart.run.as_mut() {
                     run.step = Step::Exiting {
-                        exit_submit_id,
-                        deadline: now + RESTART_EXIT_TIMEOUT,
-                        sent_ms,
+                        deadline: now + exit_timeout,
                     };
                 }
             }
             Err(code) => {
+                self.state
+                    .supervisor
+                    .submits
+                    .release_reservation(&exit_submit_id);
                 let (outcome, reason) = if code == "draft_not_clean" {
                     (
                         AgentRestartOutcome::Skipped,
@@ -616,29 +903,31 @@ impl App {
 
     /// Checks the pane whose exit command was sent. Returns true when its step settled.
     fn restart_poll_exit(&mut self, now: Instant) -> bool {
-        let Some((index, exit_submit_id, deadline, sent_ms)) = self
-            .agent_restart
-            .run
-            .as_ref()
-            .and_then(|run| match &run.step {
-                Step::Exiting {
-                    exit_submit_id,
-                    deadline,
-                    sent_ms,
-                } => Some((run.cursor, exit_submit_id.clone(), *deadline, *sent_ms)),
-                Step::Idle => None,
-            })
+        let Some((index, deadline, plan_issued_ms)) =
+            self.agent_restart
+                .run
+                .as_ref()
+                .and_then(|run| match &run.step {
+                    Step::Exiting { deadline } => Some((run.cursor, *deadline, run.plan_issued_ms)),
+                    Step::Idle => None,
+                })
         else {
             return false;
         };
-        let (pane, agent) = {
+        let (pane, agent, exit_submit_id) = {
             let entry = self.restart_entry(index);
-            (entry.pane, entry.agent)
+            (
+                entry.pane,
+                entry.agent,
+                entry.exit_submit_id.clone().unwrap_or_default(),
+            )
         };
         let receipt = self.state.supervisor.submits.get(&exit_submit_id).cloned();
-        match receipt.as_ref().map(|receipt| receipt.state) {
+        let state = receipt.as_ref().map(|receipt| receipt.state);
+        let reason = receipt.as_ref().and_then(|receipt| receipt.reason);
+        match (state, reason) {
             // The exit text and Enter are still being written: never relaunch over them.
-            Some(SubmitState::Accepted) => {
+            (Some(SubmitState::Accepted), _) => {
                 if now < deadline {
                     return false;
                 }
@@ -652,12 +941,15 @@ impl App {
                 );
                 return true;
             }
-            Some(SubmitState::Written) => {}
-            Some(SubmitState::Fenced)
-                if receipt
-                    .as_ref()
-                    .is_some_and(|receipt| receipt.reason == Some(SubmitReason::OwnerInput)) =>
-            {
+            // Written. A generation change while the Enter was being written is the
+            // targeted agent leaving (its exit report) or a change the checks below see:
+            // the bytes reached the pane either way.
+            (Some(SubmitState::Written), _)
+            | (
+                Some(SubmitState::Indeterminate),
+                Some(SubmitReason::GenerationChangedDuringWrite),
+            ) => self.restart_exit_written(index),
+            (Some(SubmitState::Fenced), Some(SubmitReason::OwnerInput)) => {
                 self.restart_settle(
                     index,
                     AgentRestartOutcome::Skipped,
@@ -668,7 +960,26 @@ impl App {
                 );
                 return true;
             }
-            other => {
+            // Dropped before its first byte: the pane left Idle, changed session or lost
+            // its agent. Nothing was written.
+            (Some(SubmitState::Fenced), Some(SubmitReason::GenerationChanged)) => {
+                let reason = self
+                    .find_pane(pane)
+                    .map(|(ws_idx, _)| ws_idx)
+                    .and_then(|ws_idx| self.restart_candidate(ws_idx, pane, &[agent]))
+                    .and_then(|candidate| candidate.skip)
+                    .unwrap_or(AgentRestartReason::SessionChanged);
+                self.restart_settle(
+                    index,
+                    AgentRestartOutcome::Skipped,
+                    Some(reason),
+                    None,
+                    now,
+                    false,
+                );
+                return true;
+            }
+            (other, _) => {
                 let code = match other {
                     Some(SubmitState::Fenced) => "fenced",
                     Some(SubmitState::Indeterminate) => "indeterminate",
@@ -707,15 +1018,10 @@ impl App {
             );
             return true;
         };
-        // Owner typing in the pane cancels its step; nothing more is sent. The latch is
-        // kept only in supervisor mode, so the input stamp covers the default too: text
-        // typed at the shell must never be extended by the resume command.
-        let activity = runtime.supervisor_activity();
-        if activity.draft_latched()
-            || activity
-                .last_owner_input_ms()
-                .is_some_and(|input_ms| input_ms >= sent_ms)
-        {
+        let agent_in_front = crate::app::agents::live_runtime_agent(runtime) == Some(agent);
+        // Owner typing in the pane cancels its step; nothing more is sent: text typed at
+        // the shell must never be extended by the resume command.
+        if self.restart_owner_typed(ws_idx, pane, plan_issued_ms) {
             self.restart_settle(
                 index,
                 AgentRestartOutcome::Skipped,
@@ -726,7 +1032,6 @@ impl App {
             );
             return true;
         }
-        let agent_in_front = crate::app::agents::live_runtime_agent(runtime) == Some(agent);
         let terminal_agent = self
             .state
             .workspaces
@@ -755,39 +1060,56 @@ impl App {
         true
     }
 
-    /// The agent left: end the pane's delegation and launch its resume command.
+    /// The exit reached the pane: the session it ends takes its delegation with it (R3),
+    /// whether or not the relaunch follows.
+    fn restart_exit_written(&mut self, index: usize) {
+        let entry = self.restart_entry_mut(index);
+        if entry.exit_written {
+            return;
+        }
+        entry.exit_written = true;
+        let pane = entry.pane;
+        if self.state.supervisor.delegations.revoke(pane) {
+            self.state.mark_session_dirty();
+        }
+    }
+
+    /// The agent left: launch its resume command at the pane's current address.
     fn restart_relaunch(&mut self, index: usize, ws_idx: usize, now: Instant) {
-        let (pane, agent, public_pane_id, session_id, serial) = {
+        let (pane, agent, session_id, agent_name, submit_id) = {
             let entry = self.restart_entry(index);
             (
                 entry.pane,
                 entry.agent,
-                entry.public_pane_id.clone(),
                 entry.session_id.clone(),
-                self.agent_restart.run.as_ref().map_or(0, |run| run.serial),
+                entry.agent_name.clone(),
+                entry.resume_reserved.clone().unwrap_or_default(),
             )
         };
-        // R3: the delegation belonged to the session that just ended.
-        if self.state.supervisor.delegations.revoke(pane) {
-            self.state.mark_session_dirty();
-        }
-        if self.state.supervisor.submits.is_full() {
+        // The pane may have moved since the exit; its public id follows it.
+        let Some(public_pane_id) = self.public_pane_id(ws_idx, pane) else {
             self.restart_settle(
                 index,
                 AgentRestartOutcome::Failed,
-                Some(AgentRestartReason::StartError),
-                Some("submit_capacity".to_string()),
+                Some(AgentRestartReason::PaneGone),
+                None,
                 now,
                 false,
             );
             return;
-        }
-        let submit_id = format!("restart-{serial}-{index}-resume");
+        };
+        self.restart_entry_mut(index).public_pane_id = public_pane_id.clone();
+        // Keep the owner's name for the agent when it is still free.
+        let name = agent_name.filter(|name| {
+            crate::app::agents::valid_agent_name(name)
+                && self.agent_name_conflicts(name, "").is_empty()
+        });
         let launch = ResumeLaunch {
             submit_id: submit_id.clone(),
             public_pane_id,
             session_id,
             agent,
+            name,
             allow_handoff: false,
         };
         match self.launch_resume(ws_idx, pane, &launch) {
@@ -795,7 +1117,7 @@ impl App {
                 {
                     let entry = self.restart_entry_mut(index);
                     entry.resume_submit_id = Some(submit_id);
-                    entry.launched_at = Some(now);
+                    entry.resume_reserved = None;
                 }
                 let (outcome, reason, code) = match receipt.state {
                     SubmitState::Launched => (
@@ -834,8 +1156,9 @@ impl App {
         }
     }
 
-    /// Records the entry's final outcome, logs one bounded line and moves to the next
-    /// entry (after the stagger when a relaunch was sent).
+    /// Records the entry's final outcome, gives back an unused receipt reservation, logs
+    /// one bounded line and moves to the next entry (after the stagger when a relaunch
+    /// was sent).
     fn restart_settle(
         &mut self,
         index: usize,
@@ -849,6 +1172,7 @@ impl App {
         entry.outcome = outcome;
         entry.reason = reason;
         entry.error_code = error_code.map(|code| code.chars().take(64).collect());
+        let unused = entry.resume_reserved.take();
         // Telemetry: agent label and fixed codes only, never ids or text.
         tracing::info!(
             event = "agent.restart.pane",
@@ -857,14 +1181,21 @@ impl App {
             outcome = outcome.as_str(),
             reason = reason.map_or("none", AgentRestartReason::as_str),
         );
+        if let Some(submit_id) = unused {
+            self.state
+                .supervisor
+                .submits
+                .release_reservation(&submit_id);
+        }
         self.restart_advance_cursor(now, launched);
     }
 
     fn restart_advance_cursor(&mut self, now: Instant, launched: bool) {
+        let stagger = self.agent_restart.stagger;
         if let Some(run) = self.agent_restart.run.as_mut() {
             run.cursor += 1;
             run.step = Step::Idle;
-            run.next_at = if launched { now + RESTART_STAGGER } else { now };
+            run.next_at = if launched { now + stagger } else { now };
         }
     }
 
@@ -886,7 +1217,7 @@ impl App {
             .entries[index]
     }
 
-    /// The active or last run, with live resume evidence for restarted panes.
+    /// The active or last run, with the resume evidence of restarted panes.
     pub(crate) fn agent_restart_report(&self) -> Option<AgentRestartRunReport> {
         let run = self.agent_restart.run.as_ref()?;
         Some(AgentRestartRunReport {
@@ -906,82 +1237,53 @@ impl App {
                         entry.reason
                     },
                     error_code: entry.error_code.clone(),
+                    exit_submit_id: entry.exit_submit_id.clone(),
                     resume_submit_id: entry.resume_submit_id.clone(),
                 })
                 .collect(),
         })
     }
 
-    /// Resume evidence like `agent.resume`: the receipt's evidence when the supervisor
-    /// registry settled it, otherwise the first session the pane's agent reported after
-    /// the launch.
+    /// Resume evidence from the relaunch's `resume` receipt, settled once by the same
+    /// rules as `agent.resume` (the first session the relaunched agent reports, with a
+    /// `startup` or `resume` start source for a match).
     fn restart_evidence(&self, entry: &RunEntry) -> AgentRestartReason {
-        let receipt_evidence = entry
+        match entry
             .resume_submit_id
             .as_deref()
             .and_then(|id| self.state.supervisor.submits.get(id))
-            .and_then(|receipt| receipt.resume);
-        match receipt_evidence {
-            Some(ResumeEvidence::Verified) => return AgentRestartReason::Verified,
-            Some(ResumeEvidence::Mismatch) => return AgentRestartReason::Mismatch,
-            _ => {}
-        }
-        let Some(launched_at) = entry.launched_at else {
-            return AgentRestartReason::Pending;
-        };
-        let reported = self
-            .find_pane(entry.pane)
-            .and_then(|(_, pane)| self.state.terminals.get(&pane.attached_terminal_id))
-            .and_then(|terminal| terminal.hook_authority.as_ref())
-            .filter(|authority| {
-                authority.reported_at >= launched_at
-                    && crate::detect::parse_agent_label(&authority.agent_label) == Some(entry.agent)
-            })
-            .and_then(|authority| authority.session_ref.as_ref());
-        match reported {
-            Some(session)
-                if session.kind == crate::agent_resume::AgentSessionRefKind::Id
-                    && session.value == entry.session_id =>
-            {
-                AgentRestartReason::Verified
-            }
-            Some(_) => AgentRestartReason::Mismatch,
-            None => AgentRestartReason::Pending,
+            .and_then(|receipt| receipt.resume)
+        {
+            Some(ResumeEvidence::Verified) => AgentRestartReason::Verified,
+            Some(ResumeEvidence::Mismatch) => AgentRestartReason::Mismatch,
+            _ => AgentRestartReason::Pending,
         }
     }
 }
 
 impl RunEntry {
-    fn queued(candidate: &Candidate, session_id: String) -> Self {
+    fn queued(row: &PlannedRow) -> Self {
         Self {
-            pane: candidate.pane,
-            public_pane_id: candidate.public_pane_id.clone(),
-            agent: candidate.agent,
-            session_id,
+            pane: row.pane,
+            public_pane_id: row.public_pane_id.clone(),
+            agent: row.agent,
+            session_id: row.session_id.clone(),
             outcome: AgentRestartOutcome::Queued,
             reason: None,
             error_code: None,
+            exit_submit_id: None,
+            resume_reserved: None,
             resume_submit_id: None,
-            launched_at: None,
+            exit_written: false,
+            agent_name: None,
         }
     }
 
-    fn skipped(
-        pane: PaneId,
-        public_pane_id: String,
-        agent: Agent,
-        reason: AgentRestartReason,
-    ) -> Self {
+    fn skipped(row: &PlannedRow, reason: AgentRestartReason) -> Self {
         Self {
-            pane,
-            public_pane_id,
-            agent,
-            session_id: String::new(),
             outcome: AgentRestartOutcome::Skipped,
             reason: Some(reason),
-            error_code: None,
-            resume_submit_id: None,
-            launched_at: None,
+            ..Self::queued(row)
         }
     }
 }
@@ -995,6 +1297,7 @@ mod tests {
     use bytes::Bytes;
 
     const RULE: &str = "────────────────────────────────────────";
+    const CLIENT: u64 = 7;
 
     struct Reset;
     impl Drop for Reset {
@@ -1090,14 +1393,28 @@ mod tests {
 
     impl Fx {
         fn public(&self, index: usize) -> String {
-            self.app
-                .public_pane_id(index, self.panes[index].pane_id)
-                .unwrap()
+            let pane = self.panes[index].pane_id;
+            let (ws_idx, _) = self.app.find_pane(pane).unwrap();
+            self.app.public_pane_id(ws_idx, pane).unwrap()
         }
 
         fn terminal(&mut self, index: usize) -> &mut crate::terminal::TerminalState {
             let id = self.panes[index].terminal_id.clone();
             self.app.state.terminals.get_mut(&id).unwrap()
+        }
+
+        fn activity(
+            &self,
+            index: usize,
+        ) -> std::sync::Arc<crate::supervisor::activity::PaneActivity> {
+            let id = &self.panes[index].terminal_id;
+            std::sync::Arc::clone(
+                self.app
+                    .terminal_runtimes
+                    .get(id)
+                    .unwrap()
+                    .supervisor_activity(),
+            )
         }
 
         fn plan(&mut self, agents: &[&str]) -> AgentRestartPlan {
@@ -1118,9 +1435,16 @@ mod tests {
                 .collect()
         }
 
+        /// The plan the attached window `CLIENT` is shown.
+        fn issue(&mut self, agents: &[Agent]) -> u64 {
+            self.app.issue_agent_restart_plan(CLIENT, agents).1
+        }
+
+        /// The owner reviews the Claude plan and confirms `panes`.
         fn start(&mut self, panes: &[usize]) -> Result<usize, RestartStartError> {
+            let plan_id = self.issue(&[Agent::Claude]);
             let ids = panes.iter().map(|i| self.public(*i)).collect::<Vec<_>>();
-            self.app.start_agent_restart(&[], &ids, Some(7))
+            self.app.start_agent_restart(CLIENT, plan_id, &ids)
         }
 
         /// The agent left the pane (process exit observed by detection).
@@ -1128,12 +1452,14 @@ mod tests {
             let terminal = self.terminal(index);
             terminal.hook_authority = None;
             terminal.set_detected_state(None, AgentState::Unknown);
+            terminal.clear_agent_name();
         }
 
         fn exit_bytes(&self, index: usize, text: &str) -> (Bytes, Bytes) {
             let runtime = self
                 .app
-                .lookup_runtime_sender(index, self.panes[index].pane_id)
+                .terminal_runtimes
+                .get(&self.panes[index].terminal_id)
                 .unwrap();
             let (text, enter) = crate::app::api_helpers::encode_api_submission_parts(runtime, text);
             (Bytes::from(text), Bytes::from(enter))
@@ -1145,7 +1471,8 @@ mod tests {
                 crate::platform::interactive_shell_command(&argv, "sh").expect("encodable");
             let runtime = self
                 .app
-                .lookup_runtime_sender(index, self.panes[index].pane_id)
+                .terminal_runtimes
+                .get(&self.panes[index].terminal_id)
                 .unwrap();
             Bytes::from(crate::app::api_helpers::encode_api_submission(
                 runtime, &command,
@@ -1191,6 +1518,20 @@ mod tests {
             self.pump_submit_event().await;
         }
 
+        /// The agent's integration reports a session, the way hooks do.
+        fn report_session(&mut self, index: usize, value: &str, start_source: &str, seq: u64) {
+            let pane_id = self.panes[index].pane_id;
+            self.app
+                .handle_internal_event(AppEvent::AgentSessionReported {
+                    pane_id,
+                    source: "kelpie:claude".into(),
+                    agent_label: "claude".into(),
+                    seq: Some(seq),
+                    session_ref: AgentSessionRef::id(value),
+                    session_start_source: Some(start_source.into()),
+                });
+        }
+
         fn run(&self) -> AgentRestartRunReport {
             self.app.agent_restart_report().expect("a run")
         }
@@ -1213,6 +1554,8 @@ mod tests {
             None,
             vec!["sh".into(), "-c".into(), "calc".into()],
         );
+        // The owner named the agent; the relaunch keeps the name.
+        terminal.agent_name = Some("reviewer".into());
 
         assert_eq!(f.start(&[0]), Ok(1));
         assert!(f.app.agent_restart_active());
@@ -1239,16 +1582,23 @@ mod tests {
         let run = f.run();
         assert_eq!(run.panes[0].outcome, AgentRestartOutcome::Restarted);
         assert_eq!(run.panes[0].reason, Some(AgentRestartReason::Pending));
+        assert_eq!(
+            run.panes[0].exit_submit_id.as_deref(),
+            Some("restart-1-0-exit")
+        );
+        assert_eq!(f.terminal(0).agent_name.as_deref(), Some("reviewer"));
         // Waits for the stagger before finishing.
         assert!(run.active);
         assert!(!f.app.advance_agent_restart(now));
-        assert!(f.app.advance_agent_restart(now + RESTART_STAGGER));
+        assert!(f
+            .app
+            .advance_agent_restart(now + Duration::from_millis(1500)));
         assert!(!f.app.agent_restart_active());
         f.assert_no_write(0).await;
 
-        // The relaunched agent reports the requested session: verified.
-        let terminal = f.terminal(0);
-        terminal.hook_authority = Some(crate::terminal::state::HookAuthority {
+        // A state report naming the session is not resume evidence (M5): only the
+        // relaunched agent's session report with a resume start source verifies.
+        f.terminal(0).hook_authority = Some(crate::terminal::state::HookAuthority {
             source: "kelpie:claude".into(),
             agent_label: "claude".into(),
             state: AgentState::Idle,
@@ -1256,14 +1606,31 @@ mod tests {
             reported_at: Instant::now() + Duration::from_millis(1),
             session_ref: AgentSessionRef::id("sess-0"),
         });
+        assert_eq!(f.run().panes[0].reason, Some(AgentRestartReason::Pending));
+        f.report_session(0, "sess-0", "resume", 50);
         assert_eq!(f.run().panes[0].reason, Some(AgentRestartReason::Verified));
+        // Settled once: a later report does not change it.
+        f.report_session(0, "other", "startup", 51);
+        assert_eq!(f.run().panes[0].reason, Some(AgentRestartReason::Verified));
+        // Both receipts are readable with supervisor mode off (L1).
+        for id in ["restart-1-0-exit", "restart-1-0-resume"] {
+            let raw = f.app.handle_api_request(Request {
+                id: "status".into(),
+                method: Method::AgentSubmitStatus(
+                    crate::api::schema::supervisor::AgentSubmitStatusParams {
+                        submit_id: id.into(),
+                    },
+                ),
+            });
+            assert!(raw.contains("\"receipt\""), "{raw}");
+        }
     }
 
     #[tokio::test]
     async fn codex_exits_with_quit() {
         let mut f = fixture_with(1, Agent::Codex, AgentState::Idle, "");
         // Codex reads Clean from its own composer row.
-        let runtime = crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+        let (runtime, rx) = crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
             80,
             24,
             0,
@@ -1271,13 +1638,14 @@ mod tests {
                 .as_bytes(),
             8,
         );
-        let (runtime, rx) = runtime;
         runtime.supervisor_activity().set_stamps_for_test(100, 0);
         let terminal_id = f.panes[0].terminal_id.clone();
         f.app.terminal_runtimes.insert(terminal_id, runtime);
         f.panes[0].rx = rx;
         assert_eq!(f.reasons(&["codex"]), vec![None]);
-        assert_eq!(f.start_codex(), Ok(1));
+        let plan_id = f.issue(&[Agent::Codex]);
+        let ids = vec![f.public(0)];
+        assert_eq!(f.app.start_agent_restart(CLIENT, plan_id, &ids), Ok(1));
         assert!(f.app.advance_agent_restart(Instant::now()));
         f.expect_exit(0, "/quit").await;
         f.agent_exits(0);
@@ -1286,14 +1654,6 @@ mod tests {
             f.next_write(0).await,
             f.start_bytes(0, &["codex", "resume", "sess-0"])
         );
-    }
-
-    impl Fx {
-        fn start_codex(&mut self) -> Result<usize, RestartStartError> {
-            let ids = vec![self.public(0)];
-            self.app
-                .start_agent_restart(&["codex".to_string()], &ids, None)
-        }
     }
 
     #[tokio::test]
@@ -1313,21 +1673,12 @@ mod tests {
         assert_eq!(f.reasons(&[]), vec![Some(R::DraftNotClean)]);
         // Owner input newer than the last output (supervisor mode off: no latch).
         let mut f = fixture(1);
-        f.app
-            .lookup_runtime_sender(0, f.panes[0].pane_id)
-            .unwrap()
-            .supervisor_activity()
-            .set_stamps_for_test(100, 200);
+        f.activity(0).set_stamps_for_test(100, 200);
         assert_eq!(f.reasons(&[]), vec![Some(R::DraftNotClean)]);
         // Owner latch set (supervisor mode on), even with output since.
         let mut f = fixture(1);
         crate::supervisor::set_enabled_for_test(Some(true));
-        let activity = std::sync::Arc::clone(
-            f.app
-                .lookup_runtime_sender(0, f.panes[0].pane_id)
-                .unwrap()
-                .supervisor_activity(),
-        );
+        let activity = f.activity(0);
         activity.record_owner_input();
         activity.set_stamps_for_test(200, 100);
         assert_eq!(f.reasons(&[]), vec![Some(R::DraftNotClean)]);
@@ -1347,6 +1698,13 @@ mod tests {
         let mut f = fixture(1);
         f.terminal(0).persisted_agent_session = None;
         assert_eq!(f.reasons(&[]), vec![Some(R::NoSession)]);
+        // H5: a session named only by the launch's own arguments (`codex resume <id>`)
+        // is not one the running agent reported.
+        let mut f = fixture_with(1, Agent::Codex, AgentState::Idle, "");
+        let launched = session("kelpie:codex", "codex", "from-args");
+        f.terminal(0)
+            .set_managed_agent_launch_session(launched.clone());
+        assert_eq!(f.reasons(&["codex"]), vec![Some(R::NoSession)]);
         // No profile, unresearched exit, agy waiting for its live test.
         for (agent, label, reason) in [
             (Agent::Gemini, "gemini", R::UnsupportedAgent),
@@ -1358,7 +1716,7 @@ mod tests {
             // Only requested agents are listed.
             assert!(f.reasons(&["claude"]).is_empty(), "{label}");
         }
-        // Skipped panes cannot start a run and get no write.
+        // Skipped panes are not rows of the plan: nothing to start and no write.
         let mut f = fixture_with(1, Agent::Claude, AgentState::Working, "❯ ");
         assert_eq!(f.start(&[0]), Err(RestartStartError::NothingToRestart));
         assert!(f.app.agent_restart_report().is_none());
@@ -1366,12 +1724,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_caps_restartable_panes() {
+    async fn the_cap_applies_to_the_owner_selection_not_the_plan() {
+        // M6: 33 restartable panes are all offered; a run takes at most 32 of them.
         let mut f = fixture(RESTART_PANE_CAP + 1);
         let reasons = f.reasons(&[]);
         assert_eq!(reasons.len(), RESTART_PANE_CAP + 1);
-        assert!(reasons[..RESTART_PANE_CAP].iter().all(Option::is_none));
-        assert_eq!(reasons[RESTART_PANE_CAP], Some(AgentRestartReason::Cap));
+        assert!(reasons.iter().all(Option::is_none));
+        let plan_id = f.issue(&[Agent::Claude]);
+        let ids = (0..=RESTART_PANE_CAP)
+            .map(|i| f.public(i))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            f.app.start_agent_restart(CLIENT, plan_id, &ids),
+            Ok(RESTART_PANE_CAP)
+        );
+        let run = f.run();
+        assert_eq!(run.panes.len(), RESTART_PANE_CAP + 1);
+        assert_eq!(
+            run.panes[RESTART_PANE_CAP].reason,
+            Some(AgentRestartReason::Cap)
+        );
         // Unknown labels are refused.
         let raw = f.app.handle_api_request(Request {
             id: "plan".into(),
@@ -1383,19 +1755,291 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_needs_a_plan_issued_to_the_same_window() {
+        // H1: the run is bound to a plan this server issued to the confirming connection.
+        let mut f = fixture(2);
+        let ids = vec![f.public(0)];
+        assert_eq!(
+            f.app.start_agent_restart(CLIENT, 1, &ids),
+            Err(RestartStartError::PlanStale),
+            "no plan was issued"
+        );
+        let plan_id = f.issue(&[Agent::Claude]);
+        assert_eq!(
+            f.app.start_agent_restart(CLIENT + 1, plan_id, &ids),
+            Err(RestartStartError::PlanStale),
+            "another connection's plan"
+        );
+        // A pane that was not a restartable row of the plan is ignored.
+        f.terminal(1)
+            .set_detected_state(Some(Agent::Claude), AgentState::Working);
+        let plan_id = f.issue(&[Agent::Claude]);
+        f.terminal(1)
+            .set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        let both = vec![f.public(0), f.public(1)];
+        assert_eq!(f.app.start_agent_restart(CLIENT, plan_id, &both), Ok(1));
+        assert_eq!(f.run().panes.len(), 1);
+        // A plan confirms one run only.
+        f.app.advance_agent_restart(Instant::now());
+        f.expect_exit(0, "/exit").await;
+        f.app.agent_restart.run = None;
+        assert_eq!(
+            f.app.start_agent_restart(CLIENT, plan_id, &both),
+            Err(RestartStartError::PlanStale)
+        );
+        // A window that went away takes its plan with it.
+        let plan_id = f.issue(&[Agent::Claude]);
+        f.app.forget_agent_restart_client(CLIENT);
+        assert_eq!(
+            f.app.start_agent_restart(CLIENT, plan_id, &both),
+            Err(RestartStartError::PlanStale)
+        );
+        f.assert_no_write(1).await;
+    }
+
+    #[tokio::test]
+    async fn rows_are_bound_to_the_reviewed_agent_and_session() {
+        use AgentRestartReason as R;
+        // H4: a different session in the pane after the owner's review is skipped, at
+        // confirm and when the pane's turn comes.
+        let mut f = fixture(2);
+        let plan_id = f.issue(&[Agent::Claude]);
+        f.terminal(0).persisted_agent_session =
+            Some(session("kelpie:claude", "claude", "replaced"));
+        let ids = vec![f.public(0), f.public(1)];
+        assert_eq!(f.app.start_agent_restart(CLIENT, plan_id, &ids), Ok(1));
+        assert_eq!(f.run().panes[0].reason, Some(R::SessionChanged));
+        let now = Instant::now();
+        // Pane 1 switches conversation while pane 0 is being decided.
+        f.terminal(1).persisted_agent_session =
+            Some(session("kelpie:claude", "claude", "switched"));
+        assert!(f.app.advance_agent_restart(now));
+        let run = f.run();
+        assert_eq!(run.panes[1].outcome, AgentRestartOutcome::Skipped);
+        assert_eq!(run.panes[1].reason, Some(R::SessionChanged));
+        assert!(!run.active);
+        f.assert_no_write(0).await;
+        f.assert_no_write(1).await;
+    }
+
+    #[tokio::test]
+    async fn owner_input_since_the_plan_cancels_without_supervisor_mode() {
+        // H2: the owner typed after reviewing the plan; a later repaint makes the prompt
+        // look clean again, but the pane is still skipped (sticky for the run).
+        let mut f = fixture(2);
+        let plan_id = f.issue(&[Agent::Claude]);
+        let later = crate::supervisor::now_ms() + 5;
+        f.activity(0).set_stamps_for_test(later + 10, later);
+        let ids = vec![f.public(0), f.public(1)];
+        assert_eq!(f.app.start_agent_restart(CLIENT, plan_id, &ids), Ok(1));
+        assert_eq!(
+            f.run().panes[0].reason,
+            Some(AgentRestartReason::OwnerInput)
+        );
+        // Pane 1: owner input after the confirm, repainted, before its turn.
+        f.activity(1).set_stamps_for_test(later + 10, later);
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        assert_eq!(
+            f.run().panes[1].reason,
+            Some(AgentRestartReason::OwnerInput)
+        );
+        f.assert_no_write(0).await;
+        f.assert_no_write(1).await;
+    }
+
+    #[tokio::test]
+    async fn a_queued_exit_is_dropped_when_the_agent_leaves_or_starts_working() {
+        // H2 (generation fence with supervisor mode off) and H3 (pane left Idle): the
+        // exit was accepted, but the writer has not reached its first byte yet.
+        for (agent, state, process_exited, reason) in [
+            (
+                None,
+                AgentState::Unknown,
+                true,
+                AgentRestartReason::SessionChanged,
+            ),
+            (
+                Some(Agent::Claude),
+                AgentState::Working,
+                false,
+                AgentRestartReason::Working,
+            ),
+        ] {
+            let mut f = fixture(1);
+            f.app.agent_restart.exit_hold = Some(Duration::from_millis(200));
+            assert_eq!(f.start(&[0]), Ok(1));
+            assert!(f.app.advance_agent_restart(Instant::now()));
+            assert_eq!(f.run().panes[0].outcome, AgentRestartOutcome::Exiting);
+            let pane_id = f.panes[0].pane_id;
+            f.app.handle_internal_event(AppEvent::StateChanged {
+                pane_id,
+                agent,
+                state,
+                visible_blocker: false,
+                visible_working: state == AgentState::Working,
+                process_exited,
+                observed_at: Instant::now(),
+            });
+            // The parked write is released, finds its fence tripped and completes.
+            while f
+                .app
+                .state
+                .supervisor
+                .submits
+                .get("restart-1-0-exit")
+                .is_some_and(|receipt| receipt.state == SubmitState::Accepted)
+            {
+                f.pump_submit_event().await;
+            }
+            assert!(f.app.advance_agent_restart(Instant::now()), "{state:?}");
+            let run = f.run();
+            assert_eq!(
+                run.panes[0].outcome,
+                AgentRestartOutcome::Skipped,
+                "{state:?}"
+            );
+            assert_eq!(run.panes[0].reason, Some(reason), "{state:?}");
+            f.assert_no_write(0).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_exit_waits_for_room_for_both_receipts() {
+        // M1: with one free ledger slot the exit is not sent, so an exited agent never
+        // finds no room for its relaunch receipt.
+        let mut f = fixture(1);
+        f.app.state.supervisor.submits.set_cap_for_test(1);
+        assert_eq!(f.start(&[0]), Ok(1));
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        let run = f.run();
+        assert_eq!(run.panes[0].outcome, AgentRestartOutcome::Failed);
+        assert_eq!(run.panes[0].error_code.as_deref(), Some("submit_capacity"));
+        f.assert_no_write(0).await;
+
+        // With room for both, the resume id stays held while the exit is out: no other
+        // caller can take it or the last slot.
+        let mut f = fixture(1);
+        f.app.state.supervisor.submits.set_cap_for_test(2);
+        assert_eq!(f.start(&[0]), Ok(1));
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        f.expect_exit(0, "/exit").await;
+        assert!(f.app.state.supervisor.submits.is_full());
+        assert!(f
+            .app
+            .state
+            .supervisor
+            .submits
+            .has_room_for("restart-1-0-resume"));
+        f.agent_exits(0);
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        assert_eq!(f.run().panes[0].outcome, AgentRestartOutcome::Restarted);
+    }
+
+    #[tokio::test]
+    async fn an_exit_report_racing_the_enter_still_relaunches() {
+        // M2: the exit's Enter reached the PTY and the agent's exit bumped the
+        // generation before the waiter closed the fence: the receipt reads
+        // indeterminate (generation changed during write), but the bytes were written.
+        let mut f = fixture(1);
+        assert_eq!(f.start(&[0]), Ok(1));
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        let (text, enter) = f.exit_bytes(0, "/exit");
+        assert_eq!(f.next_write(0).await, text);
+        assert_eq!(f.next_write(0).await, enter);
+        f.app.state.supervisor.submits.complete(
+            "restart-1-0-exit",
+            &Ok(()),
+            crate::supervisor::fence::FenceSnapshot {
+                committed: true,
+                reason: Some(crate::supervisor::fence::FenceReason::GenerationChanged),
+            },
+            1,
+            crate::supervisor::now_ms(),
+        );
+        f.agent_exits(0);
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        assert_eq!(
+            f.next_write(0).await,
+            f.start_bytes(0, &["claude", "--resume", "sess-0"])
+        );
+        assert_eq!(f.run().panes[0].outcome, AgentRestartOutcome::Restarted);
+    }
+
+    #[tokio::test]
+    async fn a_pane_moved_after_its_exit_relaunches_at_its_new_address() {
+        // M3: the relaunch resolves the pane's current public id.
+        let mut f = fixture(2);
+        assert_eq!(f.start(&[0]), Ok(1));
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        f.expect_exit(0, "/exit").await;
+        let before = f.public(0);
+        let tab_id = f.app.public_tab_id(1, 0).unwrap();
+        let raw = f.app.handle_api_request(Request {
+            id: "move".into(),
+            method: Method::PaneMove(crate::api::schema::panes::PaneMoveParams {
+                pane_id: before.clone(),
+                destination: crate::api::schema::panes::PaneMoveDestination::Tab {
+                    tab_id,
+                    target_pane_id: None,
+                    split: crate::api::schema::SplitDirection::Right,
+                    ratio: None,
+                },
+                focus: false,
+            }),
+        });
+        assert!(!raw.contains("\"error\""), "{raw}");
+        assert_ne!(f.public(0), before);
+        f.agent_exits(0);
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        let run = f.run();
+        assert_eq!(
+            run.panes[0].outcome,
+            AgentRestartOutcome::Restarted,
+            "{run:?}"
+        );
+        assert_eq!(run.panes[0].pane_id, f.public(0));
+    }
+
+    #[tokio::test]
     async fn exit_timeout_sends_nothing_more() {
         let mut f = fixture(1);
+        // `[session] restart_exit_timeout_ms`.
+        f.app.set_agent_restart_timings(1500, 2000);
         assert_eq!(f.start(&[0]), Ok(1));
         let now = Instant::now();
         assert!(f.app.advance_agent_restart(now));
         f.expect_exit(0, "/exit").await;
-        assert!(!f.app.advance_agent_restart(now + RESTART_EXIT_TIMEOUT / 2));
-        assert!(f.app.advance_agent_restart(now + RESTART_EXIT_TIMEOUT));
+        assert!(!f
+            .app
+            .advance_agent_restart(now + Duration::from_millis(1999)));
+        assert!(f
+            .app
+            .advance_agent_restart(now + Duration::from_millis(2000)));
         let run = f.run();
         assert_eq!(run.panes[0].outcome, AgentRestartOutcome::Failed);
         assert_eq!(run.panes[0].reason, Some(AgentRestartReason::ExitTimeout));
         assert!(!run.active);
         f.assert_no_write(0).await;
+    }
+
+    #[tokio::test]
+    async fn configured_stagger_spaces_the_panes() {
+        let mut f = fixture(2);
+        f.app.set_agent_restart_timings(300, 10_000);
+        assert_eq!(f.start(&[0, 1]), Ok(2));
+        let now = Instant::now();
+        assert!(f.app.advance_agent_restart(now));
+        f.expect_exit(0, "/exit").await;
+        f.agent_exits(0);
+        assert!(f.app.advance_agent_restart(now));
+        f.next_write(0).await;
+        assert!(!f
+            .app
+            .advance_agent_restart(now + Duration::from_millis(299)));
+        assert!(f
+            .app
+            .advance_agent_restart(now + Duration::from_millis(300)));
+        assert_eq!(f.run().panes[1].outcome, AgentRestartOutcome::Exiting);
     }
 
     #[tokio::test]
@@ -1406,13 +2050,7 @@ mod tests {
         assert!(f.app.advance_agent_restart(now));
         f.expect_exit(0, "/exit").await;
         // The owner types in pane 0 while it is exiting.
-        let activity = std::sync::Arc::clone(
-            f.app
-                .lookup_runtime_sender(0, f.panes[0].pane_id)
-                .unwrap()
-                .supervisor_activity(),
-        );
-        activity.record_owner_input();
+        f.activity(0).record_owner_input();
         assert!(f.app.advance_agent_restart(now));
         let run = f.run();
         assert_eq!(run.panes[0].outcome, AgentRestartOutcome::Skipped);
@@ -1454,6 +2092,55 @@ mod tests {
             .delegations
             .active(pane, crate::supervisor::now_ms())
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_exited_session_loses_its_delegation_even_when_the_relaunch_is_cancelled() {
+        // H7: the owner types after the exit was written; no relaunch, but the ended
+        // session's delegation must not carry over to whatever runs next in the pane.
+        let mut f = fixture(1);
+        let pane = f.panes[0].pane_id;
+        crate::supervisor::set_enabled_for_test(Some(true));
+        let public = f.public(0);
+        f.app
+            .apply_supervisor_delegation(
+                0,
+                pane,
+                &public,
+                crate::supervisor::delegation::DelegationChoice::Hours2,
+                crate::supervisor::now_ms(),
+            )
+            .unwrap();
+        assert_eq!(f.start(&[0]), Ok(1));
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        f.expect_exit(0, "/exit").await;
+        f.activity(0).record_owner_input();
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        assert_eq!(
+            f.run().panes[0].reason,
+            Some(AgentRestartReason::OwnerInput)
+        );
+        assert!(f
+            .app
+            .state
+            .supervisor
+            .delegations
+            .active(pane, crate::supervisor::now_ms())
+            .is_none());
+        f.assert_no_write(0).await;
+    }
+
+    #[tokio::test]
+    async fn a_pane_closed_before_the_confirm_keeps_its_row() {
+        // L1: a selected pane that is gone is reported, not dropped.
+        let mut f = fixture(2);
+        let plan_id = f.issue(&[Agent::Claude]);
+        let ids = vec![f.public(0), f.public(1)];
+        f.terminal(1).set_detected_state(None, AgentState::Unknown);
+        assert_eq!(f.app.start_agent_restart(CLIENT, plan_id, &ids), Ok(1));
+        let run = f.run();
+        assert_eq!(run.panes.len(), 2);
+        assert_eq!(run.panes[1].reason, Some(AgentRestartReason::PaneGone));
     }
 
     #[test]

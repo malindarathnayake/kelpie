@@ -996,6 +996,7 @@ impl HeadlessServer {
         });
         let was_foreground = self.foreground_client_id == Some(client_id);
         let removed = self.clients.remove(&client_id);
+        self.app.forget_agent_restart_client(client_id);
         if removed
             .as_ref()
             .is_some_and(|client| client.account_usage_subscribed)
@@ -3148,7 +3149,15 @@ impl HeadlessServer {
 
         let metadata_expired = self.app.expire_due_metadata(Instant::now());
         if let api::schema::Method::ServerLiveHandoff(params) = &msg.request.method {
-            let handoff_result = self.perform_live_handoff(params.clone());
+            // Fork: a "restart agents" run lives only in this process; handing the PTYs
+            // over mid-run would strand a pane between its exit and its relaunch.
+            let handoff_result = if self.app.agent_restart_active() {
+                Err(io::Error::other(
+                    "a restart agents run is active; retry when it finishes",
+                ))
+            } else {
+                self.perform_live_handoff(params.clone())
+            };
             let handoff_succeeded = handoff_result.is_ok();
             let response = match handoff_result {
                 Ok(()) => serde_json::to_string(&api::schema::SuccessResponse {

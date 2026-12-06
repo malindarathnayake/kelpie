@@ -297,6 +297,10 @@ pub struct SubmitLedger {
     /// Per pane: the last hook report that matched nothing, as a time. Unconfirmed receipts
     /// of that pane written (or, in flight, accepted) before it can no longer be confirmed.
     ack_retired_before_ms: HashMap<PaneId, u64>,
+    /// Fork: ids held back for one "restart agents" pane (its exit and resume receipts),
+    /// so the relaunch cannot find the ledger full or its id taken after the exit.
+    /// At most two at a time; each counts against the cap until inserted or released.
+    reserved: Vec<String>,
     #[cfg(test)]
     cap_override: Option<usize>,
 }
@@ -431,7 +435,45 @@ impl SubmitLedger {
     }
 
     pub fn is_full(&self) -> bool {
-        self.entries.len() >= self.cap()
+        self.entries.len() + self.reserved.len() >= self.cap()
+    }
+
+    /// True when `submit_id` may be inserted now: it holds a reservation, or the ledger
+    /// has a free slot besides the reserved ones.
+    pub fn has_room_for(&self, submit_id: &str) -> bool {
+        self.reserved.iter().any(|id| id == submit_id) || !self.is_full()
+    }
+
+    /// Fork ("restart agents"): reserves room and the ids for every receipt of one pane
+    /// step. False, and nothing reserved, when an id is used or reserved, or the ledger
+    /// lacks room for all of them.
+    pub fn reserve(&mut self, submit_ids: &[&str]) -> bool {
+        let taken = submit_ids.iter().any(|id| {
+            self.entries.contains_key(*id) || self.reserved.iter().any(|held| held == id)
+        });
+        if taken || self.entries.len() + self.reserved.len() + submit_ids.len() > self.cap() {
+            return false;
+        }
+        self.reserved
+            .extend(submit_ids.iter().map(|id| (*id).to_string()));
+        true
+    }
+
+    /// Gives back a reservation that was not used. Unknown ids are ignored.
+    pub fn release_reservation(&mut self, submit_id: &str) {
+        self.reserved.retain(|id| id != submit_id);
+    }
+
+    /// Fork ("restart agents"): trips the fences of this pane's `exit` writes that are
+    /// still in flight. An exit that has not reached its first byte is then dropped.
+    pub fn trip_pane_exits(&mut self, pane: PaneId, reason: FenceReason) {
+        for entry in self.entries.values().filter(|e| {
+            e.pane == pane
+                && e.receipt.kind == SubmitKind::Exit
+                && e.receipt.state == SubmitState::Accepted
+        }) {
+            entry.fence.trip(reason);
+        }
     }
 
     /// Same id with the same kind, question, target and text returns the stored receipt;
@@ -439,6 +481,11 @@ impl SubmitLedger {
     /// launch bumps the generation), so it compares epoch, pane, session id and agent.
     pub fn repeat(&self, submit_id: &str, key: RequestKey<'_>) -> Repeat {
         let Some(e) = self.entries.get(submit_id) else {
+            // A reserved id belongs to a "restart agents" step; only its own (new) exit
+            // write may take it, which `insert_accepted` decides.
+            if key.kind != SubmitKind::Exit && self.reserved.iter().any(|id| id == submit_id) {
+                return Repeat::Conflict;
+            }
             return Repeat::New;
         };
         let r = &e.receipt;
@@ -469,9 +516,10 @@ impl SubmitLedger {
         fence: SubmitFence,
         now_ms: u64,
     ) -> Option<SubmitReceipt> {
-        if self.is_full() || self.entries.contains_key(submit_id) {
+        if !self.has_room_for(submit_id) || self.entries.contains_key(submit_id) {
             return None;
         }
+        self.release_reservation(submit_id);
         let receipt = SubmitReceipt {
             submit_id: submit_id.to_string(),
             target_ref: new.target_ref,

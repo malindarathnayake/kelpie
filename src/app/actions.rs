@@ -1728,7 +1728,7 @@ impl AppState {
             .clone();
         let previous_seen = self.workspaces[ws_idx].pane_state(pane_id)?.seen;
         let now = Instant::now();
-        let supervisor_on = crate::supervisor::enabled();
+        let supervisor_on = self.supervisor_tracking();
         let (
             mutation,
             managed_changed,
@@ -1813,7 +1813,17 @@ impl AppState {
             || (change.state == AgentState::Idle && suppress_acquisition_completion);
         if change.previous_state != change.state {
             self.next_agent_state_change_seq += 1;
-            if crate::supervisor::enabled() {
+            if self.restart_tracking
+                && matches!(change.state, AgentState::Working | AgentState::Blocked)
+            {
+                // Fork: a pane that left Idle must not get a "restart agents" exit that
+                // has not reached its first byte yet.
+                self.supervisor.submits.trip_pane_exits(
+                    pane_id,
+                    crate::supervisor::fence::FenceReason::GenerationChanged,
+                );
+            }
+            if self.supervisor_tracking() {
                 self.supervisor.on_transition(
                     pane_id,
                     change.previous_state,

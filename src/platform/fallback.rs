@@ -210,6 +210,11 @@ pub(crate) fn available_pane_shell(_child_pid: u32) -> Option<String> {
     None
 }
 
+/// Unsupported platform stub: no shell to return to is known.
+pub(crate) fn pane_shell_outlives_agent(_child_pid: u32, _agent_pid: u32) -> bool {
+    false
+}
+
 /// Unsupported platform stub.
 pub fn foreground_job(_child_pid: u32) -> Option<ForegroundJob> {
     None

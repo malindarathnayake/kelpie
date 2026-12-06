@@ -125,6 +125,9 @@ pub(super) struct ResumeLaunch {
     pub(super) public_pane_id: String,
     pub(super) session_id: String,
     pub(super) agent: crate::detect::Agent,
+    /// Launch name; None derives one from `submit_id`. "Restart agents" keeps the name
+    /// the agent had before its exit.
+    pub(super) name: Option<String>,
     /// `agent.resume` honours the one-time handoff and shows the hand-over reminder;
     /// "restart agents" does neither and refuses a latched pane.
     pub(super) allow_handoff: bool,
@@ -360,6 +363,7 @@ impl App {
             public_pane_id: params.pane_id.clone(),
             session_id: params.session_id.clone(),
             agent: resume_agent,
+            name: None,
             allow_handoff: true,
         };
         match self.launch_resume(ws_idx, pane_id, &launch) {
@@ -430,11 +434,14 @@ impl App {
                 "agent.resume has no resume plan for this session".into(),
             ));
         };
-        let name = resume_agent_name(&launch.submit_id);
+        let name = launch
+            .name
+            .clone()
+            .unwrap_or_else(|| resume_agent_name(&launch.submit_id));
         if !self.agent_name_conflicts(&name, "").is_empty() {
             return Err(reject(
                 "agent_name_taken",
-                "the launch name derived from submit_id is already used".into(),
+                "the launch name is already used".into(),
             ));
         }
         // Owner input in this PTY may have left text on the shell line, which the start
@@ -632,7 +639,7 @@ impl App {
             }
             Repeat::New => {}
         }
-        if self.state.supervisor.submits.is_full() {
+        if !self.state.supervisor.submits.has_room_for(&req.submit_id) {
             return reject(
                 id,
                 "submit_capacity",
@@ -1083,6 +1090,7 @@ impl App {
         &mut self,
         target_ref: TargetRef,
         submit_id: String,
+        hold: Option<Duration>,
     ) -> Result<SubmitReceipt, String> {
         let raw = self.handle_supervised_write(
             format!("restart:{submit_id}"),
@@ -1094,7 +1102,7 @@ impl App {
                 question_id: None,
                 text: None,
             },
-            None,
+            hold,
         );
         let value: serde_json::Value =
             serde_json::from_str(&raw).map_err(|_| "submit_failed".to_string())?;
@@ -1119,7 +1127,15 @@ impl App {
         params: AgentSubmitStatusParams,
     ) -> String {
         let log = RequestLog::new("agent.submit_status", &id);
-        if !crate::supervisor::enabled() {
+        // With supervisor mode off the ledger holds only the owner's "restart agents"
+        // receipts (`exit` and its `resume`); those stay readable from the run report.
+        let restart_receipt = self
+            .state
+            .supervisor
+            .submits
+            .get(&params.submit_id)
+            .is_some_and(|receipt| matches!(receipt.kind, SubmitKind::Exit | SubmitKind::Resume));
+        if !crate::supervisor::enabled() && !restart_receipt {
             let response = encode_error(
                 id,
                 "supervisor_disabled",

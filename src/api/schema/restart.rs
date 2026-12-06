@@ -15,7 +15,7 @@ pub struct AgentRestartPlanParams {
 /// What a restart would do, pane by pane, plus the current or last run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentRestartPlan {
-    /// Most panes one run restarts; later candidates are skipped with `cap`.
+    /// Most panes one run restarts; the owner selects at most this many.
     pub pane_cap: u32,
     /// Agent panes of the requested agents, in workspace order.
     pub panes: Vec<AgentRestartPlanPane>,
@@ -78,6 +78,11 @@ pub enum AgentRestartReason {
     AgentUnverified,
     /// Beyond the per-run pane cap.
     Cap,
+    /// The pane hosts a different agent or session than the owner reviewed.
+    SessionChanged,
+    /// The agent is the pane's root process, or the pane's shell would not take the
+    /// prompt back: exiting would close or strand the pane.
+    NoShell,
     /// The owner typed in the pane during its step.
     OwnerInput,
     /// The pane is gone or changed since the plan.
@@ -118,6 +123,9 @@ pub struct AgentRestartRunPane {
     /// Rejection code of the exit write or the start path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// Receipt of the exit command (`agent.submit_status`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_submit_id: Option<String>,
     /// Receipt of the relaunch (`agent.submit_status`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_submit_id: Option<String>,
@@ -150,6 +158,8 @@ impl AgentRestartReason {
             Self::UnsupportedAgent => "unsupported_agent",
             Self::AgentUnverified => "agent_unverified",
             Self::Cap => "cap",
+            Self::SessionChanged => "session_changed",
+            Self::NoShell => "no_shell",
             Self::OwnerInput => "owner_input",
             Self::PaneGone => "pane_gone",
             Self::ExitRejected => "exit_rejected",

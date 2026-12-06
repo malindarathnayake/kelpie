@@ -616,6 +616,23 @@ mod fallback;
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub use fallback::*;
 
+/// Fork ("restart agents"): true when the pane's root process `root_name` is a shell and
+/// the agent at `agent_pid` runs in its own job, so the shell takes the prompt back when
+/// the agent exits. False for `exec claude`, where the agent is the root process and its
+/// exit closes the pane.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn shell_outlives_agent_job(
+    child_pid: u32,
+    root_name: &str,
+    agent_pid: u32,
+    job: &ForegroundJob,
+) -> bool {
+    agent_pid != child_pid
+        && job.process_group_id != child_pid
+        && job.processes.iter().any(|process| process.pid == agent_pid)
+        && is_pane_shell_process_name(root_name)
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn available_pane_shell_from_job(child_pid: u32, job: ForegroundJob) -> Option<String> {
     if job.process_group_id != child_pid
