@@ -2259,6 +2259,53 @@ fn install_hermes_writes_plugin_and_enables_it() {
 }
 
 #[test]
+fn hermes_and_grok_installs_check_every_file_before_the_first_write() {
+    // MEDIUM 9: a refused second destination must not leave the first one replaced.
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    let hermes_dir = home.join(".hermes");
+    fs::create_dir_all(&hermes_dir).unwrap();
+    fs::write(
+        hermes_dir.join("config.yaml"),
+        "model:
+  provider: auto
+",
+    )
+    .unwrap();
+    std::env::set_var("HOME", &home);
+    let installed = install_hermes().unwrap();
+    let manifest = installed
+        .plugin_dir
+        .join(HERMES_PLUGIN_MANIFEST_INSTALL_NAME);
+    let init = installed.plugin_dir.join(HERMES_PLUGIN_INIT_INSTALL_NAME);
+    fs::write(&manifest, "older manifest").unwrap();
+    let outside = base.join("outside.py");
+    fs::write(&outside, "keep").unwrap();
+    fs::remove_file(&init).unwrap();
+    fs::hard_link(&outside, &init).unwrap();
+    assert!(install_hermes().is_err());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "older manifest");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+    std::env::remove_var("HOME");
+
+    let grok_dir = base.join(".grok");
+    let hooks_dir = grok_dir.join("hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    std::env::set_var(GROK_CONFIG_DIR_ENV_VAR, &grok_dir);
+    let hook = hooks_dir.join(GROK_HOOK_INSTALL_NAME);
+    fs::write(&hook, "older hook").unwrap();
+    let outside = base.join("outside.json");
+    fs::write(&outside, "keep").unwrap();
+    fs::hard_link(&outside, hooks_dir.join(GROK_HOOK_CONFIG_INSTALL_NAME)).unwrap();
+    assert!(install_grok().is_err());
+    assert_eq!(fs::read_to_string(&hook).unwrap(), "older hook");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+    std::env::remove_var(GROK_CONFIG_DIR_ENV_VAR);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn install_hermes_is_idempotent_for_enabled_entry() {
     let _lock = integration_env_lock();
     let base = unique_base();

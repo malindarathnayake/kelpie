@@ -247,16 +247,33 @@ fn foreign_hook(header: &str, label: &str) -> bool {
     })
 }
 
-/// Refuses when the hook file belongs to another integration, before any change.
+/// Refuses when the hook file belongs to another integration, or when its header cannot
+/// be read to tell, before any change.
 fn refuse_foreign(path: &Path, label: &str) -> io::Result<()> {
     let is_file = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
-    if is_file && read_hook_header(path).is_some_and(|header| foreign_hook(&header, label)) {
-        return Err(io::Error::other(format!(
-            "refusing to remove {}: it belongs to another kelpie integration",
+    let header = is_file.then(|| read_hook_header(path)).flatten();
+    match removal_refusal(is_file, header.as_deref(), label) {
+        Some(reason) => Err(io::Error::other(format!(
+            "refusing to remove {}: {reason}",
             path.display()
-        )));
+        ))),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Why a regular hook file must not be removed: another integration's marker, or an
+/// unreadable header (it could be a supported agent's hook in a shared directory).
+fn removal_refusal(is_file: bool, header: Option<&str>, label: &str) -> Option<&'static str> {
+    match (is_file, header) {
+        (false, _) => None,
+        (true, None) => Some(
+            "its header cannot be read to confirm it is this integration's hook; delete it by hand",
+        ),
+        (true, Some(header)) if foreign_hook(header, label) => {
+            Some("it belongs to another kelpie integration")
+        }
+        (true, Some(_)) => None,
+    }
 }
 
 /// Refuses when a directory between the config directory and the hook is a link,
@@ -1064,6 +1081,48 @@ b = 2
 "
             )
         );
+    }
+
+    #[test]
+    fn an_unreadable_hook_header_stops_removal() {
+        // MEDIUM 7: a regular file whose marker cannot be read may be a supported
+        // agent's hook in a shared directory.
+        assert!(removal_refusal(true, None, "qoder")
+            .is_some_and(|reason| reason.contains("cannot be read")));
+        assert!(
+            removal_refusal(true, Some("# KELPIE_INTEGRATION_ID=claude"), "qoder")
+                .is_some_and(|reason| reason.contains("another kelpie integration"))
+        );
+        assert_eq!(
+            removal_refusal(true, Some("# KELPIE_INTEGRATION_ID=qoder"), "qoder"),
+            None
+        );
+        assert_eq!(removal_refusal(true, Some("no marker"), "qoder"), None);
+        assert_eq!(removal_refusal(false, None, "qoder"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_hook_is_not_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = integration_env_lock();
+        let _home = TempHome::new("unreadable");
+        let integration = RetiredIntegration::Target(IntegrationTarget::Droid);
+        let hook = integration.hook_path().unwrap();
+        write(
+            &hook,
+            "# KELPIE_INTEGRATION_ID=claude
+",
+        );
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&hook).is_ok() {
+            // Running as root: the file stays readable.
+            return;
+        }
+        let err = uninstall(integration).unwrap_err();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(err.to_string().contains("cannot be read"), "{err}");
+        assert!(hook.exists());
     }
 
     #[test]

@@ -85,9 +85,11 @@ pub(crate) fn write_managed_hook(
     write_asset(path.as_ref(), contents.as_ref(), true)
 }
 
-/// Refuses a managed asset path that is a link, a non-file or a hard-linked
-/// file. Returns the existing file's metadata when there is one. Installs
-/// that write several assets call this for all of them before the first write.
+/// Refuses a managed asset path that is a link, a non-file, a hard-linked
+/// file or a file the user cannot write (a read-only file is not replaced just
+/// because its directory is writable). Returns the existing file's metadata
+/// when there is one. Installs that write several assets call this for all of
+/// them before the first write.
 pub(crate) fn check_managed_target(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::other(format!(
@@ -104,7 +106,20 @@ pub(crate) fn check_managed_target(path: &Path) -> io::Result<Option<fs::Metadat
                 path.display()
             )))
         }
-        Ok(metadata) => Ok(Some(metadata)),
+        Ok(metadata) => {
+            // Opening for write (no truncation) applies the file's own mode bits and
+            // ACL, as the in-place write before staged replacement did.
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|err| {
+                    io::Error::new(
+                        err.kind(),
+                        format!("refusing to replace {}: {err}", path.display()),
+                    )
+                })?;
+            Ok(Some(metadata))
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
@@ -153,7 +168,8 @@ fn write_asset(path: &Path, contents: &[u8], executable: bool) -> io::Result<()>
 
 /// Unix: a hook gets 0755; any other asset keeps the mode of the file it
 /// replaces (a new one keeps the umask default). Set on the open handle.
-/// Windows: the staged file takes the directory's inherited ACL.
+/// Windows: the staged file takes the directory's inherited ACL; a file-specific
+/// ACL on the replaced file is not copied (only write access to it is checked).
 fn set_staged_mode(
     _file: &fs::File,
     _existing: Option<&fs::Metadata>,
@@ -219,6 +235,29 @@ mod managed_asset_tests {
         let kept = mode(&plugin);
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(kept, 0o600);
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        // MEDIUM 8: the directory is writable, the file is not.
+        let dir = temp_dir("readonly");
+        let path = dir.join("extension.ts");
+        fs::write(&path, "old").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let refused = write_managed_asset(&path, "new");
+        let checked = check_managed_target(&path);
+        let kept = fs::read_to_string(&path).unwrap();
+        #[allow(clippy::permissions_set_readonly_false)] // test cleanup of its own file
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(refused.is_err());
+        assert!(checked.is_err(), "the pre-write check refuses it too");
+        assert_eq!(kept, "old");
+        assert_eq!(leftovers, 1, "no temporary file left behind");
     }
 
     #[test]

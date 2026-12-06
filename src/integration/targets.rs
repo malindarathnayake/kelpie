@@ -293,6 +293,14 @@ pub(crate) fn install_hermes() -> io::Result<HermesInstallPaths> {
     }
 
     let plugin_dir = hermes_plugin_dir()?;
+    // Both destinations are checked before the first write, so a refused one cannot
+    // leave a manifest and a module of different versions behind.
+    for asset in [
+        HERMES_PLUGIN_MANIFEST_INSTALL_NAME,
+        HERMES_PLUGIN_INIT_INSTALL_NAME,
+    ] {
+        check_managed_target(&plugin_dir.join(asset))?;
+    }
     fs::create_dir_all(&plugin_dir)?;
     write_managed_asset(
         plugin_dir.join(HERMES_PLUGIN_MANIFEST_INSTALL_NAME),
@@ -923,9 +931,12 @@ pub(crate) fn install_grok() -> io::Result<GrokInstallPaths> {
     fs::create_dir_all(&hooks_dir)?;
 
     let hook_path = hooks_dir.join(GROK_HOOK_INSTALL_NAME);
+    let config_path = hooks_dir.join(GROK_HOOK_CONFIG_INSTALL_NAME);
+    // Both files are checked before the first write (see install_hermes).
+    check_managed_target(&hook_path)?;
+    check_managed_target(&config_path)?;
     write_managed_hook(&hook_path, GROK_HOOK_ASSET)?;
 
-    let config_path = hooks_dir.join(GROK_HOOK_CONFIG_INSTALL_NAME);
     write_managed_asset(
         &config_path,
         serde_json::to_string_pretty(&grok_hook_config(&hook_path))?,
