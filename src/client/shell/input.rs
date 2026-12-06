@@ -197,10 +197,9 @@ impl ClientShellState {
         // Fork (0.3.5): a focused sidebar filter takes committed and pasted text as it
         // takes keys, before a copy-mode search prompt.
         let filter_focused = self.overlay.is_none() && self.sidebar_filter_takes_keys();
-        if !filter_focused
-            && !(self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked())
-            && self.insert_copy_search_text(text)
-        {
+        let preview_blocked =
+            self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked();
+        if !filter_focused && !preview_blocked && self.insert_copy_search_text(text) {
             outcome.repaint = true;
             return true;
         }
