@@ -129,8 +129,13 @@ pub(super) struct ResumeLaunch {
     /// the agent had before its exit.
     pub(super) name: Option<String>,
     /// `agent.resume` honours the one-time handoff and shows the hand-over reminder;
-    /// "restart agents" does neither and refuses a latched pane.
+    /// "restart agents" does neither.
     pub(super) allow_handoff: bool,
+    /// "Restart agents": the owner's confirm in the restart dialog is the one-time
+    /// handoff for this pane, covering its relaunch as it covered its exit, so the sticky
+    /// owner-input latch does not refuse it. The run itself cancels the pane when the
+    /// owner typed after the plan was issued.
+    pub(super) owner_confirmed: bool,
 }
 
 /// Why `App::launch_resume` refused, with the `agent.resume` error code.
@@ -365,6 +370,7 @@ impl App {
             agent: resume_agent,
             name: None,
             allow_handoff: true,
+            owner_confirmed: false,
         };
         match self.launch_resume(ws_idx, pane_id, &launch) {
             Ok(receipt) => {
@@ -464,7 +470,7 @@ impl App {
         let operator_handoff = (launch.allow_handoff && activity.draft_latched())
             .then(|| activity.valid_handoff(target_ref.generation, now))
             .flatten();
-        if activity.draft_latched() && operator_handoff.is_none() {
+        if activity.draft_latched() && operator_handoff.is_none() && !launch.owner_confirmed {
             // Resume honours only the one-shot handoff. A delegated pane already shows the
             // delegation instead of the reminder, so a reminder noted here would stay
             // hidden and then surface when the delegation ends; the message alone asks

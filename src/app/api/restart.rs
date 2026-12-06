@@ -59,6 +59,11 @@ const PLAN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_ISSUED_PLANS: usize = 16;
 /// How long after a run the resume evidence of its panes keeps being collected.
 const EVIDENCE_WINDOW: Duration = Duration::from_secs(60);
+/// After the exit timeout cancels an exit write still in flight, how long the run waits
+/// for the writer's own outcome: its deadline (`SUBMIT_DEADLINE`, from acceptance) plus
+/// room for the Enter of a text that was already committed.
+const EXIT_WRITE_SETTLE: Duration =
+    Duration::from_secs(crate::supervisor::submit::SUBMIT_DEADLINE.as_secs() + 5);
 
 /// Active and last run of this server process, and the plans issued to attached
 /// windows. Not persisted.
@@ -151,7 +156,13 @@ struct Run {
 #[derive(Debug)]
 enum Step {
     Idle,
-    Exiting { deadline: Instant },
+    /// The exit command was handed to the writer. `cancelled`: the exit timeout passed
+    /// while the write was still in flight and its fence was tripped; the run now waits
+    /// for the writer's outcome until `deadline`.
+    Exiting {
+        deadline: Instant,
+        cancelled: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -714,7 +725,7 @@ impl App {
         }
         Some(match &run.step {
             Step::Idle => run.next_at,
-            Step::Exiting { deadline } => *deadline,
+            Step::Exiting { deadline, .. } => *deadline,
         })
     }
 
@@ -876,6 +887,7 @@ impl App {
                 if let Some(run) = self.agent_restart.run.as_mut() {
                     run.step = Step::Exiting {
                         deadline: now + exit_timeout,
+                        cancelled: false,
                     };
                 }
             }
@@ -902,14 +914,17 @@ impl App {
 
     /// Checks the pane whose exit command was sent. Returns true when its step settled.
     fn restart_poll_exit(&mut self, now: Instant) -> bool {
-        let Some((index, deadline, plan_issued_ms)) =
-            self.agent_restart
-                .run
-                .as_ref()
-                .and_then(|run| match &run.step {
-                    Step::Exiting { deadline } => Some((run.cursor, *deadline, run.plan_issued_ms)),
-                    Step::Idle => None,
-                })
+        let Some((index, deadline, cancelled, plan_issued_ms)) = self
+            .agent_restart
+            .run
+            .as_ref()
+            .and_then(|run| match &run.step {
+                Step::Exiting {
+                    deadline,
+                    cancelled,
+                } => Some((run.cursor, *deadline, *cancelled, run.plan_issued_ms)),
+                Step::Idle => None,
+            })
         else {
             return false;
         };
@@ -930,6 +945,38 @@ impl App {
                 if now < deadline {
                     return false;
                 }
+                if !cancelled {
+                    // Timed out with the write in flight: drop it if its first byte has
+                    // not gone out, and follow a committed one to its outcome, so an exit
+                    // can never land after this pane was given up.
+                    self.state.supervisor.submits.trip_pane_exits(
+                        pane,
+                        crate::supervisor::fence::FenceReason::GenerationChanged,
+                    );
+                    if let Some(run) = self.agent_restart.run.as_mut() {
+                        run.step = Step::Exiting {
+                            deadline: now + EXIT_WRITE_SETTLE,
+                            cancelled: true,
+                        };
+                    }
+                    return false;
+                }
+                // The writer did not report back in time. The exit may still land, so
+                // the session's delegation ends as for a written exit.
+                self.restart_exit_written(index);
+                self.restart_settle(
+                    index,
+                    AgentRestartOutcome::Failed,
+                    Some(AgentRestartReason::ExitTimeout),
+                    Some("exit_write_unsettled".to_string()),
+                    now,
+                    false,
+                );
+                return true;
+            }
+            // The exit timeout cancelled the write before its first byte: nothing reached
+            // the pane.
+            (Some(SubmitState::Fenced), _) if cancelled => {
                 self.restart_settle(
                     index,
                     AgentRestartOutcome::Failed,
@@ -948,6 +995,34 @@ impl App {
                 Some(SubmitState::Indeterminate),
                 Some(SubmitReason::GenerationChangedDuringWrite),
             ) => self.restart_exit_written(index),
+            // The owner typed after the exit text was committed: its Enter was still
+            // written, so the session may end. Its delegation ends with it; nothing more
+            // is sent.
+            (Some(SubmitState::Indeterminate), Some(SubmitReason::OwnerInputDuringWrite)) => {
+                self.restart_exit_written(index);
+                self.restart_settle(
+                    index,
+                    AgentRestartOutcome::Skipped,
+                    Some(AgentRestartReason::OwnerInput),
+                    None,
+                    now,
+                    false,
+                );
+                return true;
+            }
+            // The pane closed while the exit was being written.
+            (Some(SubmitState::Indeterminate), Some(SubmitReason::PaneClosedDuringWrite)) => {
+                self.restart_exit_written(index);
+                self.restart_settle(
+                    index,
+                    AgentRestartOutcome::Failed,
+                    Some(AgentRestartReason::PaneGone),
+                    None,
+                    now,
+                    false,
+                );
+                return true;
+            }
             (Some(SubmitState::Fenced), Some(SubmitReason::OwnerInput)) => {
                 self.restart_settle(
                     index,
@@ -1110,6 +1185,7 @@ impl App {
             agent,
             name,
             allow_handoff: false,
+            owner_confirmed: true,
         };
         match self.launch_resume(ws_idx, pane, &launch) {
             Ok(receipt) => {
@@ -2023,6 +2099,140 @@ mod tests {
         assert_eq!(run.panes[0].outcome, AgentRestartOutcome::Failed);
         assert_eq!(run.panes[0].reason, Some(AgentRestartReason::ExitTimeout));
         assert!(!run.active);
+        f.assert_no_write(0).await;
+    }
+
+    #[tokio::test]
+    async fn the_confirm_covers_the_exit_and_the_relaunch_of_a_latched_pane() {
+        // Supervisor mode on and the owner typed in the pane before the plan: the sticky
+        // latch is set, but the confirm is the one-time handoff for both writes.
+        let mut f = fixture(1);
+        crate::supervisor::set_enabled_for_test(Some(true));
+        let activity = f.activity(0);
+        activity.record_owner_input();
+        activity.set_stamps_for_test(200, 100);
+        assert!(activity.draft_latched());
+        assert_eq!(f.start(&[0]), Ok(1));
+        let now = Instant::now();
+        assert!(f.app.advance_agent_restart(now));
+        f.expect_exit(0, "/exit").await;
+        f.agent_exits(0);
+        assert!(f.app.advance_agent_restart(now));
+        assert_eq!(
+            f.next_write(0).await,
+            f.start_bytes(0, &["claude", "--resume", "sess-0"])
+        );
+        let run = f.run();
+        assert_eq!(
+            run.panes[0].outcome,
+            AgentRestartOutcome::Restarted,
+            "{run:?}"
+        );
+        // agent.resume itself still honours the latch.
+        assert!(activity.draft_latched());
+    }
+
+    #[tokio::test]
+    async fn an_exit_still_queued_at_the_timeout_is_cancelled_not_sent_later() {
+        // HIGH 3: the writer still holds the exit when the timeout passes. The run
+        // cancels it and waits for the writer's outcome instead of moving on while the
+        // exit can still land.
+        let mut f = fixture(1);
+        f.app.set_agent_restart_timings(1500, 1000);
+        f.app.agent_restart.exit_hold = Some(Duration::from_millis(300));
+        assert_eq!(f.start(&[0]), Ok(1));
+        let now = Instant::now();
+        assert!(f.app.advance_agent_restart(now));
+        let at_timeout = now + Duration::from_millis(1000);
+        assert!(!f.app.advance_agent_restart(at_timeout));
+        assert_eq!(f.run().panes[0].outcome, AgentRestartOutcome::Exiting);
+        while f
+            .app
+            .state
+            .supervisor
+            .submits
+            .get("restart-1-0-exit")
+            .is_some_and(|receipt| receipt.state == SubmitState::Accepted)
+        {
+            f.pump_submit_event().await;
+        }
+        assert!(f.app.advance_agent_restart(at_timeout));
+        let run = f.run();
+        assert_eq!(run.panes[0].outcome, AgentRestartOutcome::Failed);
+        assert_eq!(run.panes[0].reason, Some(AgentRestartReason::ExitTimeout));
+        assert!(!run.active);
+        f.assert_no_write(0).await;
+    }
+
+    #[tokio::test]
+    async fn a_committed_exit_past_the_timeout_is_followed_to_its_end() {
+        // HIGH 3: the exit bytes reached the pane but the writer had not reported back
+        // when the timeout passed. The run follows the write and relaunches the agent
+        // that then left, instead of giving the pane up while its exit lands.
+        let mut f = fixture(1);
+        f.app.set_agent_restart_timings(1500, 1000);
+        assert_eq!(f.start(&[0]), Ok(1));
+        let now = Instant::now();
+        assert!(f.app.advance_agent_restart(now));
+        let (text, enter) = f.exit_bytes(0, "/exit");
+        assert_eq!(f.next_write(0).await, text);
+        assert_eq!(f.next_write(0).await, enter);
+        let at_timeout = now + Duration::from_millis(1000);
+        assert!(!f.app.advance_agent_restart(at_timeout));
+        f.pump_submit_event().await;
+        f.agent_exits(0);
+        assert!(f.app.advance_agent_restart(at_timeout));
+        assert_eq!(
+            f.next_write(0).await,
+            f.start_bytes(0, &["claude", "--resume", "sess-0"])
+        );
+        assert_eq!(f.run().panes[0].outcome, AgentRestartOutcome::Restarted);
+    }
+
+    #[tokio::test]
+    async fn owner_input_during_the_exit_write_ends_the_delegation() {
+        // HIGH 4: the owner typed after the exit text was committed; its Enter was still
+        // written. No relaunch, and the ended session's delegation does not survive.
+        let mut f = fixture(1);
+        let pane = f.panes[0].pane_id;
+        crate::supervisor::set_enabled_for_test(Some(true));
+        let public = f.public(0);
+        f.app
+            .apply_supervisor_delegation(
+                0,
+                pane,
+                &public,
+                crate::supervisor::delegation::DelegationChoice::Hours2,
+                crate::supervisor::now_ms(),
+            )
+            .unwrap();
+        assert_eq!(f.start(&[0]), Ok(1));
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        let (text, enter) = f.exit_bytes(0, "/exit");
+        assert_eq!(f.next_write(0).await, text);
+        assert_eq!(f.next_write(0).await, enter);
+        f.app.state.supervisor.submits.complete(
+            "restart-1-0-exit",
+            &Ok(()),
+            crate::supervisor::fence::FenceSnapshot {
+                committed: true,
+                reason: Some(crate::supervisor::fence::FenceReason::OwnerInput),
+            },
+            1,
+            crate::supervisor::now_ms(),
+        );
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        let run = f.run();
+        assert_eq!(run.panes[0].outcome, AgentRestartOutcome::Skipped);
+        assert_eq!(run.panes[0].reason, Some(AgentRestartReason::OwnerInput));
+        assert!(f
+            .app
+            .state
+            .supervisor
+            .delegations
+            .active(pane, crate::supervisor::now_ms())
+            .is_none());
+        f.agent_exits(0);
         f.assert_no_write(0).await;
     }
 

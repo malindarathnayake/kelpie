@@ -217,9 +217,13 @@ async fn a_window_that_opens_the_dialog_during_a_run_sees_its_progress() {
     });
     let documents = restart_documents(&second);
     assert!(documents[0].plan.run.as_ref().is_some_and(|run| run.active));
-    // The run times out its exit; the watching window hears about it.
-    let deadline = server.app.agent_restart_deadline().expect("exit deadline");
-    assert!(server.advance_agent_restart(deadline));
+    // The run times out its exit; the watching window hears about it. An exit write
+    // still in flight at the timeout is first cancelled or followed, so the pane may be
+    // given up only at the next deadline.
+    let mut deadline = server.app.agent_restart_deadline().expect("exit deadline");
+    while !server.advance_agent_restart(deadline) {
+        deadline = server.app.agent_restart_deadline().expect("settle deadline");
+    }
     let documents = restart_documents(&second);
     let run = documents
         .last()
