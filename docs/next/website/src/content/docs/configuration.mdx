@@ -377,7 +377,7 @@ agent_glyphs = "unicode"   # "unicode" (default), "ascii" or "off"
 
 Choose **glyphs** in Settings or set `agent_glyphs`. `"ascii"` draws the ASCII column instead, for fonts that show boxes in place of the symbols. `"off"` removes the glyph and its space, so rows look as they did before. Other agents, self-reported agent labels and rows without an agent get a blank cell, so names stay aligned. π is an East Asian Ambiguous character: a terminal that draws ambiguous characters two cells wide, common in CJK locales, shifts the rest of that row by one cell. Use `"ascii"` there. An unknown `agent_glyphs` value is reported as a config diagnostic and the default is used.
 
-`status_indicators` chooses the status mark. The default `"agents"`, and `"agent-shapes"` and `"agent-letters"`, put a mark for Claude, Codex, Cursor and pi in place of the dot. While agent glyphs are on, these three styles draw plain colored dots, because the glyph already names the agent. To distinguish blocked, working, done, idle, and unknown states by shape as well as color, choose **distinct symbols** in Settings or configure:
+`status_indicators` chooses the status mark. The default `"agents"`, and `"agent-shapes"` and `"agent-letters"`, put a mark for Claude, Codex, Cursor and pi in place of the dot. While agent glyphs are on, these three styles draw plain colored dots in the expanded sidebar, because the glyph already names the agent; the collapsed rail keeps the mark. To distinguish blocked, working, done, idle, and unknown states by shape as well as color, choose **distinct symbols** in Settings or configure:
 
 ```toml
 [ui]
@@ -508,7 +508,7 @@ Use `kelpie workspace report-metadata` in the same way for custom Space tokens. 
 
 Metadata reporters provide values only; styling stays in the local sidebar configuration. See [CLI reference: report metadata](/docs/cli-reference/#panes) for limits, clearing, sequencing, and expiry.
 
-Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mobile views keep their compact layouts. Mobile agent rows also show the agent glyph and drop it first when the row is too narrow; the collapsed rail shows the status mark only.
+Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mobile views keep their compact layouts. Mobile agent rows also show the agent glyph and drop it first when the row is too narrow; the collapsed rail has no room for a glyph, so it keeps the `status_indicators` mark, agent marks included.
 
 ## Usage meter
 

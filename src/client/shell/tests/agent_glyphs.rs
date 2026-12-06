@@ -240,10 +240,11 @@ fn agent_mark_style_draws_a_status_dot_while_glyphs_are_on() {
 }
 
 #[test]
-fn collapsed_sidebar_shows_status_only_while_glyphs_are_on() {
+fn collapsed_sidebar_keeps_the_agent_mark_whatever_the_glyph_mode() {
+    // The rail has no room for a glyph column, so it keeps the v0.2.1 agent mark.
     for (mode, mark) in [
-        (AgentGlyphMode::Unicode, "●"),
-        (AgentGlyphMode::Ascii, "●"),
+        (AgentGlyphMode::Unicode, "✻"),
+        (AgentGlyphMode::Ascii, "✻"),
         (AgentGlyphMode::Off, "✻"),
     ] {
         let config = config_with(mode, StatusIndicatorStyle::Agents);
@@ -255,10 +256,7 @@ fn collapsed_sidebar_shows_status_only_while_glyphs_are_on() {
             .map(|line| line.chars().take(3).collect::<String>())
             .collect::<Vec<_>>();
         assert_eq!(rail[0], format!("1 {mark}"), "{mode:?}: {rail:?}");
-        assert_eq!(
-            rail[1],
-            format!("2 {}", if mode.enabled() { "●" } else { "◎" })
-        );
+        assert_eq!(rail[1], "2 ◎", "{mode:?}: {rail:?}");
     }
 }
 
@@ -303,6 +301,11 @@ fn federated_sidebar_draws_glyphs_for_each_machine() {
     assert!(
         !lines.join("\n").contains('⌬'),
         "the collapsed rail has no glyph column:\n{}",
+        lines.join("\n")
+    );
+    assert!(
+        lines.join("\n").contains('◎'),
+        "the collapsed rail keeps the agent mark:\n{}",
         lines.join("\n")
     );
 }

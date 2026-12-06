@@ -179,7 +179,7 @@ pub(super) fn render_collapsed(
                 rect.width.saturating_sub(number_width),
                 agent_status_icon(
                     workspace.agent_status,
-                    config.indicator_style(),
+                    config.collapsed_indicator_style(),
                     super::sidebar::workspace_agent(snapshot, workspace, workspace.agent_status),
                 ),
                 Style::default()

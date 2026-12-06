@@ -373,7 +373,7 @@ agent_glyphs = "unicode"   # "unicode"（默认）、"ascii" 或 "off"
 
 在设置中选择 **glyphs**，或设置 `agent_glyphs`。`"ascii"` 改为绘制 ASCII 列中的字符，适用于把这些符号显示为方框的字体。`"off"` 会移除字形及其空格，行的外观与之前相同。其他智能体、自行报告的智能体标签以及没有智能体的行会显示一个空白单元格，因此名称仍然对齐。π 属于 East Asian Ambiguous 字符：如果终端把歧义宽度字符绘制为两个单元格宽（CJK 区域设置中很常见），该行其余部分会右移一个单元格。这种情况下请使用 `"ascii"`。未知的 `agent_glyphs` 值会作为配置诊断报告，并使用默认值。
 
-`status_indicators` 用于选择状态标记。默认的 `"agents"` 以及 `"agent-shapes"`、`"agent-letters"` 会用 Claude、Codex、Cursor 和 pi 的标记代替圆点。启用智能体字形时，由于字形已经标明智能体，这三种样式会绘制普通的彩色圆点。若要同时通过形状和颜色区分 blocked、working、done、idle 与 unknown 状态，请在设置中选择 **distinct symbols**，或配置：
+`status_indicators` 用于选择状态标记。默认的 `"agents"` 以及 `"agent-shapes"`、`"agent-letters"` 会用 Claude、Codex、Cursor 和 pi 的标记代替圆点。启用智能体字形时，由于字形已经标明智能体，这三种样式会在展开的侧边栏中绘制普通的彩色圆点；折叠视图保留标记。若要同时通过形状和颜色区分 blocked、working、done、idle 与 unknown 状态，请在设置中选择 **distinct symbols**，或配置：
 
 ```toml
 [ui]
@@ -504,7 +504,7 @@ kelpie pane report-metadata <pane_id> \
 
 元数据上报方只提供值；样式由本地侧边栏配置控制。有关限制、清除、顺序和过期值的信息，请参阅 [CLI 参考：报告元数据](/docs/cli-reference/#panes)。
 
-侧边栏行设置仅影响展开的桌面侧边栏。折叠视图和移动视图仍使用紧凑布局。移动视图的智能体行也会显示智能体字形，行宽不足时首先省略字形；折叠视图只显示状态标记。
+侧边栏行设置仅影响展开的桌面侧边栏。折叠视图和移动视图仍使用紧凑布局。移动视图的智能体行也会显示智能体字形，行宽不足时首先省略字形；折叠视图没有放置字形的空间，因此保留 `status_indicators` 标记（包括智能体标记）。
 
 ## 通知
 

@@ -230,6 +230,13 @@ impl ClientShellConfig {
         }
     }
 
+    /// The status mark style of the collapsed rail. It has no room for a glyph
+    /// column, so it keeps the configured style, agent marks included, whether
+    /// glyphs are on or off (owner decision, 2026-12-05).
+    pub(super) fn collapsed_indicator_style(&self) -> crate::config::StatusIndicatorStyle {
+        self.status_indicators
+    }
+
     /// The `agent_glyph` token value for an agent label; `None` while glyphs are off.
     pub(super) fn agent_glyph(&self, agent: Option<&str>) -> Option<&'static str> {
         super::agent_glyphs::agent_glyph(self.agent_glyphs, agent)

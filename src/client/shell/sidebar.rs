@@ -100,7 +100,7 @@ pub(crate) fn render_collapsed_sidebar(
             rect.width.saturating_sub(2),
             agent_status_icon(
                 status,
-                config.indicator_style(),
+                config.collapsed_indicator_style(),
                 workspace_agent(snapshot, workspace, status),
             ),
             Style::default().fg(status_color(status, palette)),
@@ -171,7 +171,7 @@ pub(crate) fn render_collapsed_sidebar(
             rect.width.saturating_sub(2),
             agent_status_icon(
                 agent.agent_status,
-                config.indicator_style(),
+                config.collapsed_indicator_style(),
                 agent.agent.as_deref(),
             ),
             Style::default().fg(status_color(agent.agent_status, palette)),
