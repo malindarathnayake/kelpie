@@ -581,9 +581,13 @@ Kelpie はデフォルトで、サーバーの再起動後に対応する Agent 
 [session]
 resume_agents_on_restore = true
 startup_per_agent_delay_ms = 100
+restart_stagger_ms = 1500
+restart_exit_timeout_ms = 10000
 ```
 
 起動時の競合を減らすため、自動復元ではデフォルトで 100 ミリ秒間隔でエージェントを 1 つずつ起動します。起動条件を満たした最初のエージェントはすぐに起動します。`startup_per_agent_delay_ms = 0` で間隔を無効にできます。手動起動と明示的なターミナルへの接続には影響しません。変更を適用するには Kelpie サーバーを再起動してください。
+
+`restart_stagger_ms` と `restart_exit_timeout_ms` は [restart agents](/docs/session-state/#アップデート後にエージェントを再起動する) のタイミングを設定します。あるペインの再起動から次のペインまでの間隔 (最大 60000) と、終了コマンドの後にエージェントが終了するまで待つ時間 (1000 から 120000) です。設定の再読み込み後、次のペインから適用されます。
 
 公式インテグレーションからの有効なネイティブセッション参照を持つペインだけが再開できます。その他のペインは通常のシェルとして復元されます。対応する Agent と永続化の挙動については、[セッション状態と復元](/docs/session-state/)を参照してください。
 

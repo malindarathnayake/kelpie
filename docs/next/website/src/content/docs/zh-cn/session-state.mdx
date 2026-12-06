@@ -111,16 +111,16 @@ Kelpie 会恢复通过当前官方 Kelpie 集成上报了原生会话引用的�
 
 更新智能体 CLI 后，已打开的会话仍在运行旧版本。**restart agents** 会就地重启空闲会话，每个会话都在同一窗格中恢复自己的对话。
 
-可从全局菜单（**restart agents**）打开，或绑定 `restart_agents` 键（默认未绑定）。对话框列出所有 Claude Code、Codex 和 Antigravity CLI 窗格，并标明 `restart` 或跳过原因。Claude Code 的行默认已勾选；用空格勾选其他行，然后按 Enter。确认之前不会重启任何内容，且只处理你勾选的窗格。
+可从全局菜单（**restart agents**）打开，或绑定 `restart_agents` 键（默认未绑定）。对话框列出所有 Claude Code、Codex 和 Antigravity CLI 窗格，并标明 `restart` 或跳过原因；上次运行的结果显示在当前状态之后。Claude Code 的行默认已勾选；用空格或点击勾选其他行（每次运行最多 32 个窗格），然后按 Enter。确认之前不会重启任何内容，且只处理你勾选的窗格，并且仅限你查看时显示的智能体和会话。
 
-Kelpie 对每个窗格逐个处理，间隔 1.5 秒：
+Kelpie 对每个窗格逐个处理，间隔 1.5 秒（`[session] restart_stagger_ms`）：
 
-1. 再次确认智能体空闲、提示框为空，且你没有在该窗格中输入；
-2. 通过与 supervisor 写入相同的检查输入智能体的退出命令（Claude Code 为 `/exit`，Codex 为 `/quit`），supervisor 模式关闭时同样有效；
-3. 最多等待 10 秒让智能体退出；若未退出，则不再发送任何内容（`exit_timeout`）；
-4. 针对其 Kelpie 集成报告的会话 ID 运行恢复命令，该命令只由上表中的固定命令构成。
+1. 再次确认智能体空闲、仍是你查看过的会话、提示框为空，且自对话框显示计划以来你没有在该窗格中输入；
+2. 通过与 supervisor 写入相同的检查输入智能体的退出命令（Claude Code 为 `/exit`，Codex 为 `/quit`），supervisor 模式关闭时同样有效；如果在命令写入之前智能体不再空闲或会话发生变化，则不写入任何内容；
+3. 最多等待 10 秒（`[session] restart_exit_timeout_ms`）让智能体退出；若未退出，则不再发送任何内容（`exit_timeout`）；
+4. 在窗格的当前地址、以智能体原有的名称，针对其 Kelpie 集成报告的会话 ID 运行恢复命令，该命令只由上表中的固定命令构成。
 
-忙碌、阻塞、状态未知或已编辑的窗格、没有报告会话 ID 的窗格，以及超出 32 个窗格上限的窗格都会被跳过并列出。轮到某个窗格时在其中输入会取消该窗格。重启后的窗格会结束其 supervisor 委托。Antigravity CLI 窗格在其退出和恢复通过实机测试之前显示为 `agent_unverified`；Cursor 不受支持。
+忙碌、阻塞、状态未知或已编辑的窗格、正在运行的智能体没有报告会话 ID 的窗格，以及智能体本身就是窗格进程的窗格（例如用 `exec claude` 启动、退出会关闭窗格：`no_shell`）都会被跳过并列出。计划显示后在某个窗格中输入，会在本次运行中取消该窗格。重启后的窗格在退出命令写入后即结束其 supervisor 委托。运行期间打开对话框的其他窗口也能看到进度，实时交接会等到运行结束。Antigravity CLI 窗格在其退出和恢复通过实机测试之前显示为 `agent_unverified`；Cursor 不受支持。
 
 重启只能从已连接的 Kelpie 窗口发起。`kelpie agent restart --dry-run` 和 API 方法 `agent.restart_plan` 只显示计划而不会执行，因此 supervisor 或脚本无法重启你的智能体。
 

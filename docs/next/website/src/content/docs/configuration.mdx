@@ -630,9 +630,13 @@ Kelpie resumes supported Agent conversations after a server restart by default:
 [session]
 resume_agents_on_restore = true
 startup_per_agent_delay_ms = 100
+restart_stagger_ms = 1500
+restart_exit_timeout_ms = 10000
 ```
 
 Automatic restores start one agent at a time, 100 milliseconds apart by default, to reduce startup contention. The first eligible agent starts immediately. Set `startup_per_agent_delay_ms = 0` to disable spacing. Manual launches and explicit terminal attaches are unaffected. Restart the Kelpie server to apply changes.
+
+`restart_stagger_ms` and `restart_exit_timeout_ms` set the timing of [restart agents](/docs/session-state/#restart-agents-after-an-update): the pause between one pane's relaunch and the next pane (at most 60000), and how long an agent has to exit after its exit command (1000 to 120000). They apply from the next pane on a config reload.
 
 Only panes with a valid native session reference from an official integration can resume; other panes restore as normal shells. See [Session state and restore](/docs/session-state/) for supported Agents and persistence behavior.
 
