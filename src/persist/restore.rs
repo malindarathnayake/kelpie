@@ -895,6 +895,8 @@ fn pane_restore_startup<'a>(
 fn saved_reported_resume(pane: &super::snapshot::PaneSnapshot) -> Option<&PaneAgentResumeSnapshot> {
     pane.agent_resume
         .as_ref()
+        // A command saved from a hook removed in 0.3.5 would relaunch a retired agent.
+        .filter(|resume| !crate::agent_resume::is_retired_integration_source(&resume.source))
         .filter(|resume| crate::agent_resume::validate_resume_argv(&resume.argv).is_ok())
 }
 
@@ -2278,6 +2280,26 @@ mod tests {
                 runtime.shutdown();
             }
         }
+    }
+
+    #[test]
+    fn a_saved_resume_command_from_a_retired_hook_is_not_relaunched() {
+        let pane = |source: &str| super::super::snapshot::PaneSnapshot {
+            cwd: PathBuf::from("/"),
+            label: None,
+            agent_name: None,
+            managed_agent_kind: None,
+            agent_session: None,
+            agent_resume: Some(super::super::snapshot::PaneAgentResumeSnapshot {
+                source: source.into(),
+                agent: "droid".into(),
+                argv: vec!["droid".into(), "--resume".into(), "session-1".into()],
+            }),
+            launch_argv: None,
+            supervisor_delegation: None,
+        };
+        assert!(saved_reported_resume(&pane("kelpie:droid")).is_none());
+        assert!(saved_reported_resume(&pane("plugin:droid-resume")).is_some());
     }
 
     fn snapshot_with_saved_pane_history() -> (SessionSnapshot, SessionHistorySnapshot) {

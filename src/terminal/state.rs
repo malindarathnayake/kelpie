@@ -248,6 +248,10 @@ impl TerminalState {
 
     #[cfg(unix)]
     pub(crate) fn restore_handoff_agent_state(&mut self, snapshot: HandoffAgentState) {
+        // A hook removed in 0.3.5 has no authority here: screen detection takes over.
+        if crate::agent_resume::is_retired_integration_source(&snapshot.authority.source) {
+            return;
+        }
         if let Some(sequence) = snapshot.sequence {
             self.hook_report_sequences
                 .insert(snapshot.authority.source.clone(), sequence);

@@ -193,18 +193,85 @@ pub(crate) struct RetiredIntegrationStatus {
 pub(crate) fn installed_retired_integrations() -> Vec<RetiredIntegrationStatus> {
     RetiredIntegration::all()
         .filter_map(|integration| {
-            let path = integration.hook_path().ok()?;
-            fs::symlink_metadata(&path).ok()?;
-            let installed_version = fs::read_to_string(&path)
-                .ok()
-                .and_then(|content| parse_integration_version(&content));
-            Some(RetiredIntegrationStatus {
-                label: integration.label(),
-                path,
-                installed_version,
+            let hook_path = integration.hook_path().ok()?;
+            let mut candidates = vec![hook_path.clone()];
+            if uses_legacy_bash_hook(integration) && legacy_hook_path(&hook_path) != hook_path {
+                candidates.push(legacy_hook_path(&hook_path));
+            }
+            candidates.into_iter().find_map(|path| {
+                let metadata = fs::symlink_metadata(&path).ok()?;
+                // Only a regular file is read (a FIFO could block); links and other
+                // types are still listed so the user is pointed at them.
+                let header = metadata
+                    .is_file()
+                    .then(|| read_hook_header(&path))
+                    .flatten();
+                if header
+                    .as_deref()
+                    .is_some_and(|header| foreign_hook(header, integration.label()))
+                {
+                    return None;
+                }
+                Some(RetiredIntegrationStatus {
+                    label: integration.label(),
+                    installed_version: header.as_deref().and_then(parse_integration_version),
+                    path,
+                })
             })
         })
         .collect()
+}
+
+/// Bytes of a hook file read to find its `KELPIE_INTEGRATION_*` markers.
+const HOOK_HEADER_BYTES: u64 = 4096;
+
+fn read_hook_header(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(HOOK_HEADER_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether the hook names another integration in its `KELPIE_INTEGRATION_ID`
+/// marker: a supported agent sharing the config directory (for example
+/// `QODER_CONFIG_DIR` and `CLAUDE_CONFIG_DIR` set to one directory).
+fn foreign_hook(header: &str, label: &str) -> bool {
+    header.lines().any(|line| {
+        line.trim_start_matches(['#', '/', ' '])
+            .strip_prefix("KELPIE_INTEGRATION_ID=")
+            .is_some_and(|id| id.trim() != label)
+    })
+}
+
+/// Refuses when the hook file belongs to another integration, before any change.
+fn refuse_foreign(path: &Path, label: &str) -> io::Result<()> {
+    let is_file = fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file());
+    if is_file && read_hook_header(path).is_some_and(|header| foreign_hook(&header, label)) {
+        return Err(io::Error::other(format!(
+            "refusing to remove {}: it belongs to another kelpie integration",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses when a directory between the config directory and the hook is a link,
+/// so a removal cannot land in a directory shared with something else.
+fn refuse_linked_parent(path: &Path) -> io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::other(format!(
+            "refusing to remove files in {}: it is a symbolic link or junction; delete the kelpie hook by hand",
+            parent.display()
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The error for an install of a retired integration. Returned before any file
@@ -237,9 +304,12 @@ pub(crate) fn retired_installs_notice() -> Option<String> {
 pub(crate) fn uninstall(integration: RetiredIntegration) -> io::Result<Vec<String>> {
     let label = integration.label();
     let hook_path = integration.hook_path()?;
+    refuse_linked_parent(&hook_path)?;
     refuse_link(&hook_path)?;
+    refuse_foreign(&hook_path, label)?;
     if uses_legacy_bash_hook(integration) {
         refuse_link(&legacy_hook_path(&hook_path))?;
+        refuse_foreign(&legacy_hook_path(&hook_path), label)?;
     }
 
     let (removed, mut messages) = match integration {
@@ -549,7 +619,12 @@ fn uninstall_kimi() -> io::Result<KimiUninstallResult> {
 
     if config_path.is_file() {
         let existing_config = fs::read_to_string(&config_path)?;
-        let new_config = remove_kimi_config_block(&existing_config);
+        let new_config = remove_kimi_config_block(&existing_config).ok_or_else(|| {
+            io::Error::other(format!(
+                "the kelpie block in {} has no end marker; remove it by hand",
+                config_path.display()
+            ))
+        })?;
         if new_config != existing_config {
             write_config(&config_path, new_config)?;
             updated_config = true;
@@ -841,7 +916,9 @@ fn uninstall_mastracode() -> io::Result<MastracodeUninstallResult> {
     })
 }
 
-fn remove_kimi_config_block(content: &str) -> String {
+/// The config without Kelpie's block; `None` when the block has no end marker, so
+/// nothing after it is dropped.
+fn remove_kimi_config_block(content: &str) -> Option<String> {
     let trailing_newline = content.ends_with('\n');
     let mut lines = Vec::new();
     let mut in_block = false;
@@ -862,19 +939,22 @@ fn remove_kimi_config_block(content: &str) -> String {
         lines.push(line.to_string());
     }
 
+    if in_block {
+        return None;
+    }
     if !removed_block {
-        return content.to_string();
+        return Some(content.to_string());
     }
 
     let mut result = join_toml_lines(lines, trailing_newline);
     while result.ends_with("\n\n") {
         result.pop();
     }
-    if result == "\n" {
+    Some(if result == "\n" {
         String::new()
     } else {
         result
-    }
+    })
 }
 
 #[cfg(test)]
@@ -957,6 +1037,64 @@ mod tests {
     fn write(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn kimi_block_without_end_marker_is_left_alone() {
+        let config = format!(
+            "{KIMI_CONFIG_BLOCK_BEGIN}
+[[hooks]]
+model = \"keep\"
+"
+        );
+        assert_eq!(remove_kimi_config_block(&config), None);
+        let closed = format!(
+            "a = 1
+{KIMI_CONFIG_BLOCK_BEGIN}
+x
+{KIMI_CONFIG_BLOCK_END}
+b = 2
+"
+        );
+        assert_eq!(
+            remove_kimi_config_block(&closed).as_deref(),
+            Some(
+                "a = 1
+b = 2
+"
+            )
+        );
+    }
+
+    #[test]
+    fn a_hook_of_another_integration_is_neither_listed_nor_removed() {
+        let _lock = integration_env_lock();
+        let _home = TempHome::new("foreign");
+        let integration = RetiredIntegration::Target(IntegrationTarget::Droid);
+        let hook = integration.hook_path().unwrap();
+        let claude_hook = "# KELPIE_INTEGRATION_ID=claude
+# KELPIE_INTEGRATION_VERSION=12
+";
+        write(&hook, claude_hook);
+        assert!(installed_retired_integrations()
+            .iter()
+            .all(|status| status.label != "droid"));
+        let err = uninstall(integration).unwrap_err();
+        assert!(
+            err.to_string().contains("another kelpie integration"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&hook).unwrap(), claude_hook);
+        // Its own hook is listed.
+        write(
+            &hook,
+            "# KELPIE_INTEGRATION_ID=droid
+# KELPIE_INTEGRATION_VERSION=5
+",
+        );
+        assert!(installed_retired_integrations()
+            .iter()
+            .any(|status| status.label == "droid" && status.installed_version == Some(5)));
     }
 
     fn nested_hooks(command: &str) -> Value {
