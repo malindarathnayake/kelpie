@@ -69,7 +69,7 @@ Do not run bare `kelpie` for discovery; it launches or attaches the TUI. Do not 
 Discover live state:
 
 ```bash
-kelpie workspace list
+kelpie workspace list   # --agent NAME, --activity active|recent|stale, --search TEXT narrow it
 kelpie pane list --workspace <workspace-id>
 kelpie agent list
 kelpie agent digest

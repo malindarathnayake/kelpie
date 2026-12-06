@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.3.5] - 2026-12-06
 
 ### Added
 - System meter, off by default. Set `[system] enabled = true` or turn it on in settings › system to see CPU, RAM and NVIDIA GPU load in the tab bar.
