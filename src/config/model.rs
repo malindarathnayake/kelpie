@@ -1062,6 +1062,7 @@ pub struct UiConfig {
     /// Fork: idle time after which the sidebar filter's activity chips count a quiet
     /// workspace as stale rather than recent. Accepts "90m", "2h", "1d" or seconds.
     /// Separate from `stale_after`, which drives the amber badge. Default: "24h".
+    #[serde(deserialize_with = "super::attention::deserialize_filter_stale_after")]
     pub filter_stale_after: super::StaleAfterConfig,
     /// Fork: attention marker motion: full (5 s pulse, then steady), basic or none (steady
     /// marker only). KELPIE_ANIMATIONS overrides it. Default: full.

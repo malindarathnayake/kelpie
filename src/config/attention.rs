@@ -68,6 +68,13 @@ impl StaleAfterConfig {
     }
 
     pub fn parse(value: &str) -> Option<Self> {
+        Self::parse_secs(value)
+            .filter(|secs| *secs > 0)
+            .map(|secs| Self { secs })
+    }
+
+    /// Seconds in `value`, zero included.
+    fn parse_secs(value: &str) -> Option<u64> {
         let value = value.trim();
         if value.is_empty() {
             return None;
@@ -93,39 +100,54 @@ impl StaleAfterConfig {
         if !digits.is_empty() {
             total = total.checked_add(digits.parse::<u64>().ok()?)?;
         }
-        (total > 0).then_some(Self { secs: total })
+        Some(total)
+    }
+}
+
+/// `[ui] filter_stale_after`: zero (`0`, `"0s"`) is read as an out-of-range value, which
+/// `UiConfig::filter_stale_after_ms` reports and replaces with 24h, instead of a parse
+/// error that would discard the rest of the config file.
+pub(crate) fn deserialize_filter_stale_after<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<StaleAfterConfig, D::Error> {
+    deserializer.deserialize_any(StaleAfterVisitor { allow_zero: true })
+}
+
+struct StaleAfterVisitor {
+    allow_zero: bool,
+}
+
+impl de::Visitor<'_> for StaleAfterVisitor {
+    type Value = StaleAfterConfig;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a positive duration such as \"2h\", \"90m\" or a number of seconds")
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        if value == 0 && !self.allow_zero {
+            return Err(E::invalid_value(de::Unexpected::Unsigned(value), &self));
+        }
+        Ok(StaleAfterConfig { secs: value })
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        let value = u64::try_from(value)
+            .map_err(|_| E::invalid_value(de::Unexpected::Signed(value), &self))?;
+        self.visit_u64(value)
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        StaleAfterConfig::parse_secs(value)
+            .filter(|secs| *secs > 0 || self.allow_zero)
+            .map(|secs| StaleAfterConfig { secs })
+            .ok_or_else(|| E::invalid_value(de::Unexpected::Str(value), &self))
     }
 }
 
 impl<'de> Deserialize<'de> for StaleAfterConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl de::Visitor<'_> for Visitor {
-            type Value = StaleAfterConfig;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a positive duration such as \"2h\", \"90m\" or a number of seconds")
-            }
-
-            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                if value == 0 {
-                    return Err(E::invalid_value(de::Unexpected::Unsigned(value), &self));
-                }
-                Ok(StaleAfterConfig { secs: value })
-            }
-
-            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                let value = u64::try_from(value)
-                    .map_err(|_| E::invalid_value(de::Unexpected::Signed(value), &self))?;
-                self.visit_u64(value)
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                StaleAfterConfig::parse(value)
-                    .ok_or_else(|| E::invalid_value(de::Unexpected::Str(value), &self))
-            }
-        }
-        deserializer.deserialize_any(Visitor)
+        deserializer.deserialize_any(StaleAfterVisitor { allow_zero: false })
     }
 }
 

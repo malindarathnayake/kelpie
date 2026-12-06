@@ -584,6 +584,22 @@ fn an_out_of_range_filter_cutoff_is_reported_and_replaced_everywhere() {
             "{value}: the sidebar uses what the CLI sends"
         );
     }
+    // MEDIUM 6: zero is reported and replaced like any out-of-range value; the rest of
+    // the file still applies.
+    for value in ["0", "\"0s\""] {
+        let config: Config = toml::from_str(&format!(
+            "[ui]\nfilter_stale_after = {value}\nstale_after = \"3h\"\n"
+        ))
+        .expect("config");
+        assert_eq!(config.ui.filter_stale_after_ms(), 24 * HOUR, "{value}");
+        assert_eq!(config.ui.stale_after.as_millis(), 3 * HOUR, "{value}");
+        assert!(config
+            .collect_diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.starts_with("ui.filter_stale_after must be")));
+    }
+    // `[ui] stale_after` still refuses zero.
+    assert!(toml::from_str::<Config>("[ui]\nstale_after = 0\n").is_err());
 }
 
 #[test]
