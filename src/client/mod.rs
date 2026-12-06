@@ -2267,6 +2267,23 @@ async fn run_client_loop(
                                 );
                                 continue;
                             }
+                            Ok(endpoint::EndpointControlMessage::AgentRestart(document)) => {
+                                let frame = state.shell.as_mut().and_then(|shell| {
+                                    shell
+                                        .receive_agent_restart(&endpoint_id, *document)
+                                        .then(|| {
+                                            shell.compose(
+                                                state.reported_size.0,
+                                                state.reported_size.1,
+                                            )
+                                        })
+                                        .flatten()
+                                });
+                                if let Some(frame) = frame {
+                                    state.present_frame(frame);
+                                }
+                                continue;
+                            }
                             Ok(endpoint::EndpointControlMessage::SystemIp(document)) => {
                                 apply_system_meter_change(
                                     &mut state,

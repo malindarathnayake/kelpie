@@ -93,6 +93,10 @@ impl ClientShellState {
                     self.open_close_stale_overlay(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::RestartAgents {
+                    self.open_agent_restart_overlay(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenNotificationTarget {
                     self.focus_visible_notification(outcome);
                     return;

@@ -19,6 +19,8 @@ pub(crate) enum EndpointControlMessage {
     SystemStats(Box<crate::protocol::system_stats::SystemStatsUpdate>),
     /// Fork: the owner-private public IP document.
     SystemIp(crate::protocol::system_stats::SystemIpDocument),
+    /// Fork: "restart agents" plan or run progress.
+    AgentRestart(Box<crate::protocol::agent_restart::PlanDocument>),
     Ignored,
 }
 
@@ -54,6 +56,11 @@ pub(crate) fn decode_endpoint_control(
                 .map(EndpointControlMessage::SystemIp)
                 .unwrap_or(EndpointControlMessage::Ignored),
         );
+    }
+    if kind == crate::protocol::agent_restart::PLAN_KIND {
+        return Ok(serde_json::from_str(data)
+            .map(|document| EndpointControlMessage::AgentRestart(Box::new(document)))
+            .unwrap_or(EndpointControlMessage::Ignored));
     }
     if kind == crate::protocol::endpoint::AGENT_COMPLETIONS_KIND {
         return Ok(serde_json::from_str(data)

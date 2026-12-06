@@ -83,6 +83,8 @@ pub(crate) enum KeybindAction {
     SystemStats,
     /// Open the close-stale-workspaces review dialog.
     CloseStaleWorkspaces,
+    /// Open the restart-agents review dialog.
+    RestartAgents,
 }
 
 pub(crate) fn resolve_direct_binding(
@@ -173,6 +175,7 @@ pub(crate) fn resolve_non_indexed_action(
             &keybinds.close_stale_workspaces,
             KeybindAction::CloseStaleWorkspaces,
         ),
+        (&keybinds.restart_agents, KeybindAction::RestartAgents),
         (&keybinds.reload_config, KeybindAction::ReloadConfig),
         (
             &keybinds.open_notification_target,

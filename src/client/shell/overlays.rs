@@ -1,5 +1,6 @@
 use super::*;
 
+mod agent_restart_overlay;
 mod close_stale_overlay;
 mod delegate_overlay;
 mod host_facts_overlay;
@@ -92,6 +93,9 @@ pub(crate) fn render_client_overlay(
         }
         ClientShellOverlay::Delegate(v) => {
             delegate_overlay::render_delegate_overlay(b, v, crate::supervisor::now_ms(), p)
+        }
+        ClientShellOverlay::AgentRestart(v) => {
+            agent_restart_overlay::render_agent_restart_overlay(b, v, p)
         }
         ClientShellOverlay::ContextMenu(_) | ClientShellOverlay::GlobalMenu(_) => None,
     }

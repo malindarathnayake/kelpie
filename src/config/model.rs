@@ -502,6 +502,8 @@ pub struct KeysConfig {
     pub system_stats: BindingConfig,
     /// Review and close stale workspaces (idle past `ui.stale_after`). Default: "prefix+shift+s"
     pub close_stale_workspaces: BindingConfig,
+    /// Review and restart idle agent sessions in place. Default: unbound
+    pub restart_agents: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
     pub indexed: IndexedKeysConfig,
     /// Prefix-mode custom command bindings.
@@ -652,6 +654,7 @@ pub(crate) struct KeysConfigOverlay {
     system_stats: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     close_stale_workspaces: Option<BindingConfig>,
+    restart_agents: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     indexed: Option<IndexedKeysConfig>,
     #[serde(skip_serializing)]
@@ -771,6 +774,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(usage);
         apply_field!(system_stats);
         apply_field!(close_stale_workspaces);
+        apply_field!(restart_agents);
         apply_field!(indexed);
         apply_field!(command);
 
@@ -883,6 +887,7 @@ impl KeysConfig {
         copy_effective_action_field!(usage, keybinds.usage);
         copy_effective_action_field!(system_stats, keybinds.system_stats);
         copy_effective_action_field!(close_stale_workspaces, keybinds.close_stale_workspaces);
+        copy_effective_action_field!(restart_agents, keybinds.restart_agents);
         copy_user_field!(indexed);
 
         profile
@@ -1585,6 +1590,7 @@ impl Default for KeysConfig {
             usage: BindingConfig::one("prefix+u"),
             system_stats: BindingConfig::default(),
             close_stale_workspaces: BindingConfig::one("prefix+shift+s"),
+            restart_agents: BindingConfig::default(),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
             user_fields: BTreeSet::new(),

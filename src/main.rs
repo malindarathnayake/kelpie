@@ -205,6 +205,7 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # system_stats = ""         # unbound; opens settings on the system section (CPU, RAM, GPU, per-pane figures)
 # usage = "prefix+u"        # opens settings on the usage section (account usage meter detail)
 # close_stale_workspaces = "prefix+shift+s"   # review stale workspaces; risky rows start unticked
+# restart_agents = ""       # unbound; review idle agent sessions and restart them in place (also in the global menu)
 
 # Navigate-mode movement. These local shortcuts win while navigate mode is open.
 # They are independent from focus_pane_*. Do not include prefix+, esc, enter, tab, or 1..9 here.

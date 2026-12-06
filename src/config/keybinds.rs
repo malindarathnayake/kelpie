@@ -416,6 +416,8 @@ pub struct Keybinds {
     pub system_stats: ActionKeybinds,
     /// Open the close-stale-workspaces review dialog.
     pub close_stale_workspaces: ActionKeybinds,
+    /// Open the restart-agents review dialog.
+    pub restart_agents: ActionKeybinds,
     pub custom_commands: Vec<CustomCommandKeybind>,
 }
 
@@ -606,6 +608,7 @@ impl Config {
             usage: empty_action!(),
             system_stats: empty_action!(),
             close_stale_workspaces: empty_action!(),
+            restart_agents: empty_action!(),
             custom_commands: Vec::new(),
         };
 
@@ -765,6 +768,7 @@ impl Config {
                 close_stale_workspaces,
                 source
             );
+            apply_action!(keybinds.restart_agents, restart_agents, source);
 
             if source == field_source!(indexed) {
                 append_legacy_indexed_bindings(

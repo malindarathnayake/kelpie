@@ -1734,6 +1734,9 @@ impl ClientShellState {
                     }
                     Some(ClientShellOverlay::CloseStale(_)) => self.accept_close_stale(outcome),
                     Some(ClientShellOverlay::Delegate(_)) => self.accept_delegate(outcome),
+                    Some(ClientShellOverlay::AgentRestart(_)) => {
+                        self.accept_agent_restart(outcome);
+                    }
                     _ => {}
                 }
             } else if super::contains(self.hits.overlay_clear, point) {

@@ -860,6 +860,12 @@
           "description": "Open settings › system (CPU, RAM, GPU and per-pane figures). Unbound by default."
         },
         {
+          "key": "keys.restart_agents",
+          "type": "keybinding",
+          "default": "\"\"",
+          "description": "Open the restart agents dialog: review idle agent sessions and restart them in place. Unbound by default."
+        },
+        {
           "key": "keys.indexed.tabs",
           "type": "string",
           "default": "unset",

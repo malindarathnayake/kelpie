@@ -13,6 +13,7 @@ impl ClientShellState {
                     | ClientShellOverlay::ContextMenu(_)
                     | ClientShellOverlay::GlobalMenu(_)
                     | ClientShellOverlay::CloseStale(_)
+                    | ClientShellOverlay::AgentRestart(_)
             );
         }
         matches!(

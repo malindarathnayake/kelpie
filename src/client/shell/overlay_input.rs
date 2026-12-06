@@ -485,6 +485,10 @@ impl ClientShellState {
             self.route_delegate_key(key, outcome);
             return;
         }
+        if matches!(self.overlay, Some(ClientShellOverlay::AgentRestart(_))) {
+            self.route_agent_restart_key(key, outcome);
+            return;
+        }
 
         if matches!(self.overlay, Some(ClientShellOverlay::Onboarding)) {
             if matches!(
