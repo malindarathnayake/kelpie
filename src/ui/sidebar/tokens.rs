@@ -12,6 +12,8 @@ pub(crate) struct ResolvedToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedTokenKind {
     StateIcon,
+    /// A one-cell agent glyph, or a blank cell for an agent without one.
+    AgentGlyph(&'static str),
     StateText(String),
     Machine(String),
     Workspace(String),
@@ -20,7 +22,10 @@ pub(crate) enum ResolvedTokenKind {
     Agent(String),
     TerminalTitle(String),
     Branch(String),
-    GitStatus { ahead: usize, behind: usize },
+    GitStatus {
+        ahead: usize,
+        behind: usize,
+    },
     Custom(String),
 }
 
@@ -36,7 +41,7 @@ impl ResolvedTokenKind {
             | Self::TerminalTitle(value)
             | Self::Branch(value)
             | Self::Custom(value) => Some(value),
-            Self::StateIcon | Self::GitStatus { .. } => None,
+            Self::StateIcon | Self::AgentGlyph(_) | Self::GitStatus { .. } => None,
         }
     }
 }
@@ -61,6 +66,8 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) terminal_title: Option<&'a str>,
     pub(crate) terminal_title_stripped: Option<&'a str>,
     pub(crate) canonical_agent: Option<crate::detect::Agent>,
+    /// The `agent_glyph` value; `None` while agent glyphs are off.
+    pub(crate) agent_glyph: Option<&'static str>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
 }
 
@@ -79,6 +86,9 @@ pub(crate) fn agent_rows(
                     let (token, style) = configured.parts();
                     let kind = match token {
                         AgentSidebarToken::StateIcon => Some(ResolvedTokenKind::StateIcon),
+                        AgentSidebarToken::AgentGlyph => {
+                            context.agent_glyph.map(ResolvedTokenKind::AgentGlyph)
+                        }
                         AgentSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(state_text.to_string()))
                         }
@@ -128,6 +138,8 @@ pub(crate) struct SpaceTokenContext<'a> {
     pub(crate) ahead_behind: Option<(usize, usize)>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
     pub(crate) suppress_git_details: bool,
+    /// The `agent_glyph` value; `None` while agent glyphs are off.
+    pub(crate) agent_glyph: Option<&'static str>,
 }
 
 pub(crate) fn space_rows(
@@ -144,6 +156,9 @@ pub(crate) fn space_rows(
                     let (token, style) = configured.parts();
                     let kind = match token {
                         SpaceSidebarToken::StateIcon => Some(ResolvedTokenKind::StateIcon),
+                        SpaceSidebarToken::AgentGlyph => {
+                            context.agent_glyph.map(ResolvedTokenKind::AgentGlyph)
+                        }
                         SpaceSidebarToken::StateText => {
                             Some(ResolvedTokenKind::StateText(context.state_text.to_string()))
                         }
@@ -178,8 +193,10 @@ pub(crate) fn space_rows(
 }
 
 pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
-    if matches!(previous.kind, ResolvedTokenKind::StateIcon)
-        || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
+    if matches!(
+        previous.kind,
+        ResolvedTokenKind::StateIcon | ResolvedTokenKind::AgentGlyph(_)
+    ) || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
     {
         " "
     } else {
@@ -226,6 +243,7 @@ mod tests {
             terminal_title: entry.terminal_title.as_deref(),
             terminal_title_stripped: entry.terminal_title_stripped.as_deref(),
             canonical_agent: entry.canonical_agent,
+            agent_glyph: None,
             tokens: &entry.tokens,
         }
     }
@@ -332,6 +350,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, dim = true }] }]]
                     ahead_behind: None,
                     suppress_git_details: false,
                     tokens: &entry.tokens,
+                    agent_glyph: None,
                 },
             );
             assert_eq!(spaces[0][0].style.dim, (value == "20").then_some(true));
@@ -381,6 +400,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                     ahead_behind: None,
                     suppress_git_details: false,
                     tokens: &entry.tokens,
+                    agent_glyph: None,
                 },
             );
             assert_eq!(rows.len(), count);
@@ -550,6 +570,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                     ahead_behind: Some((2, 1)),
                     tokens: &std::collections::HashMap::new(),
                     suppress_git_details: true,
+                    agent_glyph: None,
                 },
             ),
             vec![vec![
@@ -577,11 +598,75 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                     ahead_behind: None,
                     tokens: &tokens,
                     suppress_git_details: false,
+                    agent_glyph: None,
                 },
             ),
             vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Custom(
                 "2 changes".into()
             ))]]
+        );
+    }
+
+    #[test]
+    fn agent_glyph_is_one_cell_with_single_spaces_and_goes_first_when_narrow() {
+        let row = vec![
+            ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
+            ResolvedToken::unstyled(ResolvedTokenKind::AgentGlyph("✻")),
+            ResolvedToken::unstyled(ResolvedTokenKind::Workspace("repo".into())),
+            ResolvedToken::unstyled(ResolvedTokenKind::Tab("tab".into())),
+        ];
+        let text = |width: usize| {
+            let plain = ratatui::style::Style::default();
+            super::super::resolved_token_spans(
+                &row,
+                ("●", plain),
+                plain,
+                plain,
+                plain,
+                plain,
+                &super::super::Palette::catppuccin(),
+                width,
+            )
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+        };
+        assert_eq!(text(40), "● ✻ repo · tab");
+        // Text truncates while every token still fits; the glyph stays.
+        assert_eq!(text(12), "● ✻ re… · t…");
+        assert_eq!(text(9), "● ✻ … · …");
+        // Once a text token would be dropped, the glyph goes first.
+        assert_eq!(text(8), "● r… · …");
+        assert!(!text(5).contains('✻'));
+    }
+
+    #[test]
+    fn agent_glyph_resolves_only_while_glyphs_are_on() {
+        let config = SpacesSidebarConfig::default();
+        let resolve = |agent_glyph| {
+            space_rows(
+                &config,
+                SpaceTokenContext {
+                    workspace: "repo",
+                    branch: None,
+                    state_text: "idle",
+                    ahead_behind: None,
+                    tokens: &std::collections::HashMap::new(),
+                    suppress_git_details: false,
+                    agent_glyph,
+                },
+            )
+        };
+        assert_eq!(
+            resolve(Some("⌬"))[0][1],
+            ResolvedToken::unstyled(ResolvedTokenKind::AgentGlyph("⌬"))
+        );
+        assert_eq!(
+            resolve(None),
+            vec![vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::StateIcon),
+                ResolvedToken::unstyled(ResolvedTokenKind::Workspace("repo".into())),
+            ]]
         );
     }
 }

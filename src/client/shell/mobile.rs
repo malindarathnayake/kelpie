@@ -10,6 +10,8 @@ use super::render::{display_width, put_segment, put_text};
 use super::*;
 
 const MOBILE_BUTTON_WIDTH: u16 = 10;
+/// Title cells an agent row keeps before its agent glyph is dropped.
+const MOBILE_GLYPH_MIN_TITLE: u16 = 8;
 
 struct MobileItem {
     lines: Vec<Line<'static>>,
@@ -111,7 +113,7 @@ fn render_header_status(
             " {} ",
             agent_status_icon(
                 workspace.agent_status,
-                config.status_indicators,
+                config.indicator_style(),
                 super::sidebar::workspace_agent(snapshot, workspace, workspace.agent_status),
             )
         ),
@@ -710,37 +712,53 @@ fn mobile_items(
             } else {
                 Modifier::empty()
             };
+            let title = format!("{} · {primary}", endpoint.label);
+            // The glyph and its space go first when the row is too narrow for the title.
+            let glyph = config.agent_glyph(agent.agent.as_deref()).filter(|_| {
+                content_width.saturating_sub(7) >= display_width(&title).min(MOBILE_GLYPH_MIN_TITLE)
+            });
+            let mut first_line = vec![
+                Span::styled("  ", Style::default().bg(background)),
+                Span::styled(
+                    agent_status_icon(
+                        agent.agent_status,
+                        config.indicator_style(),
+                        agent.agent.as_deref(),
+                    ),
+                    Style::default()
+                        .fg(if endpoint.stale() {
+                            palette.overlay0
+                        } else {
+                            status_color(agent.agent_status, palette)
+                        })
+                        .bg(background)
+                        .add_modifier(dim),
+                ),
+                Span::styled(" ", Style::default().bg(background)),
+            ];
+            if let Some(glyph) = glyph {
+                first_line.push(Span::styled(
+                    glyph,
+                    Style::default()
+                        .fg(palette.overlay1)
+                        .bg(background)
+                        .add_modifier(dim),
+                ));
+                first_line.push(Span::styled(" ", Style::default().bg(background)));
+            }
+            first_line.push(Span::styled(
+                crate::ui::truncate_end(
+                    &title,
+                    usize::from(content_width.saturating_sub(if glyph.is_some() { 7 } else { 5 })),
+                ),
+                Style::default()
+                    .fg(foreground)
+                    .bg(background)
+                    .add_modifier(Modifier::BOLD | dim),
+            ));
             items.push(MobileItem {
                 lines: vec![
-                    Line::from(vec![
-                        Span::styled("  ", Style::default().bg(background)),
-                        Span::styled(
-                            agent_status_icon(
-                                agent.agent_status,
-                                config.status_indicators,
-                                agent.agent.as_deref(),
-                            ),
-                            Style::default()
-                                .fg(if endpoint.stale() {
-                                    palette.overlay0
-                                } else {
-                                    status_color(agent.agent_status, palette)
-                                })
-                                .bg(background)
-                                .add_modifier(dim),
-                        ),
-                        Span::styled(" ", Style::default().bg(background)),
-                        Span::styled(
-                            crate::ui::truncate_end(
-                                &format!("{} · {primary}", endpoint.label),
-                                usize::from(content_width.saturating_sub(5)),
-                            ),
-                            Style::default()
-                                .fg(foreground)
-                                .bg(background)
-                                .add_modifier(Modifier::BOLD | dim),
-                        ),
-                    ]),
+                    Line::from(first_line),
                     Line::from(Span::styled(
                         crate::ui::truncate_end(
                             &format!("  {}", detail.join(" · ")),
@@ -853,7 +871,7 @@ fn mobile_items(
                         Span::styled(
                             agent_status_icon(
                                 workspace.agent_status,
-                                config.status_indicators,
+                                config.indicator_style(),
                                 super::sidebar::workspace_agent(
                                     endpoint.snapshot,
                                     workspace,

@@ -179,7 +179,7 @@ pub(super) fn render_collapsed(
                 rect.width.saturating_sub(number_width),
                 agent_status_icon(
                     workspace.agent_status,
-                    config.status_indicators,
+                    config.indicator_style(),
                     super::sidebar::workspace_agent(snapshot, workspace, workspace.agent_status),
                 ),
                 Style::default()
@@ -328,6 +328,7 @@ pub(super) fn render_expanded(
                                 ),
                                 entry.indented,
                                 &config.spaces,
+                                config.agent_glyph(None),
                             )
                             .len()
                             .max(1)
@@ -462,6 +463,7 @@ pub(super) fn render_expanded(
                     status,
                     entry.indented,
                     &config.spaces,
+                    config.agent_glyph(agent),
                 );
                 let height = (tokens.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
                 if y.saturating_add(height) > body.bottom() {
@@ -489,7 +491,7 @@ pub(super) fn render_expanded(
                     buffer,
                     nested,
                     status,
-                    config.status_indicators,
+                    config.indicator_style(),
                     agent,
                     entry,
                     tokens,

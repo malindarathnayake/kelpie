@@ -124,7 +124,7 @@ fn representative_agent_prefers_labelled_agents_with_the_displayed_status() {
 }
 
 #[test]
-fn default_sidebar_marks_claude_workspace_and_keeps_dot_for_unknown_agent() {
+fn agent_mark_style_marks_claude_workspace_and_keeps_dot_for_unknown_agent_with_glyphs_off() {
     let mut snapshot = snapshot();
     snapshot.workspaces[0].agent_status = AgentStatus::Working;
     snapshot.workspaces[0].label = "claude-space".into();
@@ -140,7 +140,9 @@ fn default_sidebar_marks_claude_workspace_and_keeps_dot_for_unknown_agent() {
         agent("pane_9", "ws_2", Some("aider"), AgentStatus::Idle),
     ];
 
-    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut glyphs_off = Config::default();
+    glyphs_off.ui.sidebar.agent_glyphs = crate::config::AgentGlyphMode::Off;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&glyphs_off));
     state.set_snapshot(Box::new(snapshot.clone()));
     state.set_pane_surface(surface());
     let text = frame_text(&mut state);
@@ -157,6 +159,7 @@ fn default_sidebar_marks_claude_workspace_and_keeps_dot_for_unknown_agent() {
     assert!(other_line.contains('○'), "frame: {text}");
 
     let mut config = Config::default();
+    config.ui.sidebar.agent_glyphs = crate::config::AgentGlyphMode::Off;
     config.ui.status_indicators = StatusIndicatorStyle::Dots;
     let mut dots = ClientShellState::new(ClientShellConfig::from_config(&config));
     dots.set_snapshot(Box::new(snapshot));

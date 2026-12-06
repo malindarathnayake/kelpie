@@ -100,7 +100,7 @@ pub(crate) fn render_collapsed_sidebar(
             rect.width.saturating_sub(2),
             agent_status_icon(
                 status,
-                config.status_indicators,
+                config.indicator_style(),
                 workspace_agent(snapshot, workspace, status),
             ),
             Style::default().fg(status_color(status, palette)),
@@ -171,7 +171,7 @@ pub(crate) fn render_collapsed_sidebar(
             rect.width.saturating_sub(2),
             agent_status_icon(
                 agent.agent_status,
-                config.status_indicators,
+                config.indicator_style(),
                 agent.agent.as_deref(),
             ),
             Style::default().fg(status_color(agent.agent_status, palette)),
@@ -256,6 +256,7 @@ pub(crate) fn render_sidebar(
                         displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
                         entry.indented,
                         &config.spaces,
+                        config.agent_glyph(None),
                     )
                     .len()
                     .max(1)
@@ -313,7 +314,13 @@ pub(crate) fn render_sidebar(
         };
         let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
         let agent = displayed_workspace_agent(snapshot, workspace, state.collapsed_groups, status);
-        let rows = workspace_rows(workspace, status, entry.indented, &config.spaces);
+        let rows = workspace_rows(
+            workspace,
+            status,
+            entry.indented,
+            &config.spaces,
+            config.agent_glyph(agent),
+        );
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
             break;
@@ -341,7 +348,7 @@ pub(crate) fn render_sidebar(
             buffer,
             rect,
             status,
-            config.status_indicators,
+            config.indicator_style(),
             agent,
             entry,
             rows,
@@ -728,11 +735,15 @@ pub(in crate::client::shell) fn displayed_workspace_agent<'a>(
     )
 }
 
+/// The resolved token rows of one space row. `agent_glyph` is the glyph of the
+/// agent behind the displayed status, `None` while agent glyphs are off. Callers
+/// that only count rows may pass any glyph of the same on/off state.
 pub(in crate::client::shell) fn workspace_rows(
     workspace: &ClientShellWorkspace,
     status: crate::api::schema::AgentStatus,
     indented: bool,
     config: &SpacesSidebarConfig,
+    agent_glyph: Option<&'static str>,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
     let label = if indented && !workspace.custom_label {
         workspace
@@ -753,6 +764,7 @@ pub(in crate::client::shell) fn workspace_rows(
             ahead_behind: workspace.git_ahead_behind,
             tokens: &token_values,
             suppress_git_details: indented,
+            agent_glyph,
         },
     )
 }

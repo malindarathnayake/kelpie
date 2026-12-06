@@ -25,7 +25,7 @@ pub(super) fn render_collapsed(
                 "{initial}{}",
                 agent_status_icon(
                     row.agent.status,
-                    config.status_indicators,
+                    config.indicator_style(),
                     row.agent.agent.as_deref(),
                 )
             ),

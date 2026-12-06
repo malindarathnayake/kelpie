@@ -44,6 +44,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
+    /// `[ui.sidebar] agent_glyphs`.
+    pub(super) agent_glyphs: crate::config::AgentGlyphMode,
     pub(super) sound_enabled: bool,
     /// Fork: server access and supervisor switches shown in Settings -> access.
     pub(super) access: crate::config::AccessSettings,
@@ -421,6 +423,8 @@ pub(super) struct ClientGlobalMenuOverlay {
 pub(super) enum ClientSettingsSection {
     Theme,
     Indicators,
+    /// `[ui.sidebar] agent_glyphs`.
+    Glyphs,
     Sound,
     Toast,
     Integrations,
@@ -438,6 +442,7 @@ impl ClientSettingsSection {
     pub(super) const ALL: &[Self] = &[
         Self::Theme,
         Self::Indicators,
+        Self::Glyphs,
         Self::Sound,
         Self::Toast,
         Self::Integrations,
@@ -451,6 +456,7 @@ impl ClientSettingsSection {
         match self {
             Self::Theme => "theme",
             Self::Indicators => "indicators",
+            Self::Glyphs => "glyphs",
             Self::Sound => "sound",
             Self::Toast => "toasts",
             Self::Integrations => "integrations",

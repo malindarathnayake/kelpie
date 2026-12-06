@@ -349,6 +349,7 @@ pub(super) fn agent_row(
             terminal_title: agent.terminal_title.as_deref(),
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,
+            agent_glyph: config.agent_glyph(agent.agent.as_deref()),
             tokens: &tokens,
         },
         state_text,
@@ -388,7 +389,7 @@ pub(super) fn render_agent_row(
     let status_style = Style::default().fg(status_color(row.status, palette));
     let secondary = Style::default().fg(palette.overlay0);
     let icon = (
-        agent_status_icon(row.status, config.status_indicators, row.agent.as_deref()),
+        agent_status_icon(row.status, config.indicator_style(), row.agent.as_deref()),
         Style::default().fg(status_color(row.status, palette)),
     );
     let rows = if row.rows.is_empty() {

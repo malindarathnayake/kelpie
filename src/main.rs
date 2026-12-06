@@ -365,34 +365,46 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # Agent status indicators. "agents" (default) marks each known agent with a sign
 # like its logo (Claude ✻, Codex ◎, Cursor ⬢, pi π); "agent-shapes" uses ◉ ◎ ⬢ π;
 # "agent-letters" uses A X U P. Colour shows the state, and other agents fall back
-# to dots. "dots" keeps the compact color marks for every pane; "symbols" uses
-# distinct static glyphs for blocked, working, done, idle, and unknown states.
+# to dots. While [ui.sidebar] agent_glyphs is on, these three styles draw dots,
+# because the glyph names the agent. "dots" keeps the compact color marks for
+# every pane; "symbols" uses distinct static glyphs for blocked, working, done,
+# idle, and unknown states.
 # status_indicators = "agents"
 
 # Accent color for highlights, borders, and navigation UI.
 # Accepts: hex (#89b4fa), named colors (cyan, blue, magenta), or rgb(r,g,b)
 # accent = "cyan"
 
-# Expanded agent rows. Built-ins are state_icon, state_text, machine, workspace, tab,
-# pane, agent, terminal_title, and terminal_title_stripped.
+# Agent glyph after the status dot (the agent_glyph token): "unicode" (default),
+# "ascii" for fonts that show boxes, or "off". Claude ✻ *, Codex ⌬ x, agy ↥ ^,
+# Cursor ⌖ >, Grok ⊘ /, Copilot ⍟ @, OpenCode ⌗ #, Gemini ✦ +, pi π p,
+# Hermes ☿ h, Amp ∿ ~, Cline ⌇ |, Kiro ⟡ k, Qwen ℚ q, Muse ℳ m. Other agents
+# get a blank cell. π is East Asian Ambiguous; use "ascii" in terminals that
+# draw ambiguous characters two cells wide.
+# [ui.sidebar]
+# agent_glyphs = "unicode"
+
+# Expanded agent rows. Built-ins are state_icon, agent_glyph, state_text, machine,
+# workspace, tab, pane, agent, terminal_title, and terminal_title_stripped.
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false }.
 # Omitted style fields preserve the contextual default.
 # [ui.sidebar.agents]
 # Blank rows between agent entries. Set to 1 to restore the previous spacing.
 # row_gap = 0
-# rows = [["state_icon", "machine", "workspace", "tab"], ["agent"]]
+# rows = [["state_icon", "agent_glyph", "machine", "workspace", "tab"], ["agent"]]
 # Optional canonical agent IDs replace the default rows for matching agents.
 # [ui.sidebar.agents.rows_by_agent]
 # claude = [["state_icon", "machine", "workspace", "tab"], ["terminal_title_stripped"], ["agent"]]
 
-# Expanded space rows. Built-ins are state_icon, state_text, workspace, branch, and git_status.
+# Expanded space rows. Built-ins are state_icon, agent_glyph, state_text, workspace, branch,
+# and git_status.
 # Custom values reported through workspace metadata use a $name token, for example $jj_status.
 # Inline token styles accept strict #RGB/#RRGGBB foregrounds plus bold and dim booleans.
 # [ui.sidebar.spaces]
 # Blank rows between space entries. Set to 1 to restore the previous spacing.
 # row_gap = 0
-# rows = [["state_icon", "workspace"], ["branch", "git_status"]]
+# rows = [["state_icon", "agent_glyph", "workspace"], ["branch", "git_status"]]
 
 # Background notification popup delivery
 [ui.toast]

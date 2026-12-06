@@ -24,6 +24,13 @@ fn indicator_index(style: crate::config::StatusIndicatorStyle) -> usize {
         .unwrap_or(0)
 }
 
+fn glyph_mode_index(mode: crate::config::AgentGlyphMode) -> usize {
+    crate::config::AgentGlyphMode::ALL
+        .iter()
+        .position(|candidate| *candidate == mode)
+        .unwrap_or(0)
+}
+
 fn toast_index(delivery: crate::config::ToastDelivery) -> usize {
     match delivery {
         crate::config::ToastDelivery::Off => 0,
@@ -72,6 +79,7 @@ impl ClientShellState {
         match section {
             ClientSettingsSection::Theme => theme_index(&self.config.theme_name),
             ClientSettingsSection::Indicators => indicator_index(self.config.status_indicators),
+            ClientSettingsSection::Glyphs => glyph_mode_index(self.config.agent_glyphs),
             ClientSettingsSection::Sound => usize::from(!self.config.sound_enabled),
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
             ClientSettingsSection::Integrations
@@ -135,6 +143,7 @@ impl ClientShellState {
             Some(ClientShellOverlay::Settings(settings)) => match settings.section {
                 ClientSettingsSection::Theme => crate::config::THEME_NAMES.len(),
                 ClientSettingsSection::Indicators => crate::config::StatusIndicatorStyle::ALL.len(),
+                ClientSettingsSection::Glyphs => crate::config::AgentGlyphMode::ALL.len(),
                 ClientSettingsSection::Sound => 2,
                 ClientSettingsSection::Toast => 4,
                 ClientSettingsSection::Integrations => settings.integrations.len(),
@@ -266,6 +275,12 @@ impl ClientShellState {
                     crate::config::ConfigEdit::StatusIndicators(style),
                     outcome,
                 );
+            }
+            ClientSettingsSection::Glyphs => {
+                let Some(mode) = crate::config::AgentGlyphMode::ALL.get(selected).copied() else {
+                    return;
+                };
+                self.save_settings_edit(crate::config::ConfigEdit::AgentGlyphs(mode), outcome);
             }
             ClientSettingsSection::Sound => {
                 self.save_settings_edit(crate::config::ConfigEdit::Sound(selected == 0), outcome);

@@ -219,7 +219,7 @@ pub(super) fn render_settings_overlay(
                 buffer,
                 content,
                 "agent status indicators",
-                "agent marks show which agent runs there; color shows its state",
+                "agent marks need agent glyphs off; color shows the state",
                 // Same order as `StatusIndicatorStyle::ALL`.
                 &[
                     "agent marks  ✻ ◎ ⬢ π ●",
@@ -228,6 +228,19 @@ pub(super) fn render_settings_overlay(
                     "color dots  ● ● ● ○ ·",
                     "distinct symbols  × ◐ ✓ ○ ·",
                 ],
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+        }
+        ClientSettingsSection::Glyphs => {
+            render_choice_section(
+                buffer,
+                content,
+                "agent glyphs",
+                "a glyph after the status dot shows which agent runs there",
+                // Same order as `AgentGlyphMode::ALL`.
+                &["unicode  ✻ ⌬ ↥ ⌖", "ascii  * x ^ >", "off"],
                 settings.selected,
                 palette,
                 &mut choice_hits,

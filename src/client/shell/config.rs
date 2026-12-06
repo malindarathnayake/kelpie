@@ -163,6 +163,7 @@ impl ClientShellConfig {
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
             status_indicators: config.ui.status_indicators,
+            agent_glyphs: config.ui.sidebar.agent_glyphs,
             sound_enabled: config.ui.sound.enabled,
             access: crate::config::AccessSettings::from_config(config),
             toast_delivery: config.ui.toast.delivery,
@@ -217,6 +218,21 @@ impl ClientShellConfig {
         self.keybinding_source = source;
         self.keybinds.keybinds.custom_commands.clear();
         self
+    }
+
+    /// The status mark style the sidebar draws. While agent glyphs are on they
+    /// carry the agent, so the agent-mark styles draw plain status dots.
+    pub(super) fn indicator_style(&self) -> crate::config::StatusIndicatorStyle {
+        if self.agent_glyphs.enabled() && self.status_indicators.uses_agent_marks() {
+            crate::config::StatusIndicatorStyle::Dots
+        } else {
+            self.status_indicators
+        }
+    }
+
+    /// The `agent_glyph` token value for an agent label; `None` while glyphs are off.
+    pub(super) fn agent_glyph(&self, agent: Option<&str>) -> Option<&'static str> {
+        super::agent_glyphs::agent_glyph(self.agent_glyphs, agent)
     }
 
     pub(crate) fn uses_endpoint_keybindings(&self) -> bool {
@@ -386,6 +402,7 @@ impl ClientShellConfig {
             } else {
                 let ui = &config.ui;
                 diagnostics.extend(ui.sound.diagnostics());
+                diagnostics.extend(ui.sidebar.agent_glyphs_diagnostic());
                 self.sidebar_width = ui.sidebar_width;
                 self.sidebar_min_width = ui.sidebar_min_width;
                 self.sidebar_max_width = ui.sidebar_max_width;
@@ -397,6 +414,7 @@ impl ClientShellConfig {
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
                 self.status_indicators = ui.status_indicators;
+                self.agent_glyphs = ui.sidebar.agent_glyphs;
                 self.sound_enabled = ui.sound.enabled;
                 self.access = crate::config::AccessSettings::from_config(config);
                 self.toast_delivery = ui.toast.delivery;

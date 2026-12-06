@@ -2,6 +2,8 @@
 pub(crate) enum ConfigEdit<'a> {
     Theme(&'a str),
     StatusIndicators(super::StatusIndicatorStyle),
+    /// `[ui.sidebar] agent_glyphs` from Settings -> glyphs.
+    AgentGlyphs(super::AgentGlyphMode),
     Sound(bool),
     ToastDelivery(super::ToastDelivery),
     /// Fork: a server access or supervisor switch from Settings -> access.
@@ -100,6 +102,7 @@ impl ConfigEdit<'_> {
         match self {
             Self::Theme(_) => "theme",
             Self::StatusIndicators(_) => "status indicators",
+            Self::AgentGlyphs(_) => "agent glyphs",
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
             Self::Access(_, _) => "access setting",
@@ -126,6 +129,12 @@ impl ConfigEdit<'_> {
                 "ui",
                 "status_indicators",
                 &format!("\"{}\"", style.as_str()),
+            ),
+            Self::AgentGlyphs(mode) => super::upsert_section_value(
+                content,
+                "ui.sidebar",
+                "agent_glyphs",
+                &format!("\"{}\"", mode.as_str()),
             ),
             Self::Sound(enabled) => {
                 super::upsert_section_bool(content, "ui.sound", "enabled", enabled)

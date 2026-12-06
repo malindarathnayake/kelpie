@@ -107,6 +107,8 @@ pub struct SidebarTokenStyle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSidebarToken {
     StateIcon,
+    /// One-cell agent glyph from `[ui.sidebar] agent_glyphs`.
+    AgentGlyph,
     StateText,
     Machine,
     Workspace,
@@ -126,6 +128,8 @@ pub enum AgentSidebarToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpaceSidebarToken {
     StateIcon,
+    /// One-cell glyph of the agent behind the space's displayed status.
+    AgentGlyph,
     StateText,
     Workspace,
     Branch,
@@ -200,7 +204,10 @@ impl RawSidebarToken {
                     return Err("sidebar tokens may contain at most 16 rules".into());
                 }
                 if !token.rules.is_empty()
-                    && matches!(token.token.as_str(), "state_icon" | "git_status")
+                    && matches!(
+                        token.token.as_str(),
+                        "state_icon" | "agent_glyph" | "git_status"
+                    )
                 {
                     return Err("sidebar rules require a text-valued token".into());
                 }
@@ -271,6 +278,7 @@ where
 fn agent_token_name(token: &AgentSidebarToken) -> String {
     match token {
         AgentSidebarToken::StateIcon => "state_icon".into(),
+        AgentSidebarToken::AgentGlyph => "agent_glyph".into(),
         AgentSidebarToken::StateText => "state_text".into(),
         AgentSidebarToken::Machine => "machine".into(),
         AgentSidebarToken::Workspace => "workspace".into(),
@@ -287,6 +295,7 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
 fn space_token_name(token: &SpaceSidebarToken) -> String {
     match token {
         SpaceSidebarToken::StateIcon => "state_icon".into(),
+        SpaceSidebarToken::AgentGlyph => "agent_glyph".into(),
         SpaceSidebarToken::StateText => "state_text".into(),
         SpaceSidebarToken::Workspace => "workspace".into(),
         SpaceSidebarToken::Branch => "branch".into(),
@@ -330,6 +339,7 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
             value,
             &[
                 ("state_icon", Self::StateIcon),
+                ("agent_glyph", Self::AgentGlyph),
                 ("state_text", Self::StateText),
                 ("machine", Self::Machine),
                 ("workspace", Self::Workspace),
@@ -383,6 +393,7 @@ impl<'de> Deserialize<'de> for SpaceSidebarToken {
             value,
             &[
                 ("state_icon", Self::StateIcon),
+                ("agent_glyph", Self::AgentGlyph),
                 ("state_text", Self::StateText),
                 ("workspace", Self::Workspace),
                 ("branch", Self::Branch),
@@ -497,6 +508,7 @@ impl Default for AgentsSidebarConfig {
             rows: vec![
                 vec![
                     AgentSidebarToken::StateIcon,
+                    AgentSidebarToken::AgentGlyph,
                     AgentSidebarToken::Machine,
                     AgentSidebarToken::Workspace,
                     AgentSidebarToken::Tab,
@@ -522,7 +534,11 @@ impl Default for SpacesSidebarConfig {
     fn default() -> Self {
         Self {
             rows: vec![
-                vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
+                vec![
+                    SpaceSidebarToken::StateIcon,
+                    SpaceSidebarToken::AgentGlyph,
+                    SpaceSidebarToken::Workspace,
+                ],
                 vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus],
             ],
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
@@ -530,11 +546,104 @@ impl Default for SpacesSidebarConfig {
     }
 }
 
+/// How the `agent_glyph` sidebar token draws an agent: `[ui.sidebar] agent_glyphs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentGlyphMode {
+    /// One Unicode symbol per supported agent.
+    #[default]
+    Unicode,
+    /// One ASCII character per supported agent, for fonts without the symbols.
+    Ascii,
+    /// No glyph column; rows look as they did before agent glyphs.
+    Off,
+}
+
+impl AgentGlyphMode {
+    /// Every mode, in the order the settings menu lists them.
+    pub const ALL: [Self; 3] = [Self::Unicode, Self::Ascii, Self::Off];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unicode => "unicode",
+            Self::Ascii => "ascii",
+            Self::Off => "off",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == value)
+    }
+
+    pub fn enabled(self) -> bool {
+        self != Self::Off
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, from = "SidebarConfigFile")]
 pub struct SidebarConfig {
     pub agents: AgentsSidebarConfig,
     pub spaces: SpacesSidebarConfig,
+    pub agent_glyphs: AgentGlyphMode,
+    /// The rejected `agent_glyphs` value, reported as a diagnostic; the default is used.
+    #[serde(skip)]
+    pub(crate) invalid_agent_glyphs: Option<String>,
+}
+
+/// `[ui.sidebar]` as written in the config file. An unknown `agent_glyphs` value
+/// becomes a diagnostic instead of failing the whole config.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SidebarConfigFile {
+    agents: AgentsSidebarConfig,
+    spaces: SpacesSidebarConfig,
+    agent_glyphs: Option<RawAgentGlyphMode>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawAgentGlyphMode {
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl From<SidebarConfigFile> for SidebarConfig {
+    fn from(file: SidebarConfigFile) -> Self {
+        let (agent_glyphs, invalid_agent_glyphs) = match file.agent_glyphs {
+            None => (AgentGlyphMode::default(), None),
+            Some(RawAgentGlyphMode::Text(value)) => match AgentGlyphMode::parse(&value) {
+                Some(mode) => (mode, None),
+                None => (AgentGlyphMode::default(), Some(format!("{value:?}"))),
+            },
+            Some(RawAgentGlyphMode::Other(_)) => {
+                (AgentGlyphMode::default(), Some("a non-string value".into()))
+            }
+        };
+        Self {
+            agents: file.agents,
+            spaces: file.spaces,
+            agent_glyphs,
+            invalid_agent_glyphs,
+        }
+    }
+}
+
+impl SidebarConfig {
+    pub(crate) fn diagnostics(&self) -> Vec<String> {
+        let mut diagnostics = self.agents.diagnostics();
+        diagnostics.extend(self.agent_glyphs_diagnostic());
+        diagnostics
+    }
+
+    pub(crate) fn agent_glyphs_diagnostic(&self) -> Option<String> {
+        self.invalid_agent_glyphs.as_ref().map(|value| {
+            format!(
+                "ui.sidebar.agent_glyphs must be unicode, ascii or off, not {value}; using {}",
+                AgentGlyphMode::default().as_str()
+            )
+        })
+    }
 }
 
 #[cfg(test)]
@@ -549,6 +658,7 @@ mod tests {
             vec![
                 vec![
                     AgentSidebarToken::StateIcon,
+                    AgentSidebarToken::AgentGlyph,
                     AgentSidebarToken::Machine,
                     AgentSidebarToken::Workspace,
                     AgentSidebarToken::Tab,
@@ -561,11 +671,16 @@ mod tests {
         assert_eq!(
             config.spaces.rows,
             vec![
-                vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
+                vec![
+                    SpaceSidebarToken::StateIcon,
+                    SpaceSidebarToken::AgentGlyph,
+                    SpaceSidebarToken::Workspace,
+                ],
                 vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus],
             ]
         );
         assert_eq!(config.spaces.row_gap, 0);
+        assert_eq!(config.agent_glyphs, AgentGlyphMode::Unicode);
     }
 
     #[test]
@@ -809,6 +924,91 @@ droid = "off"
             assert!(
                 toml::from_str::<crate::config::Config>(&input).is_err(),
                 "accepted key {key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_glyphs_parses_valid_values_and_defaults_when_absent() {
+        let absent: crate::config::Config = toml::from_str("").unwrap();
+        assert_eq!(absent.ui.sidebar.agent_glyphs, AgentGlyphMode::Unicode);
+        assert!(absent.ui.sidebar.diagnostics().is_empty());
+        for mode in AgentGlyphMode::ALL {
+            let config: crate::config::Config = toml::from_str(&format!(
+                "[ui.sidebar]\nagent_glyphs = \"{}\"\n",
+                mode.as_str()
+            ))
+            .unwrap();
+            assert_eq!(config.ui.sidebar.agent_glyphs, mode);
+            assert!(config.collect_diagnostics().is_empty());
+        }
+    }
+
+    #[test]
+    fn invalid_agent_glyphs_is_a_diagnostic_and_keeps_the_rest_of_the_config() {
+        for value in ["\"emoji\"", "true", "3"] {
+            let config: crate::config::Config = toml::from_str(&format!(
+                "[ui]\nsidebar_width = 30\n[ui.sidebar]\nagent_glyphs = {value}\n\
+                 [ui.sidebar.agents]\nrow_gap = 2\n"
+            ))
+            .unwrap_or_else(|error| panic!("{value} must not fail the config: {error}"));
+            let diagnostics = config.collect_diagnostics();
+            assert_eq!(config.ui.sidebar.agent_glyphs, AgentGlyphMode::Unicode);
+            assert_eq!(config.ui.sidebar_width, 30, "{value}: rest of [ui] kept");
+            assert_eq!(
+                config.ui.sidebar.agents.row_gap, 2,
+                "{value}: sidebar rows kept"
+            );
+            assert!(
+                diagnostics.iter().any(|diagnostic| diagnostic
+                    .starts_with("ui.sidebar.agent_glyphs must be unicode, ascii or off")),
+                "{value}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_glyph_token_parses_and_rejects_rules() {
+        let config: SidebarConfig = toml::from_str(
+            r##"
+[agents]
+rows = [["state_icon", { token = "agent_glyph", fg = "#d9a066" }, "workspace"]]
+[spaces]
+rows = [["agent_glyph", "workspace"]]
+"##,
+        )
+        .unwrap();
+        assert_eq!(
+            config.agents.rows[0][1].parts().0,
+            &AgentSidebarToken::AgentGlyph
+        );
+        assert_eq!(config.spaces.rows[0][0], SpaceSidebarToken::AgentGlyph);
+        let encoded = toml::to_string(&config).unwrap();
+        assert!(encoded.contains("agent_glyph"), "{encoded}");
+        assert_eq!(toml::from_str::<SidebarConfig>(&encoded).unwrap(), config);
+
+        let error = toml::from_str::<SidebarConfig>(
+            "[spaces]\nrows = [[{ token = 'agent_glyph', rules = [{ equals = 'x', bold = true }] }]]\n",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("text-valued token"), "{error}");
+    }
+
+    #[test]
+    fn settings_edit_writes_agent_glyphs_next_to_existing_sidebar_tables() {
+        for content in [
+            "",
+            "[ui.sidebar.agents]\nrow_gap = 1\n",
+            "[ui.sidebar]\nagent_glyphs = \"off\"\n",
+        ] {
+            let updated =
+                crate::config::ConfigEdit::AgentGlyphs(AgentGlyphMode::Ascii).apply(content);
+            let config: crate::config::Config =
+                toml::from_str(&updated).unwrap_or_else(|error| panic!("{error}: {updated}"));
+            assert_eq!(
+                config.ui.sidebar.agent_glyphs,
+                AgentGlyphMode::Ascii,
+                "{updated}"
             );
         }
     }
