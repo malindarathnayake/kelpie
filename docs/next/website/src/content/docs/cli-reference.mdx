@@ -357,6 +357,7 @@ kelpie agent attach <target> [--takeover]
 kelpie agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 kelpie agent explain <target> [--json|--verbose]
 kelpie agent explain --file PATH --agent LABEL [--json|--verbose]
+kelpie agent restart --dry-run [--agent LABEL]...
 ```
 
 Agent targets are either a unique live agent name or the pane ID that currently hosts the agent. Terminal IDs and bare agent-kind labels are not agent targets. Agents started through `agent start` require a name; manually launched agents remain unnamed and use their pane ID.
@@ -372,6 +373,8 @@ A successful start returns only after the expected agent owns the same terminal 
 `agent send-keys` sends logical terminal keys such as `enter`, `up`, `esc`, or `ctrl+c`. Kelpie validates every key before writing any bytes. `agent read` reads the resolved terminal stream, and `agent rename` names an already detected agent.
 
 `agent explain` asks the running server to classify the same bottom-buffer detection snapshot used by screen detection, so live output reflects the server's active manifest cache. Because this uses the `agent.explain` socket method, restart or hand off to an updated server after upgrading Kelpie before using live explain. Use `--file PATH --agent LABEL` to explain a saved fixture locally instead. The default output shows the agent, final state, manifest source and version, matched rule with its region evidence, and any fallback, skip, or warning reasons. Add `--verbose` for visible evidence flags, cached remote version, local override shadowing, remote update status, and the full evaluated-rules list with matcher and region evidence. Add `--json` for issue reports or tests.
+
+`agent restart --dry-run` prints the restart plan: each Claude Code pane (or each pane of the `--agent` labels given) with `restart` or a skip reason. It never restarts anything; a restart starts only from an attached Kelpie window. See [Restart agents after an update](/docs/session-state/#restart-agents-after-an-update).
 
 Use `pane send-text`, `pane send-keys`, `pane run`, and `terminal attach` for ordinary terminals, servers, tests, shells, or low-level terminal control. Use `pane run` when you want to submit a command with Enter.
 

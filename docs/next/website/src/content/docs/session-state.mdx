@@ -106,6 +106,23 @@ Unsupported, missing, invalid, duplicated, or stale session references restore a
 
 If native agent session restore applies to a pane, Kelpie resumes the agent session instead of replaying saved pane history for that pane.
 
+## Restart agents after an update
+
+After you update an agent CLI, its open sessions keep running the old version. **Restart agents** restarts idle sessions in place, each resuming its own conversation in the same pane.
+
+Open it from the global menu (**restart agents**) or bind the `restart_agents` key (unbound by default). The dialog lists every Claude Code, Codex and Antigravity CLI pane with `restart` or the reason it is skipped. Claude Code rows start ticked; tick others with space, then press Enter. Nothing restarts until you confirm, and only the panes you ticked are touched.
+
+For each pane, one at a time and 1.5 seconds apart, Kelpie:
+
+1. checks again that the agent is idle, its prompt is empty and you have not typed in the pane;
+2. types the agent's exit command (Claude Code `/exit`, Codex `/quit`) through the same checks as supervisor writes, which works with supervisor mode off;
+3. waits up to 10 seconds for the agent to exit, and sends nothing else if it does not (`exit_timeout`);
+4. runs the agent's resume command for the session id its Kelpie integration reported, built only from the fixed command in the table above.
+
+Busy, blocked, unknown-state or edited panes, panes without a reported session id, and panes over the 32-pane limit are skipped and listed. Typing in a pane during its turn cancels it. A restarted pane's supervisor delegation ends. Antigravity CLI panes are listed as `agent_unverified` until its exit and resume have passed a live test; Cursor is not supported.
+
+A restart starts only from an attached Kelpie window. `kelpie agent restart --dry-run` and the `agent.restart_plan` API method show the plan but never run it, so a supervisor or script cannot restart your agents.
+
 ## Live handoff
 
 Live handoff is for update and remote attach flows that need to replace a running Kelpie server. It asks the old server to transfer live panes to the new server, so pane processes can keep running across the server replacement.

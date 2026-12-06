@@ -327,6 +327,7 @@ kelpie agent attach <target> [--takeover]
 kelpie agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 kelpie agent explain <target> [--json|--verbose]
 kelpie agent explain --file PATH --agent LABEL [--json|--verbose]
+kelpie agent restart --dry-run [--agent LABEL]...
 ```
 
 智能体目标只能是唯一的实时智能体名称,或当前承载该智能体的窗格 ID。终端 ID 和单独的智能体 kind 标签不能作为目标。通过 `agent start` 启动的智能体必须有名称;手动启动的智能体保持未命名,通过窗格 ID 寻址。
@@ -342,6 +343,8 @@ kelpie agent explain --file PATH --agent LABEL [--json|--verbose]
 `agent send-keys` 发送 `enter`、`up`、`esc`、`ctrl+c` 等逻辑按键。Kelpie 会在写入任何字节前验证所有按键。`agent read` 读取解析出的终端流,`agent rename` 为已检测到的智能体命名。
 
 `agent explain` 请求运行中的服务器对屏幕检测所用的同一份底部缓冲区检测快照进行分类,因此实时输出反映服务器生效的清单缓存。因为它使用 `agent.explain` socket 方法,升级 Kelpie 后,请先重启或交接到更新后的服务器,再使用实时 explain。用 `--file PATH --agent LABEL` 可以改为在本地解释一份保存的样本。默认输出显示智能体、最终状态、清单来源和版本、匹配的规则及其区域证据,以及任何回退、跳过或警告原因。加 `--verbose` 可以看到可见证据标志、缓存的远程版本、本地覆盖的遮蔽情况、远程更新状态,以及带匹配器和区域证据的完整已评估规则列表。提交问题报告或写测试时加 `--json`。
+
+`agent restart --dry-run` 打印重启计划：每个 Claude Code 窗格（或所给 `--agent` 标签的每个窗格）标明 `restart` 或跳过原因。它从不执行重启；重启只能从已连接的 Kelpie 窗口发起。见[更新后重启智能体](/zh-cn/docs/session-state/#更新后重启智能体)。
 
 普通终端、服务器、测试、shell 或底层终端控制,请使用 `pane send-text`、`pane send-keys`、`pane run` 和 `terminal attach`。想带回车提交命令时用 `pane run`。
 

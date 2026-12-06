@@ -10,6 +10,7 @@
 - The meter samples only while a window or API caller is looking, and yields tab bar room to the usage meter.
 - agy (Antigravity CLI) gets a supervisor profile: `agent submit`, `reset` and `resume` work, and its hook confirms each prompt. `agent interrupt` is not supported for agy. `kelpie integration install agy` works as a shorter name.
 - Every supported agent has a glyph next to the status dot in the sidebar, set by `[ui.sidebar] agent_glyphs` (`"unicode"`, `"ascii"` or `"off"`) or settings › glyphs.
+- Restart agents (global menu or the `restart_agents` key): after an agent update, restart idle Claude Code and Codex sessions in place, each resuming its own conversation. `kelpie agent restart --dry-run` shows the plan.
 
 ### Upgrade notes
 - The agy integration is now version 6. Run `kelpie integration install agy` again to get prompt confirmation.

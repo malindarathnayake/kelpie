@@ -107,6 +107,23 @@ Kelpie 会恢复通过当前官方 Kelpie 集成上报了原生会话引用的�
 
 如果某个窗格适用智能体原生会话恢复,Kelpie 会对该窗格恢复智能体会话,而不是回放保存的窗格历史。
 
+## 更新后重启智能体
+
+更新智能体 CLI 后，已打开的会话仍在运行旧版本。**restart agents** 会就地重启空闲会话，每个会话都在同一窗格中恢复自己的对话。
+
+可从全局菜单（**restart agents**）打开，或绑定 `restart_agents` 键（默认未绑定）。对话框列出所有 Claude Code、Codex 和 Antigravity CLI 窗格，并标明 `restart` 或跳过原因。Claude Code 的行默认已勾选；用空格勾选其他行，然后按 Enter。确认之前不会重启任何内容，且只处理你勾选的窗格。
+
+Kelpie 对每个窗格逐个处理，间隔 1.5 秒：
+
+1. 再次确认智能体空闲、提示框为空，且你没有在该窗格中输入；
+2. 通过与 supervisor 写入相同的检查输入智能体的退出命令（Claude Code 为 `/exit`，Codex 为 `/quit`），supervisor 模式关闭时同样有效；
+3. 最多等待 10 秒让智能体退出；若未退出，则不再发送任何内容（`exit_timeout`）；
+4. 针对其 Kelpie 集成报告的会话 ID 运行恢复命令，该命令只由上表中的固定命令构成。
+
+忙碌、阻塞、状态未知或已编辑的窗格、没有报告会话 ID 的窗格，以及超出 32 个窗格上限的窗格都会被跳过并列出。轮到某个窗格时在其中输入会取消该窗格。重启后的窗格会结束其 supervisor 委托。Antigravity CLI 窗格在其退出和恢复通过实机测试之前显示为 `agent_unverified`；Cursor 不受支持。
+
+重启只能从已连接的 Kelpie 窗口发起。`kelpie agent restart --dry-run` 和 API 方法 `agent.restart_plan` 只显示计划而不会执行，因此 supervisor 或脚本无法重启你的智能体。
+
 ## 实时交接
 
 实时交接用于需要替换运行中 Kelpie 服务器的更新和远程连接流程。它请求旧服务器把实时窗格转移给新服务器,让窗格进程跨服务器替换继续运行。
