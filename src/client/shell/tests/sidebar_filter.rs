@@ -177,8 +177,24 @@ fn focus_workspace(state: &mut ClientShellState, workspace_id: &str) {
     state.set_snapshot(Box::new(projected));
 }
 
+fn activity_chips() -> Vec<FilterChip> {
+    ActivityGroup::ALL
+        .into_iter()
+        .map(FilterChip::Activity)
+        .collect()
+}
+
+fn drawn_chips(state: &ClientShellState) -> Vec<FilterChip> {
+    state
+        .hits
+        .sidebar_filter_chips
+        .iter()
+        .map(|(_, chip)| *chip)
+        .collect()
+}
+
 #[test]
-fn closed_filter_leaves_the_sidebar_untouched() {
+fn closed_filter_pins_the_activity_chips_and_filters_nothing() {
     let mut state = shell_with(filter_snapshot());
     let lines = sidebar_text(&mut state);
     assert!(state
@@ -186,9 +202,219 @@ fn closed_filter_leaves_the_sidebar_untouched() {
         .view_for(&ClientEndpointId::Local)
         .is_none());
     assert_eq!(lines[0].trim(), "spaces");
+    assert_eq!(lines[1].trim(), "active recent stale");
     assert_eq!(hit_ids(&state).len(), 6);
-    assert!(state.hits.sidebar_filter_chips.is_empty());
-    assert_eq!(state.hits.sidebar_filter_row, Rect::default());
+    assert_eq!(drawn_chips(&state), activity_chips(), "no agent chips");
+    assert_eq!(
+        state.hits.sidebar_filter_row,
+        Rect::default(),
+        "no search text to click while closed"
+    );
+    // The chips take the spacer under the header, so the list has not moved.
+    assert_eq!(
+        state.hits.workspace_body.y,
+        state.hits.sidebar_filter_chips[0].0.y + 1
+    );
+    assert_eq!(
+        state.hits.workspace_body.y,
+        crate::client::shell::state::WORKSPACE_HEADER_ROWS
+    );
+    assert_eq!(state.sidebar_filter.builds, 0, "no visible set is built");
+}
+
+#[test]
+fn a_pinned_chip_filters_on_a_click_and_leaves_the_keyboard_with_the_pane() {
+    let mut state = shell_with(filter_snapshot());
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    let lines = sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_3", "ws_5"], "idle past 24h");
+    assert!(lines[0].contains("hidden"), "{}", lines[0]);
+    assert!(state.sidebar_filter.focus.is_none());
+    assert!(!state.sidebar_filter.expanded(), "still one row");
+    assert_eq!(drawn_chips(&state), activity_chips());
+    let outcome = press(&mut state, KeyCode::Char('q'), KeyModifiers::empty());
+    assert!(!outcome.requests.is_empty(), "the key went to the pane");
+    assert_eq!(state.sidebar_filter.text_value(), "");
+
+    // Another group replaces the first; the same chip again clears the filter.
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Active));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_6"], "working or blocked");
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Active));
+    sidebar_text(&mut state);
+    assert!(!state.sidebar_filter.is_active());
+    assert_eq!(hit_ids(&state).len(), 6);
+    assert_eq!(drawn_chips(&state), activity_chips(), "the row stays");
+}
+
+#[test]
+fn opening_the_search_adds_the_text_and_agent_chips_and_esc_returns_to_the_pinned_row() {
+    let mut state = shell_with(filter_snapshot());
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    open_filter(&mut state);
+    let lines = sidebar_text(&mut state);
+    assert!(lines[1].trim_start().starts_with('/'), "{}", lines[1]);
+    assert_ne!(state.hits.sidebar_filter_row, Rect::default());
+    let chips = drawn_chips(&state);
+    assert!(
+        chips.contains(&FilterChip::Agent(Agent::Claude)),
+        "{chips:?}"
+    );
+    assert!(
+        state
+            .sidebar_filter
+            .chip_selected(FilterChip::Activity(ActivityGroup::Stale)),
+        "the pinned choice carries over"
+    );
+    assert_eq!(
+        state.hits.workspace_body.y,
+        crate::client::shell::state::WORKSPACE_HEADER_ROWS + 1,
+        "the open filter moves the list down by one"
+    );
+
+    press(&mut state, KeyCode::Esc, KeyModifiers::empty());
+    let lines = sidebar_text(&mut state);
+    assert!(!state.sidebar_filter.is_active());
+    assert_eq!(lines[1].trim(), "active recent stale");
+    assert_eq!(drawn_chips(&state), activity_chips());
+    assert_eq!(hit_ids(&state).len(), 6);
+}
+
+#[test]
+fn leaving_the_search_with_only_an_activity_chip_returns_to_the_pinned_row() {
+    let mut state = shell_with(filter_snapshot());
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    open_filter(&mut state);
+    press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+    let lines = sidebar_text(&mut state);
+    assert_eq!(lines[1].trim(), "active recent stale");
+    assert_eq!(drawn_chips(&state), activity_chips());
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_3", "ws_5"], "still filtered");
+
+    // Text keeps the search form open after Enter.
+    open_filter(&mut state);
+    type_text(&mut state, "docs");
+    press(&mut state, KeyCode::Enter, KeyModifiers::empty());
+    let lines = sidebar_text(&mut state);
+    assert!(lines[1].contains("docs"), "{}", lines[1]);
+    assert_ne!(state.hits.sidebar_filter_row, Rect::default());
+}
+
+#[test]
+fn the_pinned_row_fits_a_short_list_and_the_search_form_falls_back_to_it() {
+    let mut state = shell_with(filter_snapshot());
+    let filter = &mut state.sidebar_filter;
+    assert_eq!(filter.rows(1), 0, "no room for a space under the chips");
+    assert_eq!(filter.rows(2), 1);
+    filter.suppressed = true;
+    assert_eq!(filter.rows(20), 0, "no expanded sidebar in this layout");
+    filter.suppressed = false;
+
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    open_filter(&mut state);
+    assert_eq!(state.sidebar_filter.rows(4), 2);
+    assert_eq!(
+        state.sidebar_filter.rows(3),
+        1,
+        "chips stay when the text cannot fit"
+    );
+    state.compose(110, 8).expect("short frame");
+    assert!(
+        state.sidebar_filter.focus.is_none(),
+        "the undrawn text gives focus back"
+    );
+    state.compose(110, 8).expect("short frame");
+    assert_eq!(drawn_chips(&state), activity_chips());
+    assert!(state
+        .sidebar_filter
+        .chip_selected(FilterChip::Activity(ActivityGroup::Stale)));
+}
+
+#[test]
+fn layouts_without_an_expanded_sidebar_draw_no_chips() {
+    let mut state = shell_with(filter_snapshot());
+    let mobile_cols = state.config.mobile_width_threshold;
+    state.compose(mobile_cols, 30).expect("mobile frame");
+    assert!(state.hits.sidebar_filter_chips.is_empty(), "mobile");
+
+    // No pane surface: the machine list is drawn full width in place of the panes.
+    state.pane_surface = None;
+    state
+        .compose(mobile_cols, 30)
+        .expect("mobile frame without a surface");
+    assert!(
+        state.hits.sidebar_filter_chips.is_empty(),
+        "mobile, no surface"
+    );
+
+    let mut state = shell_with(filter_snapshot());
+    state.sidebar_collapsed = true;
+    state.compose(110, 30).expect("collapsed frame");
+    assert!(state.hits.sidebar_filter_chips.is_empty(), "collapsed");
+    state.pane_surface = None;
+    state
+        .compose(110, 30)
+        .expect("collapsed frame without a surface");
+    assert!(
+        state.hits.sidebar_filter_chips.is_empty(),
+        "collapsed, no surface"
+    );
+}
+
+#[test]
+fn the_narrowest_sidebar_keeps_all_three_pinned_chips_clickable() {
+    let state = shell_with(filter_snapshot());
+    for width in [12, 17] {
+        let area = Rect::new(0, 0, width, 1);
+        let mut buffer = Buffer::empty(area);
+        let mut hits = ShellHitMap::default();
+        crate::client::shell::sidebar_filter::render_rows(
+            &mut buffer,
+            area,
+            &state.sidebar_filter,
+            &state.config,
+            &mut hits,
+        );
+        let chips = hits
+            .sidebar_filter_chips
+            .iter()
+            .map(|(_, chip)| *chip)
+            .collect::<Vec<_>>();
+        assert_eq!(chips, activity_chips(), "width {width}");
+    }
+}
+
+#[test]
+fn the_machines_sidebar_pins_the_chips_and_a_click_filters_every_machine() {
+    let mut state = shell_with(filter_snapshot());
+    let mut remote = filter_snapshot();
+    remote.boot_id = "remote-boot".into();
+    add_remote(&mut state, remote);
+    let lines = sidebar_text(&mut state);
+    assert_eq!(lines[0].trim(), "machines");
+    assert_eq!(lines[1].trim(), "active recent stale");
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Active));
+    sidebar_text(&mut state);
+    let hits = state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| (hit.endpoint_id.is_local(), hit.workspace_id.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        hits,
+        [
+            (true, "ws_1"),
+            (true, "ws_6"),
+            (false, "ws_1"),
+            (false, "ws_6")
+        ]
+    );
+    assert!(state.sidebar_filter.focus.is_none());
 }
 
 #[test]

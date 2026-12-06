@@ -24,6 +24,8 @@ impl ClientShellState {
         let (_, filter_now_ms) = self.sidebar_clock();
         self.refresh_sidebar_filter(filter_now_ms);
         let layout = self.layout(cols, rows);
+        // This frame draws the machine list full width when there is no sidebar.
+        self.sidebar_filter.suppressed = layout.sidebar.width == 0 || self.sidebar_collapsed;
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         buffer.set_style(
             buffer.area,
@@ -224,6 +226,7 @@ impl ClientShellState {
             return None;
         }
         let layout = self.layout(cols, rows);
+        self.sidebar_filter.suppressed = layout.sidebar.width == 0 || self.sidebar_collapsed;
         if self.last_tab_bar_width != Some(layout.tab_bar.width) {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;

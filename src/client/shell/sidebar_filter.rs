@@ -4,7 +4,10 @@
 //! Matching is [`crate::workspace_filter`], shared with Go To and `workspace.search`.
 //! The visible set is rebuilt only when a snapshot, the filter, the cutoff setting or
 //! a stale boundary changes, never per frame. With the row closed and no filter set,
-//! render, hit-testing and navigation take exactly the unfiltered path.
+//! hit-testing of spaces and navigation take exactly the unfiltered path.
+//!
+//! The activity chips are pinned: while the search row is closed they stay on the
+//! spacer line under the header, so the owner can filter by activity with one click.
 
 use super::render::{display_width, put_text};
 use super::text_editor::TextEditor;
@@ -18,6 +21,9 @@ use crate::workspace_filter::{
 /// Rows the open filter adds above the space list: the search text, then the chips.
 /// The first one reuses the spacer under the header, so the list moves down by one.
 pub(super) const FILTER_ROWS: u16 = 2;
+/// Rows of the pinned activity chips while the search row is closed. They take the
+/// spacer under the header, so the list does not move.
+pub(super) const PINNED_ROWS: u16 = 1;
 const NO_MATCHES: &str = "no matching spaces";
 /// Only while the row has focus does Esc reach the filter, so only then is it offered.
 const NO_MATCHES_FOCUSED: &str = "no matching spaces · esc to reset";
@@ -90,6 +96,8 @@ pub(super) struct SidebarFilter {
     agents: AgentSet,
     other_agents: bool,
     activity: Option<ActivityGroup>,
+    /// The layout has no expanded sidebar (mobile, collapsed), so nothing is drawn.
+    pub(super) suppressed: bool,
     generation: u64,
     view: Option<FilterView>,
     /// Visible-set rebuilds so far, for tests that pin the no-per-frame-work rule.
@@ -108,6 +116,31 @@ impl SidebarFilter {
 
     pub(super) fn row_visible(&self) -> bool {
         self.open || self.is_active()
+    }
+
+    /// The search text and every chip are shown, not only the pinned activity chips.
+    /// An activity chip alone leaves the row pinned: it needs no second line.
+    pub(super) fn expanded(&self) -> bool {
+        self.open
+            || self.focus.is_some()
+            || !self.query.is_empty()
+            || !self.agents.is_empty()
+            || self.other_agents
+    }
+
+    /// Rows the filter draws under the header when `spare` rows are left for the
+    /// space list after the header. The search form needs room for its extra line;
+    /// when it does not fit, the pinned chips still do, down to a one-line list.
+    pub(super) fn rows(&self, spare: u16) -> u16 {
+        if self.suppressed {
+            0
+        } else if self.expanded() && spare >= FILTER_ROWS + 2 {
+            FILTER_ROWS
+        } else if spare > PINNED_ROWS {
+            PINNED_ROWS
+        } else {
+            0
+        }
     }
 
     #[cfg(test)]
@@ -243,11 +276,12 @@ impl SidebarFilter {
         }
     }
 
-    /// Leaves the row; an unused row closes.
+    /// Leaves the row. The search form closes unless text or an agent chip keeps it
+    /// open; an activity chip alone goes back to the pinned row.
     fn blur(&mut self) {
         self.focus = None;
+        self.open = false;
         if !self.is_active() {
-            self.open = false;
             self.text.clear();
         }
     }
@@ -642,6 +676,13 @@ impl ClientShellState {
             .position(|(rect, _)| super::contains(*rect, point))
         {
             let chip = self.hits.sidebar_filter_chips[index].1;
+            if self.hits.sidebar_filter_row.is_empty() && matches!(chip, FilterChip::Activity(_)) {
+                // The pinned form drew this chip: it filters on a click and leaves
+                // the keyboard with the pane.
+                self.sidebar_filter.toggle(chip);
+                self.sidebar_filter_edited(outcome);
+                return true;
+            }
             self.sidebar_filter.toggle(chip);
             let focus = if self.sidebar_filter.chips().contains(&chip) {
                 FilterFocus::Chip(chip)
@@ -851,7 +892,8 @@ fn chip_text(chip: FilterChip, config: &ClientShellConfig, compact: bool) -> Str
     }
 }
 
-/// Draws the two filter rows: `/ text` and the chips. `area` must be two rows high.
+/// Draws the filter under the header. Two rows high: `/ text`, then every chip. One
+/// row high: the pinned activity chips alone.
 pub(super) fn render_rows(
     buffer: &mut Buffer,
     area: Rect,
@@ -860,7 +902,12 @@ pub(super) fn render_rows(
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
-    if area.height < FILTER_ROWS || area.width < 4 {
+    if area.height == 0 || area.width < 4 {
+        return;
+    }
+    if area.height < FILTER_ROWS {
+        let chips = ActivityGroup::ALL.map(FilterChip::Activity);
+        render_chips(buffer, area, area.y, &chips, filter, config, hits);
         return;
     }
     hits.sidebar_filter_row = area;
@@ -904,8 +951,29 @@ pub(super) fn render_rows(
         );
     }
 
-    let chips = filter.chips();
-    let chip_y = area.y.saturating_add(1);
+    render_chips(
+        buffer,
+        area,
+        area.y.saturating_add(1),
+        &filter.chips(),
+        filter,
+        config,
+        hits,
+    );
+}
+
+/// Draws one line of chips, compact when they do not fit and scrolled so a focused
+/// chip stays in view.
+fn render_chips(
+    buffer: &mut Buffer,
+    area: Rect,
+    chip_y: u16,
+    chips: &[FilterChip],
+    filter: &SidebarFilter,
+    config: &ClientShellConfig,
+    hits: &mut ShellHitMap,
+) {
+    let palette = &config.palette;
     let left = area.x.saturating_add(1);
     let right = area.right().saturating_sub(1);
     let room = right.saturating_sub(left);
@@ -917,10 +985,26 @@ pub(super) fn render_rows(
     let texts = if full_width <= room.saturating_add(1) {
         full
     } else {
-        chips
+        let compact = chips
             .iter()
             .map(|chip| chip_text(*chip, config, true))
-            .collect()
+            .collect::<Vec<_>>();
+        let compact_width = compact
+            .iter()
+            .map(|text| display_width(text) + 1)
+            .sum::<u16>();
+        let pinned = chips
+            .iter()
+            .all(|chip| matches!(chip, FilterChip::Activity(_)));
+        if pinned && compact_width > room.saturating_add(1) {
+            // The narrowest sidebar: one letter each keeps all three clickable.
+            compact
+                .iter()
+                .map(|text| text.chars().take(1).collect())
+                .collect()
+        } else {
+            compact
+        }
     };
     let widths = texts
         .iter()

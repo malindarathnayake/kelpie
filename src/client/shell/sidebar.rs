@@ -519,18 +519,14 @@ pub(crate) fn render_sidebar(
     );
 }
 
-/// Rows the filter adds under the header: none while it is closed and unused, or
-/// when the space list is too short to keep a row of its own.
+/// Rows the filter draws under the header: the pinned activity chips, or the search
+/// text and chips while it is open or in use. None when the space list is too short
+/// or the layout has no expanded sidebar.
 pub(in crate::client::shell) fn filter_rows_height(
     filter: &super::super::sidebar_filter::SidebarFilter,
     workspace_area: Rect,
 ) -> u16 {
-    let rows = super::super::sidebar_filter::FILTER_ROWS;
-    if filter.row_visible() && workspace_area.height >= WORKSPACE_HEADER_ROWS + rows + 2 {
-        rows
-    } else {
-        0
-    }
+    filter.rows(workspace_area.height.saturating_sub(WORKSPACE_HEADER_ROWS))
 }
 
 pub(crate) fn workspace_entries(
