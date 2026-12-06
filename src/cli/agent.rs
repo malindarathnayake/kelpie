@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use crate::api::schema::restart::AgentRestartPlanParams;
 use crate::api::schema::supervisor::{
     AgentAnswerParams, AgentControlParams, AgentResumeParams, AgentSubmitParams,
     AgentSubmitStatusParams, AgentUndelegateParams, AgentsDigestParams, DigestFilter, TargetRef,
@@ -32,6 +33,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         "clear-draft" => agent_clear_draft(&args[1..]),
         "resume" => agent_resume(&args[1..]),
         "submit-status" => agent_submit_status(&args[1..]),
+        "restart" => agent_restart(&args[1..]),
         "undelegate" => agent_undelegate(&args[1..]),
         "get" => agent_get(&args[1..]),
         "read" => agent_read(&args[1..]),
@@ -1061,6 +1063,52 @@ fn agent_submit_status(args: &[String]) -> std::io::Result<i32> {
     })?)
 }
 
+const RESTART_USAGE: &str = "kelpie agent restart --dry-run [--agent <LABEL>]...";
+const RESTART_WINDOW_HINT: &str = "kelpie agent restart only shows the plan; start the restart from an attached Kelpie window (global menu › restart agents, or the restart_agents key)";
+
+/// `agent restart`: `--dry-run` and repeatable `--agent LABEL`; returns (dry_run, agents).
+fn parse_agent_restart_args(args: &[String]) -> Option<(bool, Vec<String>)> {
+    let args = super::expand_equals_args(args, &["--agent"]);
+    let mut dry_run = false;
+    let mut agents = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dry-run" => {
+                dry_run = true;
+                index += 1;
+            }
+            "--agent" => {
+                let value = args
+                    .get(index + 1)
+                    .filter(|value| !value.starts_with('-'))?;
+                agents.push(value.clone());
+                index += 2;
+            }
+            _ => return None,
+        }
+    }
+    Some((dry_run, agents))
+}
+
+/// Shows the "restart agents" plan. Never runs it: a restart starts only from an attached
+/// Kelpie window, so no API caller (supervisor or script) can trigger one.
+fn agent_restart(args: &[String]) -> std::io::Result<i32> {
+    let Some((dry_run, agents)) = parse_agent_restart_args(args) else {
+        eprintln!("usage: {RESTART_USAGE}");
+        return Ok(2);
+    };
+    let code = super::print_response(&super::send_request(&Request {
+        id: "cli:agent:restart".into(),
+        method: Method::AgentRestartPlan(AgentRestartPlanParams { agents }),
+    })?)?;
+    if dry_run || code != 0 {
+        return Ok(code);
+    }
+    eprintln!("{RESTART_WINDOW_HINT}");
+    Ok(1)
+}
+
 const UNDELEGATE_USAGE: &str = "kelpie agent undelegate --pane <PANE_ID>";
 
 /// Gives a delegated pane back to its owner. There is no command that delegates: only the
@@ -1493,6 +1541,7 @@ fn print_agent_help() {
     eprintln!("  {CLEAR_DRAFT_USAGE}");
     eprintln!("  {RESUME_USAGE}");
     eprintln!("  {SUBMIT_STATUS_USAGE}");
+    eprintln!("  {RESTART_USAGE}");
     eprintln!("  {UNDELEGATE_USAGE}");
     eprintln!("  kelpie agent get <target>");
     eprintln!("  kelpie agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi]");
@@ -1522,9 +1571,9 @@ fn parse_timeout(value: &str) -> Result<u64, i32> {
 mod tests {
     use super::{
         parse_agent_answer_args, parse_agent_control_args, parse_agent_digest_args,
-        parse_agent_resume_args, parse_agent_submit_args, parse_agent_undelegate_args,
-        parse_agent_watch_args, parse_target_ref, watch_view, watch_view_changed,
-        CLEAR_DRAFT_USAGE, INTERRUPT_USAGE, RESET_USAGE,
+        parse_agent_restart_args, parse_agent_resume_args, parse_agent_submit_args,
+        parse_agent_undelegate_args, parse_agent_watch_args, parse_target_ref, watch_view,
+        watch_view_changed, CLEAR_DRAFT_USAGE, INTERRUPT_USAGE, RESET_USAGE,
     };
     use std::time::Duration;
 
@@ -2022,5 +2071,20 @@ mod tests {
             watch_view_changed(Some(&armed), &consumed),
             "consumption is a change"
         );
+    }
+
+    #[test]
+    fn agent_restart_args_take_dry_run_and_repeated_agents() {
+        assert_eq!(parse_agent_restart_args(&[]), Some((false, Vec::new())));
+        assert_eq!(
+            parse_agent_restart_args(&args(&["--dry-run", "--agent", "claude", "--agent=codex"])),
+            Some((true, vec!["claude".to_string(), "codex".to_string()]))
+        );
+        assert_eq!(parse_agent_restart_args(&args(&["--agent"])), None);
+        assert_eq!(
+            parse_agent_restart_args(&args(&["--agent", "--dry-run"])),
+            None
+        );
+        assert_eq!(parse_agent_restart_args(&args(&["--yes"])), None);
     }
 }

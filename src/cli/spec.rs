@@ -528,6 +528,20 @@ fn agent_command() -> Command {
                 ),
         )
         .subcommand(
+            Command::new("restart")
+                .about("Show which idle agent sessions a restart would resume (plan only)")
+                .override_usage("kelpie agent restart --dry-run [--agent <LABEL>]...")
+                .arg(flag("dry-run").help("Show the plan; required, the CLI never restarts"))
+                .arg(
+                    option("agent", "LABEL")
+                        .action(ArgAction::Append)
+                        .help("Agent to plan for (claude, codex, agy); repeat for more; default claude"),
+                )
+                .after_help(
+                    "Prints the agent.restart_plan result: one entry per agent pane with action restart or skip and a reason (blocked, working, not_ready, draft_not_clean, no_session, invalid_session_id, unsupported_agent, agent_unverified, cap), plus the current or last run. A restart runs only from an attached Kelpie window (global menu › restart agents, or the restart_agents key): each pane gets its agent's exit command (Claude /exit, Codex /quit) through the supervised-write gates, then its resume command for the session it reported, one pane at a time. agy is listed as agent_unverified until its live test; Cursor is not supported.",
+                ),
+        )
+        .subcommand(
             Command::new("submit-status")
                 .about("Show the receipt for a submit_id")
                 .arg(required("submit_id", "SUBMIT_ID")),
