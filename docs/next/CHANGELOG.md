@@ -13,7 +13,7 @@
 - Restart agents (global menu or the `restart_agents` key): after an agent update, restart idle Claude Code and Codex sessions in place, each resuming its own conversation. `kelpie agent restart --dry-run` shows the plan.
 - Sidebar filter: press `prefix+/` to show only spaces whose name, folder or branch matches, or that run a chosen agent or are active, recent or stale (`ui.filter_stale_after`, default 24h). Next/previous workspace skips hidden spaces.
 - `kelpie workspace list --agent NAME --activity active|recent|stale --search TEXT` and the `workspace.search` API method filter the same way.
-- Go To (`prefix+w`) matches a space when each search word appears in its name, folder or branch, the same rule as the sidebar filter.
+- Go To (`prefix+g`) matches a space when each search word appears in its name, folder or branch, the same rule as the sidebar filter.
 
 ### Upgrade notes
 - The agy integration is now version 6. Run `kelpie integration install agy` again to get prompt confirmation.
