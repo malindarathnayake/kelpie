@@ -9,6 +9,7 @@ pub mod integrations;
 pub mod panes;
 pub mod plugins;
 pub mod response;
+pub mod restart;
 pub mod server;
 pub mod session;
 pub mod supervisor;
@@ -159,6 +160,8 @@ pub enum Method {
     AgentSubmitStatus(supervisor::AgentSubmitStatusParams),
     #[serde(rename = "agent.undelegate")]
     AgentUndelegate(supervisor::AgentUndelegateParams),
+    #[serde(rename = "agent.restart_plan")]
+    AgentRestartPlan(restart::AgentRestartPlanParams),
     #[serde(rename = "pane.report_prompt_submitted")]
     PaneReportPromptSubmitted(supervisor::PaneReportPromptSubmittedParams),
     #[serde(rename = "pane.split")]

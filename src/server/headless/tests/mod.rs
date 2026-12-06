@@ -1,6 +1,7 @@
 use super::*;
 
 mod account_usage;
+mod agent_restart;
 mod event_fairness;
 mod native_graphics;
 #[path = "pane_move.rs"]

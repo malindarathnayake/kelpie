@@ -97,6 +97,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ),
     ("agent.submit_status", r#"{"submit_id":"s1"}"#),
     ("agent.undelegate", r#"{"pane_id":"p1"}"#),
+    ("agent.restart_plan", r#"{}"#),
     (
         "pane.report_prompt_submitted",
         r#"{"pane_id":"p1","source":"s","agent":"claude","prompt_sha256_16":"0123456789abcdef"}"#,
@@ -282,6 +283,7 @@ const NO_UI_CHANGE: &[&str] = &[
     "agent.explain",
     "agent.wait",
     "agent.submit_status",
+    "agent.restart_plan",
     "pane.report_prompt_submitted",
     "pane.layout",
     "pane.process_info",
@@ -314,7 +316,7 @@ const NO_UI_CHANGE: &[&str] = &[
 ];
 
 /// Number of `Method` variants; `variant_ordinal` returns 0..VARIANT_COUNT.
-const VARIANT_COUNT: usize = 113;
+const VARIANT_COUNT: usize = 114;
 
 /// Returns the declaration position of a variant. The match is exhaustive on
 /// purpose: adding a `Method` variant fails to compile here until the variant
@@ -434,6 +436,7 @@ fn variant_ordinal(method: &Method) -> usize {
         Method::PluginPaneClose(_) => 110,
         Method::PaneResetInputModes(_) => 111,
         Method::HostStats(_) => 112,
+        Method::AgentRestartPlan(_) => 113,
     }
 }
 

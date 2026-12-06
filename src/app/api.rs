@@ -9,6 +9,7 @@ mod layouts;
 mod panes;
 pub(crate) mod plugins;
 pub(super) mod responses;
+pub(crate) mod restart;
 mod session;
 mod submit;
 mod supervisor;
@@ -1158,6 +1159,9 @@ impl App {
                 return self.handle_agent_clear_draft(request.id, params);
             }
             Method::AgentResume(params) => return self.handle_agent_resume(request.id, params),
+            Method::AgentRestartPlan(params) => {
+                return self.handle_agent_restart_plan(request.id, params);
+            }
             Method::AgentSubmitStatus(params) => {
                 return self.handle_agent_submit_status(request.id, params);
             }

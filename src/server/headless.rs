@@ -76,6 +76,7 @@ use crate::server::socket_paths::{
 use crate::server::terminal_attach::paste_payload_for_runtime;
 
 mod account_usage;
+mod agent_restart;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
@@ -2500,6 +2501,13 @@ impl HeadlessServer {
                     )
                     .is_ok()
             }
+            ServerEvent::ClientShellAgentRestartPlan { client_id, request } => {
+                self.answer_agent_restart_plan(client_id, &request);
+                false
+            }
+            ServerEvent::ClientShellAgentRestart { client_id, request } => {
+                self.start_agent_restart_for_client(client_id, &request)
+            }
             ServerEvent::ClientShellAccountUsageSubscribe { client_id, refresh } => {
                 self.subscribe_account_usage(client_id, refresh);
                 false
@@ -3576,6 +3584,8 @@ impl HeadlessServer {
         changed |= self
             .app
             .expire_supervisor_delegations(crate::supervisor::now_ms());
+
+        changed |= self.advance_agent_restart(now);
 
         if latest_shell_client(&self.clients).is_some() {
             let app = &self.app;

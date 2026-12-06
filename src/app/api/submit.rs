@@ -119,6 +119,24 @@ struct WriteRequest {
     text: Option<String>,
 }
 
+/// One resume launch for `App::launch_resume`.
+pub(super) struct ResumeLaunch {
+    pub(super) submit_id: String,
+    pub(super) public_pane_id: String,
+    pub(super) session_id: String,
+    pub(super) agent: crate::detect::Agent,
+    /// `agent.resume` honours the one-time handoff and shows the hand-over reminder;
+    /// "restart agents" does neither and refuses a latched pane.
+    pub(super) allow_handoff: bool,
+}
+
+/// Why `App::launch_resume` refused, with the `agent.resume` error code.
+#[derive(Debug)]
+pub(super) struct ResumeLaunchError {
+    pub(super) code: String,
+    pub(super) message: String,
+}
+
 impl App {
     pub(super) fn handle_agent_submit(&mut self, id: String, params: AgentSubmitParams) -> String {
         let hold = dev_submit_hold();
@@ -337,6 +355,40 @@ impl App {
                 format!("pane {} not found", params.pane_id),
             );
         };
+        let launch = ResumeLaunch {
+            submit_id: params.submit_id.clone(),
+            public_pane_id: params.pane_id.clone(),
+            session_id: params.session_id.clone(),
+            agent: resume_agent,
+            allow_handoff: true,
+        };
+        match self.launch_resume(ws_idx, pane_id, &launch) {
+            Ok(receipt) => {
+                let response = receipt_response(id, receipt);
+                log.ok(1, &response);
+                response
+            }
+            Err(ResumeLaunchError { code, message }) => reject(id, &code, message),
+        }
+    }
+
+    /// The `agent.resume` launcher, shared with "restart agents": checks the pane hosts no
+    /// agent, builds argv only from the agent's resume template and `launch.session_id`,
+    /// honours the owner-input latch (and, when `allow_handoff`, the one-time handoff),
+    /// records the `resume` receipt and launches through the `agent.start` path. The caller
+    /// has validated the submit id, the session id, the idempotency key and ledger room.
+    pub(super) fn launch_resume(
+        &mut self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+        launch: &ResumeLaunch,
+    ) -> Result<SubmitReceipt, ResumeLaunchError> {
+        let reject = |code: &str, message: String| ResumeLaunchError {
+            code: code.to_string(),
+            message,
+        };
+        let resume_agent = launch.agent;
+        let session_hash = text_sha256_16(&launch.session_id);
         let Some(terminal) = self
             .state
             .workspaces
@@ -344,25 +396,23 @@ impl App {
             .and_then(|workspace| workspace.terminal_id(pane_id))
             .and_then(|terminal_id| self.state.terminals.get(terminal_id))
         else {
-            return reject(
-                id,
+            return Err(reject(
                 "agent_pane_not_found",
-                format!("pane {} not found", params.pane_id),
-            );
+                format!("pane {} not found", launch.public_pane_id),
+            ));
         };
         if terminal.is_agent_terminal()
             || terminal.managed_agent_kind().is_some()
             || terminal.managed_agent_launch_pending()
         {
-            return reject(
-                id,
+            return Err(reject(
                 "agent_running",
                 "pane already hosts an agent or a pending agent launch".into(),
-            );
+            ));
         }
         let session_ref = crate::agent_resume::AgentSessionRef {
             kind: crate::agent_resume::AgentSessionRefKind::Id,
-            value: params.session_id.clone(),
+            value: launch.session_id.clone(),
         };
         let executable = crate::detect::interactive_agent_executable(resume_agent);
         let resume_label = crate::detect::agent_label(resume_agent);
@@ -375,19 +425,17 @@ impl App {
             Some((program, args)) if program == executable => Some(args.to_vec()),
             _ => None,
         }) else {
-            return reject(
-                id,
+            return Err(reject(
                 "unsupported_agent",
                 "agent.resume has no resume plan for this session".into(),
-            );
+            ));
         };
-        let name = resume_agent_name(&params.submit_id);
+        let name = resume_agent_name(&launch.submit_id);
         if !self.agent_name_conflicts(&name, "").is_empty() {
-            return reject(
-                id,
+            return Err(reject(
                 "agent_name_taken",
                 "the launch name derived from submit_id is already used".into(),
-            );
+            ));
         }
         // Owner input in this PTY may have left text on the shell line, which the start
         // command would extend: the same sticky latch and one-time handoff rule as the
@@ -396,16 +444,17 @@ impl App {
             .lookup_runtime_sender(ws_idx, pane_id)
             .map(|runtime| std::sync::Arc::clone(runtime.supervisor_activity()))
         else {
-            return reject(
-                id,
+            return Err(reject(
                 "agent_pane_unavailable",
-                format!("pane {} has no live terminal", params.pane_id),
-            );
+                format!("pane {} has no live terminal", launch.public_pane_id),
+            ));
         };
-        let target_ref = self.state.supervisor.target_ref(pane_id, &params.pane_id);
+        let target_ref = self
+            .state
+            .supervisor
+            .target_ref(pane_id, &launch.public_pane_id);
         let now = crate::supervisor::now_ms();
-        let operator_handoff = activity
-            .draft_latched()
+        let operator_handoff = (launch.allow_handoff && activity.draft_latched())
             .then(|| activity.valid_handoff(target_ref.generation, now))
             .flatten();
         if activity.draft_latched() && operator_handoff.is_none() {
@@ -413,16 +462,17 @@ impl App {
             // delegation instead of the reminder, so a reminder noted here would stay
             // hidden and then surface when the delegation ends; the message alone asks
             // for the one-shot handoff.
-            if self
-                .state
-                .supervisor
-                .delegations
-                .active(pane_id, now)
-                .is_none()
+            if launch.allow_handoff
+                && self
+                    .state
+                    .supervisor
+                    .delegations
+                    .active(pane_id, now)
+                    .is_none()
             {
                 self.note_handover_wanted(pane_id, now);
             }
-            return reject(id, "draft_not_clean", OWNER_TYPED_RESUME_MESSAGE.into());
+            return Err(reject("draft_not_clean", OWNER_TYPED_RESUME_MESSAGE.into()));
         }
         // Check the start and reserve its pane input before anything is recorded or
         // consumed, so a full pane refuses with no side effect. Other start failures
@@ -430,7 +480,7 @@ impl App {
         let prepared = match self.prepare_agent_start(crate::api::schema::AgentStartParams {
             name,
             kind: resume_label.to_string(),
-            pane_id: params.pane_id.clone(),
+            pane_id: launch.public_pane_id.clone(),
             args,
             timeout_ms: None,
         }) {
@@ -439,7 +489,7 @@ impl App {
                 | crate::app::agents::AgentStartError::InputTooLarge(_)),
             ) => {
                 let body = self.agent_start_error_body(err);
-                return reject(id, &body.code, body.message);
+                return Err(reject(&body.code, body.message));
             }
             prepared => prepared,
         };
@@ -447,17 +497,16 @@ impl App {
         // on this same thread, so a failed consume means owner input won.
         if let Some(handoff) = operator_handoff {
             if !activity.consume_handoff(handoff) {
-                return reject(
-                    id,
+                return Err(reject(
                     "draft_not_clean",
                     "owner input was typed in this pane; draft=unknown".into(),
-                );
+                ));
             }
         }
 
         // Accept, then launch through the agent.start path.
         let Some(receipt) = self.state.supervisor.submits.insert_accepted(
-            &params.submit_id,
+            &launch.submit_id,
             NewReceipt {
                 kind: SubmitKind::Resume,
                 lazy_reset: false,
@@ -468,43 +517,40 @@ impl App {
                 ack_sha256_16: None,
                 own_text_sha256_16: None,
                 handoff: operator_handoff.is_some(),
-                session_id: Some(params.session_id.clone()),
+                session_id: Some(launch.session_id.clone()),
                 resume_agent: Some(resume_agent),
             },
             SubmitFence::new(),
             now,
         ) else {
-            return reject(
-                id,
+            return Err(reject(
                 "submit_capacity",
                 "submit receipt ledger is full for this server process".into(),
-            );
+            ));
         };
         let started = prepared.and_then(|prepared| self.launch_prepared_agent(prepared));
         let receipt = match started {
             Ok(_) => self
                 .state
                 .supervisor
-                .mark_resume_launched(&params.submit_id, crate::supervisor::now_ms()),
+                .mark_resume_launched(&launch.submit_id, crate::supervisor::now_ms()),
             Err(err) => {
                 let sent = err.command_sent();
                 let code = self.agent_start_error_body(err).code;
                 if sent {
                     self.state
                         .supervisor
-                        .mark_resume_unconfirmed(&params.submit_id, &code)
+                        .mark_resume_unconfirmed(&launch.submit_id, &code)
                 } else {
                     self.state
                         .supervisor
                         .submits
-                        .mark_start_failed(&params.submit_id, &code)
+                        .mark_start_failed(&launch.submit_id, &code)
                 }
             }
         }
         .unwrap_or(receipt);
-        let response = receipt_response(id, receipt);
-        log.ok(1, &response);
-        response
+        Ok(receipt)
     }
 
     fn handle_supervised_write(
@@ -519,7 +565,9 @@ impl App {
             log.error(code, &response);
             response
         };
-        if !crate::supervisor::enabled() {
+        // Fork: `exit` comes only from the owner's "restart agents" and keeps every other
+        // gate below, so it works with supervisor mode off (0.3.5 spec 04, owner decision 2).
+        if req.kind != SubmitKind::Exit && !crate::supervisor::enabled() {
             return reject(
                 id,
                 "supervisor_disabled",
@@ -671,6 +719,15 @@ impl App {
                 );
             };
             Some(reset_text)
+        } else if req.kind == SubmitKind::Exit {
+            let Some(exit_text) = profile.exit_text else {
+                return reject(
+                    id,
+                    "unsupported_agent",
+                    format!("{} has no exit command for {agent_label}", req.method),
+                );
+            };
+            Some(exit_text)
         } else {
             req.text.as_deref()
         };
@@ -739,13 +796,17 @@ impl App {
         // discard a typed draft, so `interrupt` applies the same rule.
         // An owner-granted delegation lifts the latch for every write while it lasts, without
         // consuming anything; the profile still reads the box, so owner text there rejects.
-        let delegated = self
-            .state
-            .supervisor
-            .delegations
-            .active(pane_id, now)
-            .is_some();
-        let operator_handoff = if delegated {
+        // `exit` neither consumes a handoff meant for the supervisor nor rides a
+        // delegation: the owner latch alone decides.
+        let owner_exit = req.kind == SubmitKind::Exit;
+        let delegated = !owner_exit
+            && self
+                .state
+                .supervisor
+                .delegations
+                .active(pane_id, now)
+                .is_some();
+        let operator_handoff = if delegated || owner_exit {
             None
         } else {
             activity.valid_handoff(req.target_ref.generation, now)
@@ -903,6 +964,7 @@ impl App {
                     SubmitKind::Interrupt
                     | SubmitKind::Resume
                     | SubmitKind::ClearDraft
+                    | SubmitKind::Exit
                     | SubmitKind::Unknown => None,
                 },
                 handoff: operator_handoff.is_some(),
@@ -1012,6 +1074,43 @@ impl App {
         let response = receipt_response(id, receipt);
         log.ok(1, &response);
         response
+    }
+
+    /// Fork: types the agent's profile exit command into the pane at `target_ref` for
+    /// "restart agents", through the same validation, draft, latch, fence and receipt
+    /// path as `agent.submit`. Returns the receipt, or the rejection code.
+    pub(super) fn submit_restart_exit(
+        &mut self,
+        target_ref: TargetRef,
+        submit_id: String,
+    ) -> Result<SubmitReceipt, String> {
+        let raw = self.handle_supervised_write(
+            format!("restart:{submit_id}"),
+            WriteRequest {
+                method: "agent.restart",
+                kind: SubmitKind::Exit,
+                target_ref,
+                submit_id,
+                question_id: None,
+                text: None,
+            },
+            None,
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|_| "submit_failed".to_string())?;
+        if let Some(code) = value
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(serde_json::Value::as_str)
+        {
+            return Err(code.to_string());
+        }
+        value
+            .get("result")
+            .and_then(|result| result.get("receipt"))
+            .cloned()
+            .and_then(|receipt| serde_json::from_value(receipt).ok())
+            .ok_or_else(|| "submit_failed".to_string())
     }
 
     pub(super) fn handle_agent_submit_status(

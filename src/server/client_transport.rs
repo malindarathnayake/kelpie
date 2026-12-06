@@ -726,6 +726,16 @@ pub(crate) enum ServerEvent {
         pane_id: String,
         choice: crate::supervisor::delegation::DelegationChoice,
     },
+    /// Fork: a shell client asked for the "restart agents" plan.
+    ClientShellAgentRestartPlan {
+        client_id: u64,
+        request: crate::protocol::agent_restart::PlanRequest,
+    },
+    /// Fork: the owner confirmed "restart agents" for some panes.
+    ClientShellAgentRestart {
+        client_id: u64,
+        request: crate::protocol::agent_restart::RunRequest,
+    },
     /// A client-owned shell invoked one endpoint operation through this connection.
     ClientShellEndpointRequest {
         client_id: u64,
@@ -1588,6 +1598,26 @@ fn client_read_loop_with_endpoint_controls(
                     pane_id: pane_id.to_owned(),
                     choice,
                 }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::agent_restart::PLAN_REQUEST_KIND =>
+            {
+                // Oversized or malformed: ignored, the connection stays.
+                let Some(request) = crate::protocol::agent_restart::PlanRequest::parse(&data)
+                else {
+                    debug!(client_id, "ignoring malformed agent restart plan request");
+                    continue;
+                };
+                ServerEvent::ClientShellAgentRestartPlan { client_id, request }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::protocol::agent_restart::RUN_KIND =>
+            {
+                let Some(request) = crate::protocol::agent_restart::RunRequest::parse(&data) else {
+                    debug!(client_id, "ignoring malformed agent restart request");
+                    continue;
+                };
+                ServerEvent::ClientShellAgentRestart { client_id, request }
             }
             ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::endpoint::ACCOUNT_USAGE_SUBSCRIBE_KIND =>

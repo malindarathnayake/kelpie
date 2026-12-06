@@ -434,6 +434,9 @@ pub enum SubmitKind {
     Reset,
     Resume,
     ClearDraft,
+    /// The agent's exit command typed by "restart agents" in an attached Kelpie window.
+    /// No API method creates one.
+    Exit,
     #[serde(other)]
     Unknown,
 }

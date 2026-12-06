@@ -34,6 +34,18 @@ pub enum ResetEvidenceMode {
     OnNextPrompt,
 }
 
+/// Whether "restart agents" may exit and resume this agent in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartSupport {
+    /// Exit text and resume command verified; restart is offered.
+    Supported,
+    /// Profile data is present but restart stays off until a live smoke test of the
+    /// agent's exit command and resume has run.
+    PendingLiveTest,
+    /// The exit command is not researched; restart is never offered.
+    Unsupported,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentProfile {
     pub agent: Agent,
@@ -49,6 +61,10 @@ pub struct AgentProfile {
     /// `agent.interrupt` works for this agent. agy: its draft reads Clean only
     /// with the idle footer, which a working agy never shows (0.3.5 spec 05).
     pub supports_interrupt: bool,
+    /// The agent's documented exit command, typed into a clean prompt by "restart agents"
+    /// (never ctrl+c or ctrl+d). None when not researched.
+    pub exit_text: Option<&'static str>,
+    pub restart: RestartSupport,
 }
 
 static CLAUDE: AgentProfile = AgentProfile {
@@ -68,6 +84,8 @@ static CLAUDE: AgentProfile = AgentProfile {
     prompt_ack: true,
     supports_answer: true,
     supports_interrupt: true,
+    exit_text: Some("/exit"),
+    restart: RestartSupport::Supported,
 };
 
 static CODEX: AgentProfile = AgentProfile {
@@ -82,6 +100,8 @@ static CODEX: AgentProfile = AgentProfile {
     prompt_ack: true,
     supports_answer: false,
     supports_interrupt: true,
+    exit_text: Some("/quit"),
+    restart: RestartSupport::Supported,
 };
 
 static CURSOR: AgentProfile = AgentProfile {
@@ -99,6 +119,8 @@ static CURSOR: AgentProfile = AgentProfile {
     prompt_ack: true,
     supports_answer: false,
     supports_interrupt: true,
+    exit_text: None,
+    restart: RestartSupport::Unsupported,
 };
 
 /// Antigravity CLI 1.5.20 (full-screen mode), from idle ConPTY captures: a `>` input row
@@ -122,6 +144,8 @@ static AGY: AgentProfile = AgentProfile {
     prompt_ack: true,
     supports_answer: false,
     supports_interrupt: false,
+    exit_text: Some("/exit"),
+    restart: RestartSupport::PendingLiveTest,
 };
 
 pub fn profile_for(agent: Agent) -> Option<&'static AgentProfile> {
@@ -173,6 +197,8 @@ mod tests {
             prompt_ack: true,
             supports_answer: true,
             supports_interrupt: true,
+            exit_text: Some("/exit"),
+            restart: RestartSupport::Supported,
         };
         assert_eq!(profile_for(Agent::Claude), Some(&expected));
     }
@@ -191,6 +217,8 @@ mod tests {
             prompt_ack: true,
             supports_answer: false,
             supports_interrupt: true,
+            exit_text: Some("/quit"),
+            restart: RestartSupport::Supported,
         };
         assert_eq!(profile_for(Agent::Codex), Some(&expected));
     }
@@ -212,6 +240,8 @@ mod tests {
             prompt_ack: true,
             supports_answer: false,
             supports_interrupt: true,
+            exit_text: None,
+            restart: RestartSupport::Unsupported,
         };
         assert_eq!(profile_for(Agent::Cursor), Some(&expected));
     }
@@ -233,6 +263,8 @@ mod tests {
             prompt_ack: true,
             supports_answer: false,
             supports_interrupt: false,
+            exit_text: Some("/exit"),
+            restart: RestartSupport::PendingLiveTest,
         };
         assert_eq!(profile_for(Agent::Antigravity), Some(&expected));
     }

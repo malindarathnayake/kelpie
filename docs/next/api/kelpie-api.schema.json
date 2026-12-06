@@ -1324,6 +1324,19 @@
           ],
           "type": "object"
         },
+        "AgentRestartPlanParams": {
+          "description": "Parameters for `agent.restart_plan`.",
+          "properties": {
+            "agents": {
+              "description": "Agent labels to plan for (claude, codex, agy, ...). Empty means claude.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
         "AgentResumeParams": {
           "description": "Parameters for `agent.resume`: launches the agent's resume command for `session_id` in a\npane that hosts no agent, through the `agent.start` path.",
           "properties": {
@@ -5759,6 +5772,22 @@
         {
           "properties": {
             "method": {
+              "const": "agent.restart_plan",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentRestartPlanParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.report_prompt_submitted",
               "type": "string"
             },
@@ -7215,6 +7244,288 @@
             "source",
             "source_kind",
             "local_override_shadowing_remote"
+          ],
+          "type": "object"
+        },
+        "AgentRestartAction": {
+          "enum": [
+            "restart",
+            "skip",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "AgentRestartOutcome": {
+          "enum": [
+            "queued",
+            "exiting",
+            "restarted",
+            "skipped",
+            "failed",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        "AgentRestartPlan": {
+          "description": "What a restart would do, pane by pane, plus the current or last run.",
+          "properties": {
+            "pane_cap": {
+              "description": "Most panes one run restarts; later candidates are skipped with `cap`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "panes": {
+              "description": "Agent panes of the requested agents, in workspace order.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/AgentRestartPlanPane"
+              },
+              "type": "array"
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/AgentRestartRunReport"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The active run, or the last finished one, of this server process."
+            }
+          },
+          "required": [
+            "pane_cap",
+            "panes"
+          ],
+          "type": "object"
+        },
+        "AgentRestartPlanPane": {
+          "description": "One pane in a restart plan.",
+          "properties": {
+            "action": {
+              "$ref": "#/schemas/success_response/$defs/AgentRestartAction"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "delegated": {
+              "default": false,
+              "description": "The pane is delegated to the supervisor; a restart ends the delegation.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/AgentRestartReason"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Why the pane is skipped; absent for `restart`."
+            },
+            "workspace_id": {
+              "type": "string"
+            },
+            "workspace_label": {
+              "description": "Workspace label as shown in the sidebar.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "workspace_id",
+            "workspace_label",
+            "agent",
+            "action"
+          ],
+          "type": "object"
+        },
+        "AgentRestartReason": {
+          "description": "Skip, failure and evidence codes of a restart plan or run.",
+          "oneOf": [
+            {
+              "enum": [
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "verified",
+              "description": "Relaunched; the agent reported the requested session id.",
+              "type": "string"
+            },
+            {
+              "const": "pending",
+              "description": "Relaunched; no session report yet.",
+              "type": "string"
+            },
+            {
+              "const": "mismatch",
+              "description": "Relaunched; the agent reported a different session id first.",
+              "type": "string"
+            },
+            {
+              "const": "blocked",
+              "description": "The agent waits for the owner (never touched).",
+              "type": "string"
+            },
+            {
+              "const": "working",
+              "description": "The agent is working (busy panes are always skipped).",
+              "type": "string"
+            },
+            {
+              "const": "not_ready",
+              "description": "The agent state is unknown or a launch is still pending.",
+              "type": "string"
+            },
+            {
+              "const": "draft_not_clean",
+              "description": "The prompt has text, its state is unknown, or the owner typed in the pane.",
+              "type": "string"
+            },
+            {
+              "const": "no_session",
+              "description": "No session id was reported by the agent's integration (or not an official one).",
+              "type": "string"
+            },
+            {
+              "const": "invalid_session_id",
+              "description": "The reported session id is not safe to put on a command line.",
+              "type": "string"
+            },
+            {
+              "const": "unsupported_agent",
+              "description": "The agent has no verified exit command or resume command.",
+              "type": "string"
+            },
+            {
+              "const": "agent_unverified",
+              "description": "Profile data exists but restart waits for a live smoke test (agy).",
+              "type": "string"
+            },
+            {
+              "const": "cap",
+              "description": "Beyond the per-run pane cap.",
+              "type": "string"
+            },
+            {
+              "const": "owner_input",
+              "description": "The owner typed in the pane during its step.",
+              "type": "string"
+            },
+            {
+              "const": "pane_gone",
+              "description": "The pane is gone or changed since the plan.",
+              "type": "string"
+            },
+            {
+              "const": "exit_rejected",
+              "description": "The exit command was refused by the supervised-write gates (`error_code`).",
+              "type": "string"
+            },
+            {
+              "const": "exit_timeout",
+              "description": "The agent was still running when the exit timeout passed; nothing else was sent.",
+              "type": "string"
+            },
+            {
+              "const": "relaunch_not_ready",
+              "description": "The shell was not back in front, or the owner typed, before the relaunch.",
+              "type": "string"
+            },
+            {
+              "const": "start_error",
+              "description": "The start path refused the relaunch (`error_code`).",
+              "type": "string"
+            },
+            {
+              "const": "start_unconfirmed",
+              "description": "The relaunch command was sent but the start path then failed.",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentRestartRunPane": {
+          "description": "Progress or result of one pane in a run.",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "error_code": {
+              "description": "Rejection code of the exit write or the start path.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "$ref": "#/schemas/success_response/$defs/AgentRestartOutcome"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/AgentRestartReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resume_submit_id": {
+              "description": "Receipt of the relaunch (`agent.submit_status`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "pane_id",
+            "agent",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        "AgentRestartRunReport": {
+          "description": "The active or last restart run.",
+          "properties": {
+            "active": {
+              "type": "boolean"
+            },
+            "finished_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "panes": {
+              "description": "One entry per pane the owner confirmed, in run order.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/AgentRestartRunPane"
+              },
+              "type": "array"
+            },
+            "started_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "active",
+            "started_at_ms",
+            "panes"
           ],
           "type": "object"
         },
@@ -11139,6 +11450,22 @@
             },
             {
               "properties": {
+                "plan": {
+                  "$ref": "#/schemas/success_response/$defs/AgentRestartPlan"
+                },
+                "type": {
+                  "const": "agent_restart_plan",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "plan"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "active": {
                   "type": "boolean"
                 },
@@ -12223,16 +12550,25 @@
         },
         "SubmitKind": {
           "description": "Which verb created a receipt. All kinds share one ledger and one idempotency space.",
-          "enum": [
-            "submit",
-            "answer",
-            "interrupt",
-            "reset",
-            "resume",
-            "clear_draft",
-            "unknown"
-          ],
-          "type": "string"
+          "oneOf": [
+            {
+              "enum": [
+                "submit",
+                "answer",
+                "interrupt",
+                "reset",
+                "resume",
+                "clear_draft",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "exit",
+              "description": "The agent's exit command typed by \"restart agents\" in an attached Kelpie window.\nNo API method creates one.",
+              "type": "string"
+            }
+          ]
         },
         "SubmitReason": {
           "description": "Why a receipt is `fenced` or `indeterminate`.",

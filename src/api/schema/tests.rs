@@ -1569,6 +1569,36 @@ fn clear_draft_request_contract() {
 }
 
 #[test]
+fn exit_receipt_kind_and_restart_reasons_round_trip() {
+    use super::restart::{AgentRestartOutcome, AgentRestartReason};
+    use super::supervisor::SubmitKind;
+
+    let json = serde_json::to_value(SubmitKind::Exit).unwrap();
+    assert_eq!(json, serde_json::json!("exit"));
+    assert_eq!(
+        serde_json::from_value::<SubmitKind>(json).unwrap(),
+        SubmitKind::Exit
+    );
+    for reason in [
+        AgentRestartReason::ExitTimeout,
+        AgentRestartReason::AgentUnverified,
+        AgentRestartReason::DraftNotClean,
+    ] {
+        let json = serde_json::to_value(reason).unwrap();
+        assert_eq!(json, serde_json::json!(reason.as_str()));
+    }
+    // Older readers of newer servers fall back instead of failing.
+    assert_eq!(
+        serde_json::from_value::<AgentRestartReason>(serde_json::json!("future")).unwrap(),
+        AgentRestartReason::Unknown
+    );
+    assert_eq!(
+        serde_json::from_value::<AgentRestartOutcome>(serde_json::json!("future")).unwrap(),
+        AgentRestartOutcome::Unknown
+    );
+}
+
+#[test]
 fn clear_draft_receipt_kind_compatibility() {
     use super::supervisor::{SubmitKind, SubmitReceipt};
 

@@ -110,6 +110,9 @@ pub enum ResponseResult {
     AgentSubmitReceipt {
         receipt: super::supervisor::SubmitReceipt,
     },
+    AgentRestartPlan {
+        plan: super::restart::AgentRestartPlan,
+    },
     AgentView {
         active: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
