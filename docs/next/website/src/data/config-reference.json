@@ -1071,11 +1071,22 @@
         {
           "key": "ui.status_indicators",
           "type": "enum",
-          "default": "\"dots\"",
-          "description": "Choose compact color dots or distinct static symbols for agent states.",
+          "default": "\"agents\"",
+          "description": "Status mark style. agents, agent-shapes and agent-letters put a mark for Claude, Codex, Cursor and pi in place of the dot, and draw plain color dots while ui.sidebar.agent_glyphs is on; dots uses color dots; symbols uses distinct static symbols for agent states.",
           "values": [
             "dots",
             "symbols"
+          ]
+        },
+        {
+          "key": "ui.sidebar.agent_glyphs",
+          "type": "enum",
+          "default": "\"unicode\"",
+          "description": "One-cell agent glyph after the status dot in sidebar rows (the agent_glyph token). unicode draws a symbol per supported agent, ascii one ASCII character for fonts without the symbols, off removes the glyph and its space. Unsupported or missing agents get a blank cell. An unknown value is a config diagnostic and the default is used.",
+          "values": [
+            "unicode",
+            "ascii",
+            "off"
           ]
         },
         {
@@ -1087,8 +1098,8 @@
         {
           "key": "ui.sidebar.agents.rows",
           "type": "list of token rows",
-          "default": "[[\"state_icon\", \"machine\", \"workspace\", \"tab\"], [\"agent\"]]",
-          "description": "Default expanded Agent sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon accepts fixed styles only. At most 16 rows and 16 tokens per row."
+          "default": "[[\"state_icon\", \"agent_glyph\", \"machine\", \"workspace\", \"tab\"], [\"agent\"]]",
+          "description": "Default expanded Agent sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon and agent_glyph accept fixed styles only. At most 16 rows and 16 tokens per row."
         },
         {
           "key": "ui.sidebar.agents.rows_by_agent",
@@ -1105,8 +1116,8 @@
         {
           "key": "ui.sidebar.spaces.rows",
           "type": "list of token rows",
-          "default": "[[\"state_icon\", \"workspace\"], [\"branch\", \"git_status\"]]",
-          "description": "Expanded Space sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon and git_status accept fixed styles only. At most 16 rows and 16 tokens per row."
+          "default": "[[\"state_icon\", \"agent_glyph\", \"workspace\"], [\"branch\", \"git_status\"]]",
+          "description": "Expanded Space sidebar layout. Entries may be token strings or inline { token, fg, bold, dim, rules } style tables. Text-valued built-ins and $name metadata tokens accept up to 16 ordered rules using equals, contains, starts_with, gt, or lt; the first match overrides specified styles. Text conditions optionally accept ignore_case for ASCII matching; numeric conditions require full finite numbers. state_icon, agent_glyph and git_status accept fixed styles only. At most 16 rows and 16 tokens per row."
         },
         {
           "key": "ui.accent",

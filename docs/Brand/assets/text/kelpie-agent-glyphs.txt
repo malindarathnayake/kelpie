@@ -1,7 +1,25 @@
-Kelpie agent identity glyphs (opt-in, not wired into the TUI)
+Kelpie agent identity glyphs
 
-Agent identity in the sidebar is the plain text label; these glyphs are reserved
-for an opt-in identity token so they never reuse the state_icon column.
+The sidebar draws these in the agent_glyph token, one cell after the status
+dot, so they never reuse the state_icon column. [ui.sidebar] agent_glyphs picks
+"unicode" (default), "ascii" or "off". Other agents get a blank cell.
 
-agent  glyph  codepoint  consolas fallback  svg
-agy    ↥      U+21A5     ^                  ../agent-icons/agy.svg
+agent     glyph  codepoint  ascii fallback  svg
+claude    ✻      U+273B     *
+codex     ⌬      U+232C     x
+agy       ↥      U+21A5     ^               ../agent-icons/agy.svg
+cursor    ⌖      U+2316     >
+grok      ⊘      U+2298     /
+copilot   ⍟      U+235F     @
+opencode  ⌗      U+2317     #
+gemini    ✦      U+2726     +
+pi        π      U+03C0     p
+hermes    ☿      U+263F     h
+amp       ∿      U+223F     ~
+cline     ⌇      U+2307     |
+kiro      ⟡      U+27E1     k
+qwen      ℚ      U+211A     q
+muse      ℳ      U+2133     m
+
+π is East Asian Ambiguous: two cells wide in terminals that treat ambiguous
+characters as wide. Use the ascii fallback there.

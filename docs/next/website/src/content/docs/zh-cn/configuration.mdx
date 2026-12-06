@@ -346,7 +346,34 @@ window_title = "{hostname}: {workspace}"
 
 `client.window_title.set` 会覆盖配置的标题，直到 `client.window_title.clear` 将其交还。
 
-智能体状态默认使用紧凑的彩色圆点。若要同时通过形状和颜色区分 blocked、working、done、idle 与 unknown 状态，请在设置中选择 **distinct symbols**，或配置：
+侧边栏的每一行都会在状态圆点后一个单元格处显示该行所运行智能体的字形，例如 `● ✻ kelpie-release`：
+
+| 智能体 | 字形 | ASCII |
+|---|---|---|
+| Claude | ✻ | `*` |
+| Codex | ⌬ | `x` |
+| agy | ↥ | `^` |
+| Cursor | ⌖ | `>` |
+| Grok | ⊘ | `/` |
+| Copilot | ⍟ | `@` |
+| OpenCode | ⌗ | `#` |
+| Gemini | ✦ | `+` |
+| pi | π | `p` |
+| Hermes | ☿ | `h` |
+| Amp | ∿ | `~` |
+| Cline | ⌇ | `\|` |
+| Kiro | ⟡ | `k` |
+| Qwen | ℚ | `q` |
+| Muse | ℳ | `m` |
+
+```toml
+[ui.sidebar]
+agent_glyphs = "unicode"   # "unicode"（默认）、"ascii" 或 "off"
+```
+
+在设置中选择 **glyphs**，或设置 `agent_glyphs`。`"ascii"` 改为绘制 ASCII 列中的字符，适用于把这些符号显示为方框的字体。`"off"` 会移除字形及其空格，行的外观与之前相同。其他智能体、自行报告的智能体标签以及没有智能体的行会显示一个空白单元格，因此名称仍然对齐。π 属于 East Asian Ambiguous 字符：如果终端把歧义宽度字符绘制为两个单元格宽（CJK 区域设置中很常见），该行其余部分会右移一个单元格。这种情况下请使用 `"ascii"`。未知的 `agent_glyphs` 值会作为配置诊断报告，并使用默认值。
+
+`status_indicators` 用于选择状态标记。默认的 `"agents"` 以及 `"agent-shapes"`、`"agent-letters"` 会用 Claude、Codex、Cursor 和 pi 的标记代替圆点。启用智能体字形时，由于字形已经标明智能体，这三种样式会绘制普通的彩色圆点。若要同时通过形状和颜色区分 blocked、working、done、idle 与 unknown 状态，请在设置中选择 **distinct symbols**，或配置：
 
 ```toml
 [ui]
@@ -363,21 +390,24 @@ status_indicators = "symbols"
 [ui.sidebar.agents]
 row_gap = 0
 rows = [
-  ["state_icon", "machine", "workspace", "tab"],
+  ["state_icon", "agent_glyph", "machine", "workspace", "tab"],
   ["agent"],
 ]
 
 [ui.sidebar.spaces]
 row_gap = 0
 rows = [
-  ["state_icon", "workspace"],
+  ["state_icon", "agent_glyph", "workspace"],
   ["branch", "git_status"],
 ]
 ```
 
+如果你设置了自己的 `rows`，请在希望显示字形的位置添加 `"agent_glyph"`。
+
 Agent 行支持以下内置 token：
 
 - `state_icon` — 智能体语义状态的彩色图标。
+- `agent_glyph` — 表示智能体的单个单元格字形，由 `[ui.sidebar] agent_glyphs` 设置；为 `"off"` 时不显示。
 - `state_text` — `idle`、`working`、`blocked`、`done` 或 `unknown`；如果报告中包含显示标签，也会一并显示。
 - `machine` — 客户端连接多台机器时显示机器标签；只有一台本地机器时省略。
 - `workspace` — 工作区名称。
@@ -391,13 +421,14 @@ Agent 行支持以下内置 token：
 Space 行支持以下内置 token：
 
 - `state_icon` — Space 汇总后智能体状态的彩色图标。
+- `agent_glyph` — 汇总状态所对应智能体的字形，由 `[ui.sidebar] agent_glyphs` 设置。
 - `state_text` — Space 汇总后智能体状态的文本。
 - `workspace` — 工作区名称。
 - `branch` — Git 分支（如有）。
 - `git_status` — 非零时显示 Git ahead 和 behind 数量。
 - `$name` — 名为 `name` 的自定义工作区元数据。
 
-token 会按配置顺序渲染。Kelpie 通常使用 ` · ` 分隔相邻值，并在 `state_icon` 后使用一个空格。缺失值及其分隔符会消失；当一行中的所有 token 都没有值时，该行会消失。已有的自定义行不会改变；如果希望在自定义的多机器布局中显示机器标识，请显式添加 `machine`。每个布局最多可包含 16 行，每行最多可包含 16 个 token。
+token 会按配置顺序渲染。Kelpie 通常使用 ` · ` 分隔相邻值，并在 `state_icon` 和 `agent_glyph` 后使用一个空格。缺失值及其分隔符会消失；当一行中的所有 token 都没有值时，该行会消失。已有的自定义行不会改变；如果希望在自定义的多机器布局中显示机器标识，请显式添加 `machine`。每个布局最多可包含 16 行，每行最多可包含 16 个 token。
 
 也可以用内联样式表定义 token：
 
@@ -428,7 +459,7 @@ rows = [
 
 `gt` 和 `lt` 接受有限数值阈值，分别进行严格大于和小于比较，不包含等于。整个值必须能解析为有限数值；支持小数和指数形式，但带空白、单位、`NaN` 或无穷大的值不会匹配。数值规则不接受 `ignore_case`。比较使用浮点数，不保证大整数的精确比较。
 
-规则适用于 Agent 行、`rows_by_agent` 覆盖和 Space 行中的文本值内置 token 及自定义 `$name` token。上例中，`$load` 报告 `"90"` 时显示红色粗体，`"60"` 时显示黄色，`"90%"` 时保持白色。未报告的 token 仍然不显示。`state_icon` 和复合 token `git_status` 仅接受固定样式，不支持规则。未知条件或格式错误的规则会在加载配置时被拒绝；不支持正则表达式、模糊匹配或脚本。
+规则适用于 Agent 行、`rows_by_agent` 覆盖和 Space 行中的文本值内置 token 及自定义 `$name` token。上例中，`$load` 报告 `"90"` 时显示红色粗体，`"60"` 时显示黄色，`"90%"` 时保持白色。未报告的 token 仍然不显示。`state_icon`、`agent_glyph` 和复合 token `git_status` 仅接受固定样式，不支持规则。未知条件或格式错误的规则会在加载配置时被拒绝；不支持正则表达式、模糊匹配或脚本。
 
 `row_gap` 分别控制 Agent 和 Space 面板中条目之间的空白终端行数。默认值为 `0`，会紧密排列条目；设为 `1` 可恢复之前的间距。它不会在 `rows` 声明的内容行之间添加间距。连续缩进的 worktree 子项仍会作为一个 Space 组紧密排列。
 
@@ -473,7 +504,7 @@ kelpie pane report-metadata <pane_id> \
 
 元数据上报方只提供值；样式由本地侧边栏配置控制。有关限制、清除、顺序和过期值的信息，请参阅 [CLI 参考：报告元数据](/docs/cli-reference/#panes)。
 
-侧边栏行设置仅影响展开的桌面侧边栏。折叠视图和移动视图仍使用紧凑布局。
+侧边栏行设置仅影响展开的桌面侧边栏。折叠视图和移动视图仍使用紧凑布局。移动视图的智能体行也会显示智能体字形，行宽不足时首先省略字形；折叠视图只显示状态标记。
 
 ## 通知
 
