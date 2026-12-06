@@ -105,12 +105,24 @@ pub fn active_name() -> Option<String> {
 pub fn local_attach_command() -> String {
     match active_name() {
         Some(name) => format!("kelpie session attach {name}"),
+        // `--session default` was given: the shell may still carry another
+        // KELPIE_SESSION, so a bare `kelpie` could reach a different server.
+        None if explicit_session_requested() => {
+            format!("kelpie session attach {DEFAULT_SESSION_NAME}")
+        }
         None => "kelpie".to_string(),
     }
 }
 
 pub fn local_stop_command() -> String {
-    stop_command_for(active_name().as_deref())
+    match active_name() {
+        // See `local_attach_command`: never a bare stop that a KELPIE_SESSION left in
+        // the shell would send to another server.
+        None if explicit_session_requested() => {
+            format!("kelpie session stop {DEFAULT_SESSION_NAME}")
+        }
+        name => stop_command_for(name.as_deref()),
+    }
 }
 
 pub fn stop_command_for(name: Option<&str>) -> String {
@@ -959,6 +971,22 @@ mod tests {
         assert_eq!(local_stop_command(), "kelpie server stop");
 
         std::env::remove_var(SESSION_ENV_VAR);
+    }
+
+    #[test]
+    fn an_explicit_default_session_is_named_in_stop_and_attach_commands() {
+        let _guard = env_lock().lock().unwrap();
+        std::env::remove_var(crate::api::SOCKET_PATH_ENV_VAR);
+        std::env::set_var(SESSION_ENV_VAR, "work");
+        // `kelpie --session default ...` from a shell that has KELPIE_SESSION=work.
+        apply_explicit_name(DEFAULT_SESSION_NAME).unwrap();
+        assert_eq!(local_stop_command(), "kelpie session stop default");
+        assert_eq!(local_attach_command(), "kelpie session attach default");
+        assert!(active_restart_after_update_guidance().contains("kelpie session stop default"));
+        clear_explicit_session_for_test();
+        std::env::remove_var(SESSION_ENV_VAR);
+        assert_eq!(local_stop_command(), "kelpie server stop");
+        assert_eq!(local_attach_command(), "kelpie");
     }
 
     #[test]

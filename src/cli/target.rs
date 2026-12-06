@@ -190,10 +190,15 @@ pub(super) fn command_prefix() -> String {
 }
 
 fn local_command_prefix(explicit_session: bool, session: Option<&str>) -> String {
-    match session.filter(|_| explicit_session) {
-        Some(name) => format!("kelpie --session {name}"),
-        None => "kelpie".to_owned(),
+    if !explicit_session {
+        return "kelpie".to_owned();
     }
+    // An explicit `--session default` is kept too: the shell may still carry another
+    // KELPIE_SESSION that a bare `kelpie` would follow.
+    format!(
+        "kelpie --session {}",
+        session.unwrap_or(crate::session::DEFAULT_SESSION_NAME)
+    )
 }
 
 pub(super) fn remote_identity() -> Option<(String, String)> {
@@ -374,6 +379,11 @@ mod tests {
         assert_eq!(
             local_command_prefix(true, Some("work")),
             "kelpie --session work"
+        );
+        assert_eq!(
+            local_command_prefix(true, None),
+            "kelpie --session default",
+            "an explicit default session is kept"
         );
     }
 
