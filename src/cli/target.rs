@@ -176,6 +176,26 @@ pub(super) fn restart_guidance() -> String {
     })
 }
 
+/// `kelpie` plus the options that reach the same server this command reached, for
+/// suggesting a follow-up command: the saved machine's profile ID, or an explicit
+/// local session. Never a bare `kelpie` that would reach a different server.
+pub(super) fn command_prefix() -> String {
+    TARGET.with(|target| match target.borrow().as_ref() {
+        Some(target) => format!("kelpie --machine {}", target.profile.id),
+        None => local_command_prefix(
+            crate::session::explicit_session_requested(),
+            crate::session::active_name().as_deref(),
+        ),
+    })
+}
+
+fn local_command_prefix(explicit_session: bool, session: Option<&str>) -> String {
+    match session.filter(|_| explicit_session) {
+        Some(name) => format!("kelpie --session {name}"),
+        None => "kelpie".to_owned(),
+    }
+}
+
 pub(super) fn remote_identity() -> Option<(String, String)> {
     TARGET.with(|target| {
         target.borrow().as_ref().map(|target| {
@@ -341,6 +361,20 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).into()).collect()
+    }
+
+    #[test]
+    fn local_command_prefix_keeps_an_explicit_session() {
+        assert_eq!(local_command_prefix(false, None), "kelpie");
+        assert_eq!(
+            local_command_prefix(false, Some("work")),
+            "kelpie",
+            "KELPIE_SESSION from the environment applies to the next command too"
+        );
+        assert_eq!(
+            local_command_prefix(true, Some("work")),
+            "kelpie --session work"
+        );
     }
 
     #[test]

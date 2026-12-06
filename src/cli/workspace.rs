@@ -6,7 +6,6 @@ use crate::api::schema::{
 };
 
 const WORKSPACE_LIST_USAGE: &str = "usage: kelpie workspace list [--agent NAME]... [--activity active|recent|stale] [--search TEXT] [--stale-after DURATION]";
-const OLD_SERVER_HINT: &str = "this kelpie server does not support workspace filters; restart it after upgrading (kelpie server stop), or run kelpie workspace list without filters";
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
     let Some(subcommand) = args.first().map(|arg| arg.as_str()) else {
@@ -55,7 +54,7 @@ fn workspace_list(args: &[String]) -> std::io::Result<i32> {
         method: Method::WorkspaceSearch(params),
     })?;
     if response_is_unknown_search_method(&response) {
-        eprintln!("{OLD_SERVER_HINT}");
+        eprintln!("{}", old_server_hint());
         return Ok(1);
     }
     let status = super::print_response(&response)?;
@@ -127,6 +126,18 @@ fn parse_workspace_search_args(
         default_stale_after_ms.clamp(filter::MIN_STALE_AFTER_MS, filter::MAX_STALE_AFTER_MS),
     ));
     Ok(params)
+}
+
+/// What to do about a server without `workspace.search`. The restart guidance and the
+/// unfiltered command both name the server this command reached (a `--machine`
+/// target, an explicit session or the local default), so following the hint never
+/// stops or lists a different server.
+fn old_server_hint() -> String {
+    format!(
+        "this kelpie server does not support workspace filters.\n{}\nOr run `{} workspace list` without filters.",
+        super::target::restart_guidance(),
+        super::target::command_prefix(),
+    )
 }
 
 /// An older server rejects the unknown method while parsing the request, with
@@ -423,5 +434,30 @@ mod tests {
         assert!(!response_is_unknown_search_method(&bad_agent));
         let success = serde_json::json!({"id": "x", "result": {"workspaces": []}});
         assert!(!response_is_unknown_search_method(&success));
+    }
+
+    #[test]
+    fn the_old_server_hint_names_the_targeted_machine() {
+        let hint = super::super::target::with_test_client(
+            crate::api::client::ApiClient::local(),
+            old_server_hint,
+        );
+        assert!(
+            hint.contains("restart the server on machine 'test-machine' (session remote-session)"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("server stop"),
+            "no local stop command: {hint}"
+        );
+        assert!(
+            !hint.contains("session stop"),
+            "no local stop command: {hint}"
+        );
+        assert!(hint.contains("kelpie --machine "), "{hint}");
+        assert!(
+            hint.ends_with(" workspace list` without filters."),
+            "{hint}"
+        );
     }
 }
