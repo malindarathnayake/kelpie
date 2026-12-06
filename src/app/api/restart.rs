@@ -514,7 +514,10 @@ impl App {
         })
     }
 
-    /// Owner latch clear and the prompt box reads Clean by the agent's profile.
+    /// The prompt box reads Clean by the agent's profile and no owner input is newer
+    /// than the pane's last output. The sticky supervisor latch does not count: the
+    /// owner's confirm in the restart dialog acts as a one-time handoff for each ticked
+    /// pane (owner decision, 2026-12-05).
     fn restart_draft_clean(&self, ws_idx: usize, pane_id: PaneId, label: &str) -> bool {
         let Some(activity) = self
             .lookup_runtime_sender(ws_idx, pane_id)
@@ -522,9 +525,6 @@ impl App {
         else {
             return false;
         };
-        if activity.draft_latched() {
-            return false;
-        }
         self.pane_draft_state(
             ws_idx,
             pane_id,
@@ -556,15 +556,14 @@ impl App {
     }
 
     /// Owner input reached the pane at or after `since_ms` (stamped with or without
-    /// supervisor mode), or the supervisor owner latch is set.
+    /// supervisor mode).
     fn restart_owner_typed(&self, ws_idx: usize, pane_id: PaneId, since_ms: u64) -> bool {
         self.lookup_runtime_sender(ws_idx, pane_id)
             .map(|runtime| runtime.supervisor_activity())
             .is_some_and(|activity| {
-                activity.draft_latched()
-                    || activity
-                        .last_owner_input_ms()
-                        .is_some_and(|input_ms| input_ms >= since_ms)
+                activity
+                    .last_owner_input_ms()
+                    .is_some_and(|input_ms| input_ms >= since_ms)
             })
     }
 
@@ -1675,12 +1674,17 @@ mod tests {
         let mut f = fixture(1);
         f.activity(0).set_stamps_for_test(100, 200);
         assert_eq!(f.reasons(&[]), vec![Some(R::DraftNotClean)]);
-        // Owner latch set (supervisor mode on), even with output since.
+        // Owner latch set (supervisor mode on) with output since and a clean box: the
+        // owner's confirm is the handoff, so the pane is restartable.
         let mut f = fixture(1);
         crate::supervisor::set_enabled_for_test(Some(true));
         let activity = f.activity(0);
         activity.record_owner_input();
         activity.set_stamps_for_test(200, 100);
+        assert!(activity.draft_latched());
+        assert_eq!(f.reasons(&[]), vec![None]);
+        // ...but owner input newer than the output still is not.
+        activity.set_stamps_for_test(100, 200);
         assert_eq!(f.reasons(&[]), vec![Some(R::DraftNotClean)]);
         // Hostile id (bypassing the report-time check), path ref, unofficial source.
         let mut f = fixture(1);

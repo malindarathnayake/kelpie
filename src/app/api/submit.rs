@@ -803,8 +803,9 @@ impl App {
         // discard a typed draft, so `interrupt` applies the same rule.
         // An owner-granted delegation lifts the latch for every write while it lasts, without
         // consuming anything; the profile still reads the box, so owner text there rejects.
-        // `exit` neither consumes a handoff meant for the supervisor nor rides a
-        // delegation: the owner latch alone decides.
+        // `exit` (restart agents) neither consumes a handoff meant for the supervisor nor
+        // rides a delegation. The owner's confirm in the restart dialog is its handoff, so
+        // the sticky latch does not block it; the screen and equal-ms rules still decide.
         let owner_exit = req.kind == SubmitKind::Exit;
         let delegated = !owner_exit
             && self
@@ -818,7 +819,8 @@ impl App {
         } else {
             activity.valid_handoff(req.target_ref.generation, now)
         };
-        let latched = activity.draft_latched() && operator_handoff.is_none() && !delegated;
+        let latched =
+            activity.draft_latched() && operator_handoff.is_none() && !delegated && !owner_exit;
         if req.kind == SubmitKind::ClearDraft {
             let last_input = activity.last_owner_input_ms();
             let last_output = activity.last_output_ms();
