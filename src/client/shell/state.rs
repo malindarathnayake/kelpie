@@ -66,6 +66,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) confirm_close: bool,
     /// Fork (Q1): `[ui] stale_after` in milliseconds.
     pub(super) stale_after_ms: u64,
+    /// Fork: idle cutoff between the sidebar filter's recent and stale chips.
+    pub(super) filter_stale_after_ms: u64,
     /// Fork (Q1): `[ui] animations` after the `KELPIE_ANIMATIONS` override.
     pub(super) animations: crate::config::AnimationsConfig,
     pub(super) mouse_capture: bool,
@@ -176,6 +178,11 @@ pub(super) struct ShellHitMap {
     pub(super) close_stale_rows: Vec<(Rect, usize, bool)>,
     /// Fork: restart agents dialog rows as `(rect, row index)`.
     pub(super) agent_restart_rows: Vec<(Rect, usize)>,
+    /// Fork (0.3.5): the sidebar filter rows, their chips, "reset" and the text cursor.
+    pub(super) sidebar_filter_row: Rect,
+    pub(super) sidebar_filter_chips: Vec<(Rect, super::sidebar_filter::FilterChip)>,
+    pub(super) sidebar_filter_reset: Rect,
+    pub(super) sidebar_filter_cursor: Option<crate::protocol::CursorState>,
 }
 
 #[derive(Clone)]
@@ -845,6 +852,7 @@ pub(super) struct ClientInputContext {
     pub(super) popup_terminal_id: Option<String>,
     pub(super) popup_pending: bool,
     pub(super) retained_selection: bool,
+    pub(super) sidebar_filter: bool,
 }
 
 type ClientInputLeases = crate::input::InputLeaseTable<u8, ClientInputContext, ClientInputTarget>;
@@ -986,6 +994,8 @@ pub(crate) struct ClientShellState {
     pub(super) tab_press: Option<ClientTabPress>,
     pub(super) collapsed_groups: HashSet<String>,
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
+    /// Fork (0.3.5): the sidebar filter row (presentation only, not persisted).
+    pub(super) sidebar_filter: super::sidebar_filter::SidebarFilter,
     pub(super) workspace_scroll: usize,
     pub(super) agent_scroll: usize,
     pub(super) pending_agent_reveal: Option<(ClientEndpointId, String)>,
@@ -1174,6 +1184,7 @@ impl ClientShellState {
             tab_press: None,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),
             remote_collapsed_groups,
+            sidebar_filter: Default::default(),
             workspace_scroll: 0,
             agent_scroll: 0,
             pending_agent_reveal: None,
@@ -1318,6 +1329,21 @@ impl ClientShellState {
         }
     }
 
+    /// Fork (0.3.5): the navigation entries without the spaces the sidebar filter hides.
+    pub(super) fn visible_navigation_workspace_entries(
+        &self,
+        snapshot: &ClientShellSnapshot,
+    ) -> Vec<WorkspaceEntry> {
+        let mut entries = self.navigation_workspace_entries(snapshot);
+        super::sidebar_filter::retain_visible(
+            &mut entries,
+            snapshot,
+            self.applied_sidebar_filter()
+                .and_then(|filter| filter.view_for(&self.active_endpoint_id)),
+        );
+        entries
+    }
+
     pub(super) fn reveal_workspace(&mut self, workspace_id: &str) {
         if self
             .hits
@@ -1328,7 +1354,7 @@ impl ClientShellState {
             return;
         }
         let target = self.snapshot.as_deref().and_then(|snapshot| {
-            self.navigation_workspace_entries(snapshot)
+            self.visible_navigation_workspace_entries(snapshot)
                 .iter()
                 .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
         });

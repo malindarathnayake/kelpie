@@ -418,6 +418,8 @@ pub struct Keybinds {
     pub close_stale_workspaces: ActionKeybinds,
     /// Open the restart-agents review dialog.
     pub restart_agents: ActionKeybinds,
+    /// Open the sidebar filter row.
+    pub search_workspaces: ActionKeybinds,
     pub custom_commands: Vec<CustomCommandKeybind>,
 }
 
@@ -609,6 +611,7 @@ impl Config {
             system_stats: empty_action!(),
             close_stale_workspaces: empty_action!(),
             restart_agents: empty_action!(),
+            search_workspaces: empty_action!(),
             custom_commands: Vec::new(),
         };
 
@@ -769,6 +772,7 @@ impl Config {
                 source
             );
             apply_action!(keybinds.restart_agents, restart_agents, source);
+            apply_action!(keybinds.search_workspaces, search_workspaces, source);
 
             if source == field_source!(indexed) {
                 append_legacy_indexed_bindings(

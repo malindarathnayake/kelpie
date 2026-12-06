@@ -1224,7 +1224,9 @@ impl ClientShellState {
                     .max(mouse.row.abs_diff(press.start_row));
                 if delta >= 1 {
                     let source_workspace_id = press.workspace_id.clone();
-                    let draggable = self.endpoint_workspace_is_draggable(press);
+                    // Fork (0.3.5): no reordering while hidden spaces would be skipped.
+                    let draggable = self.endpoint_workspace_is_draggable(press)
+                        && self.applied_sidebar_filter().is_none();
                     if draggable {
                         if let Some(target) = self.workspace_drop_target_at(point) {
                             self.chrome_drag = Some(ClientChromeDrag::Workspace {
@@ -1959,6 +1961,9 @@ impl ClientShellState {
                 self.workspace_press = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
+                if self.handle_sidebar_filter_click(point, outcome) {
+                    return;
+                }
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
                     self.sidebar_collapsed = !self.sidebar_collapsed;

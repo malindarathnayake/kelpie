@@ -512,6 +512,8 @@ pub struct KeysConfig {
     pub close_stale_workspaces: BindingConfig,
     /// Review and restart idle agent sessions in place. Default: unbound
     pub restart_agents: BindingConfig,
+    /// Open the sidebar filter row: search spaces by text, agent and activity. Default: "prefix+/"
+    pub search_workspaces: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
     pub indexed: IndexedKeysConfig,
     /// Prefix-mode custom command bindings.
@@ -664,6 +666,8 @@ pub(crate) struct KeysConfigOverlay {
     close_stale_workspaces: Option<BindingConfig>,
     restart_agents: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    search_workspaces: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     indexed: Option<IndexedKeysConfig>,
     #[serde(skip_serializing)]
     command: Option<Vec<CommandKeybindConfig>>,
@@ -783,6 +787,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(system_stats);
         apply_field!(close_stale_workspaces);
         apply_field!(restart_agents);
+        apply_field!(search_workspaces);
         apply_field!(indexed);
         apply_field!(command);
 
@@ -896,6 +901,7 @@ impl KeysConfig {
         copy_effective_action_field!(system_stats, keybinds.system_stats);
         copy_effective_action_field!(close_stale_workspaces, keybinds.close_stale_workspaces);
         copy_effective_action_field!(restart_agents, keybinds.restart_agents);
+        copy_effective_action_field!(search_workspaces, keybinds.search_workspaces);
         copy_user_field!(indexed);
 
         profile
@@ -1053,6 +1059,10 @@ pub struct UiConfig {
     /// Fork: idle time after which a quiet workspace is marked stale in the sidebar.
     /// Accepts "90m", "2h", "1h30m", "1d" or seconds. Default: "2h".
     pub stale_after: super::StaleAfterConfig,
+    /// Fork: idle time after which the sidebar filter's activity chips count a quiet
+    /// workspace as stale rather than recent. Accepts "90m", "2h", "1d" or seconds.
+    /// Separate from `stale_after`, which drives the amber badge. Default: "24h".
+    pub filter_stale_after: super::StaleAfterConfig,
     /// Fork: attention marker motion: full (5 s pulse, then steady), basic or none (steady
     /// marker only). KELPIE_ANIMATIONS overrides it. Default: full.
     pub animations: super::AnimationsConfig,
@@ -1599,6 +1609,7 @@ impl Default for KeysConfig {
             system_stats: BindingConfig::default(),
             close_stale_workspaces: BindingConfig::one("prefix+shift+s"),
             restart_agents: BindingConfig::default(),
+            search_workspaces: BindingConfig::one("prefix+/"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
             user_fields: BTreeSet::new(),
@@ -1631,6 +1642,7 @@ impl Default for UiConfig {
             mouse_scroll_lines: None,
             confirm_close: true,
             stale_after: super::StaleAfterConfig::default(),
+            filter_stale_after: super::StaleAfterConfig::FILTER_DEFAULT,
             animations: super::AnimationsConfig::default(),
             prompt_new_tab_name: true,
             prompt_new_workspace_name: false,

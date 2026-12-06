@@ -50,6 +50,7 @@ pub(crate) fn render_collapsed_sidebar(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     selected_workspace_id: Option<&str>,
+    filter: Option<&super::super::sidebar_filter::EndpointFilterView>,
     hits: &mut ShellHitMap,
 ) {
     let palette = &config.palette;
@@ -57,15 +58,17 @@ pub(crate) fn render_collapsed_sidebar(
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
-    for (index, workspace) in snapshot
+    for (row, (index, workspace)) in snapshot
         .workspaces
         .iter()
+        .enumerate()
+        .filter(|(_, workspace)| !filter.is_some_and(|view| view.hidden(&workspace.workspace_id)))
         .take(workspace_area.height as usize)
         .enumerate()
     {
         let rect = Rect::new(
             workspace_area.x,
-            workspace_area.y + index as u16,
+            workspace_area.y + row as u16,
             workspace_area.width,
             1,
         );
@@ -105,6 +108,9 @@ pub(crate) fn render_collapsed_sidebar(
             ),
             Style::default().fg(status_color(status, palette)),
         );
+        if filter.is_some_and(|view| view.dimmed(&workspace.workspace_id)) {
+            super::super::sidebar_filter::dim_row(buffer, rect);
+        }
         hits.workspaces.push(WorkspaceHit {
             rect,
             endpoint_id: ClientEndpointId::Local,
@@ -223,25 +229,40 @@ pub(crate) fn render_sidebar(
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    put_text(
+    let filter = state.sidebar_filter;
+    super::super::sidebar_filter::render_header(
         buffer,
-        workspace_area.x,
-        workspace_area.y,
-        workspace_area.width,
+        Rect::new(workspace_area.x, workspace_area.y, workspace_area.width, 1),
         " spaces",
-        Style::default()
-            .fg(palette.overlay0)
-            .add_modifier(Modifier::BOLD),
+        filter,
+        palette,
+        hits,
     );
+    let filter_rows = filter_rows_height(filter, workspace_area);
+    if filter_rows > 0 {
+        super::super::sidebar_filter::render_rows(
+            buffer,
+            Rect::new(
+                workspace_area.x,
+                workspace_area.y.saturating_add(1),
+                workspace_area.width,
+                filter_rows,
+            ),
+            filter,
+            config,
+            hits,
+        );
+    }
+    let header_rows = WORKSPACE_HEADER_ROWS + filter_rows.saturating_sub(1);
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let filter_view = filter.view_for(state.active_endpoint_id);
+    let mut entries = workspace_entries(snapshot, state.collapsed_groups);
+    super::super::sidebar_filter::retain_visible(&mut entries, snapshot, filter_view);
     let body = Rect::new(
         workspace_area.x,
-        workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
+        workspace_area.y.saturating_add(header_rows),
         workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+        workspace_area.height.saturating_sub(header_rows + 1),
     );
     hits.workspace_body = body;
     let row_heights = entries
@@ -359,6 +380,9 @@ pub(crate) fn render_sidebar(
             badge.as_ref(),
             palette,
         );
+        if filter_view.is_some_and(|view| view.dimmed(&workspace.workspace_id)) {
+            super::super::sidebar_filter::dim_row(buffer, rect);
+        }
         let group_toggle = render_parent_group_toggle(
             buffer,
             rect,
@@ -384,6 +408,19 @@ pub(crate) fn render_sidebar(
         let track = Rect::new(body.right().saturating_sub(1), body.y, 1, body.height);
         hits.workspace_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+    }
+    if filter.matches_nothing() {
+        let below = y.min(body.bottom());
+        super::super::sidebar_filter::render_no_matches(
+            buffer,
+            Rect::new(
+                body.x,
+                below,
+                body.width,
+                body.bottom().saturating_sub(below),
+            ),
+            palette,
+        );
     }
 
     if let Some(row) = state.workspace_drop_indicator_row.filter(|row| {
@@ -479,6 +516,20 @@ pub(crate) fn render_sidebar(
         "«",
         Style::default().fg(palette.overlay0),
     );
+}
+
+/// Rows the filter adds under the header: none while it is closed and unused, or
+/// when the space list is too short to keep a row of its own.
+pub(in crate::client::shell) fn filter_rows_height(
+    filter: &super::super::sidebar_filter::SidebarFilter,
+    workspace_area: Rect,
+) -> u16 {
+    let rows = super::super::sidebar_filter::FILTER_ROWS;
+    if filter.row_visible() && workspace_area.height >= WORKSPACE_HEADER_ROWS + rows + 2 {
+        rows
+    } else {
+        0
+    }
 }
 
 pub(crate) fn workspace_entries(

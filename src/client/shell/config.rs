@@ -188,6 +188,7 @@ impl ClientShellConfig {
             prompt_new_workspace_name: config.ui.prompt_new_workspace_name,
             confirm_close: config.ui.confirm_close,
             stale_after_ms: config.ui.stale_after.as_millis(),
+            filter_stale_after_ms: config.ui.filter_stale_after.as_millis(),
             animations: resolved_animations(config.ui.animations),
             mouse_capture: config.ui.mouse_capture,
             mouse_scroll_lines: config.ui.mouse_scroll_lines(),
@@ -434,6 +435,7 @@ impl ClientShellConfig {
                 self.prompt_new_workspace_name = ui.prompt_new_workspace_name;
                 self.confirm_close = ui.confirm_close;
                 self.stale_after_ms = ui.stale_after.as_millis();
+                self.filter_stale_after_ms = ui.filter_stale_after.as_millis();
                 self.animations = resolved_animations(ui.animations);
                 self.mouse_capture = ui.mouse_capture;
                 self.mouse_scroll_lines = ui.mouse_scroll_lines();

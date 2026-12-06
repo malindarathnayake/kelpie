@@ -21,6 +21,8 @@ fn restore_mode_bar(
 
 impl ClientShellState {
     fn compose_unavailable(&mut self, cols: u16, rows: u16) -> FrameData {
+        let (_, filter_now_ms) = self.sidebar_clock();
+        self.refresh_sidebar_filter(filter_now_ms);
         let layout = self.layout(cols, rows);
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         buffer.set_style(
@@ -79,6 +81,7 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
+            sidebar_filter: &self.sidebar_filter,
             activity: super::sidebar_activity::SidebarActivityContext {
                 now: activity_now,
                 now_ms: activity_now_ms,
@@ -164,7 +167,11 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
-        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
+        FrameData::from_ratatui_buffer_with_hyperlinks(
+            &buffer,
+            self.hits.sidebar_filter_cursor.clone(),
+            &[],
+        )
     }
 
     pub(crate) fn compose(
@@ -181,6 +188,7 @@ impl ClientShellState {
         self.refresh_system_meter();
         let (_, usage_now_ms) = self.sidebar_clock();
         self.sync_settings_usage(usage_now_ms);
+        self.refresh_sidebar_filter(usage_now_ms);
         self.sync_settings_system();
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
             self.reveal_navigation_workspace = true;
@@ -263,6 +271,7 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
+                sidebar_filter: &self.sidebar_filter,
                 activity: super::sidebar_activity::SidebarActivityContext {
                     now: activity_now,
                     now_ms: activity_now_ms,
@@ -395,6 +404,9 @@ impl ClientShellState {
         });
         blit_pane_surface(&mut frame, &surface.frame, layout.pane_surface);
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        if let Some(cursor) = self.hits.sidebar_filter_cursor.clone() {
+            frame.cursor = Some(cursor);
+        }
         let mut occlusion = crate::kitty_graphics::surface::Occlusion::default();
         let has_selection = self
             .selection

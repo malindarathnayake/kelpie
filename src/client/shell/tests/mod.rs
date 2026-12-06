@@ -274,6 +274,7 @@ mod mobile;
 mod mouse_selection;
 mod popup_focus_projection;
 mod sidebar_activity;
+mod sidebar_filter;
 mod startup_overlays;
 mod system_meter;
 mod system_panel;

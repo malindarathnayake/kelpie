@@ -97,6 +97,10 @@ impl ClientShellState {
                     self.open_agent_restart_overlay(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::SearchWorkspaces {
+                    self.open_sidebar_filter(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenNotificationTarget {
                     self.focus_visible_notification(outcome);
                     return;
@@ -982,7 +986,8 @@ impl ClientShellState {
                 Some(Method::WorkspaceFocus(WorkspaceTarget { workspace_id }))
             }
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace => {
-                let entries = self.navigation_workspace_entries(snapshot);
+                // Fork (0.3.5): while the sidebar filter is set, only visible spaces.
+                let entries = self.visible_navigation_workspace_entries(snapshot);
                 if entries.is_empty() {
                     return None;
                 }

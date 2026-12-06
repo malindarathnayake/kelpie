@@ -207,6 +207,7 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # usage = "prefix+u"        # opens settings on the usage section (account usage meter detail)
 # close_stale_workspaces = "prefix+shift+s"   # review stale workspaces; risky rows start unticked
 # restart_agents = ""       # unbound; review idle agent sessions and restart them in place (also in the global menu)
+# search_workspaces = "prefix+/"   # sidebar filter: type to search, tab to agent/activity chips, esc clears
 
 # Navigate-mode movement. These local shortcuts win while navigate mode is open.
 # They are independent from focus_pane_*. Do not include prefix+, esc, enter, tab, or 1..9 here.
@@ -306,6 +307,10 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # Mark a quiet workspace stale (amber + "stale") after this idle time.
 # Accepts "90m", "2h", "1h30m", "1d" or seconds.
 # stale_after = "2h"
+
+# Activity chips in the sidebar filter (prefix+/) count a quiet workspace as
+# stale after this idle time; before it, the workspace is recent.
+# filter_stale_after = "24h"
 
 # Attention marker for rows waiting on you: full pulses for 5 s then stays a
 # steady red "!!"; basic and none show the steady marker only.

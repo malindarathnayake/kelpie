@@ -31,6 +31,10 @@ pub(super) fn render_collapsed(
             continue;
         }
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
+            let view = state.sidebar_filter.view_for(&endpoint.endpoint_id);
+            let shown = |workspace: &&ClientShellWorkspace| {
+                !view.is_some_and(|view| view.hidden(&workspace.workspace_id))
+            };
             if reveal {
                 if let Some(target) = state
                     .selected_workspace_id
@@ -39,11 +43,12 @@ pub(super) fn render_collapsed(
                     selected_row = snapshot
                         .workspaces
                         .iter()
+                        .filter(shown)
                         .position(|workspace| workspace.workspace_id == target.workspace_id)
                         .map(|index| total_rows + index);
                 }
             }
-            total_rows += snapshot.workspaces.len();
+            total_rows += snapshot.workspaces.iter().filter(shown).count();
         }
     }
     let height = usize::from(workspace_area.height);
@@ -121,7 +126,12 @@ pub(super) fn render_collapsed(
         let Some(snapshot) = endpoint.snapshot.as_deref() else {
             continue;
         };
-        for workspace in &snapshot.workspaces {
+        let view = state.sidebar_filter.view_for(&endpoint.endpoint_id);
+        for workspace in snapshot
+            .workspaces
+            .iter()
+            .filter(|workspace| !view.is_some_and(|view| view.hidden(&workspace.workspace_id)))
+        {
             if skip > 0 {
                 skip -= 1;
                 continue;
@@ -190,6 +200,9 @@ pub(super) fn render_collapsed(
                     })
                     .add_modifier(dim),
             );
+            if view.is_some_and(|view| view.dimmed(&workspace.workspace_id)) {
+                super::sidebar_filter::dim_row(buffer, rect);
+            }
             hits.workspaces.push(WorkspaceHit {
                 rect,
                 endpoint_id: endpoint.endpoint_id.clone(),
@@ -257,16 +270,31 @@ pub(super) fn render_expanded(
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
     hits.sidebar_section_divider =
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
-    put_text(
+    let filter = state.sidebar_filter;
+    super::sidebar_filter::render_header(
         buffer,
-        workspace_area.x,
-        workspace_area.y,
-        workspace_area.width,
+        Rect::new(workspace_area.x, workspace_area.y, workspace_area.width, 1),
         " machines",
-        Style::default()
-            .fg(palette.overlay0)
-            .add_modifier(Modifier::BOLD),
+        filter,
+        palette,
+        hits,
     );
+    let filter_rows = super::render::sidebar::filter_rows_height(filter, workspace_area);
+    if filter_rows > 0 {
+        super::sidebar_filter::render_rows(
+            buffer,
+            Rect::new(
+                workspace_area.x,
+                workspace_area.y.saturating_add(1),
+                workspace_area.width,
+                filter_rows,
+            ),
+            filter,
+            config,
+            hits,
+        );
+    }
+    let header_rows = WORKSPACE_HEADER_ROWS + filter_rows.saturating_sub(1);
 
     let empty_collapsed_groups = HashSet::new();
 
@@ -286,25 +314,26 @@ pub(super) fn render_expanded(
         if let Some(snapshot) = endpoint.snapshot.as_deref() {
             let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
                 .unwrap_or(&empty_collapsed_groups);
-            rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
-                        endpoint: endpoint_index,
-                        entry,
-                    }),
+            let mut entries = super::sidebar::workspace_entries(snapshot, collapsed_groups);
+            super::sidebar_filter::retain_visible(
+                &mut entries,
+                snapshot,
+                filter.view_for(&endpoint.endpoint_id),
             );
+            rows.extend(entries.into_iter().map(|entry| Row::Workspace {
+                endpoint: endpoint_index,
+                entry,
+            }));
         }
     }
     let body = Rect::new(
         workspace_area.x,
-        workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
+        workspace_area.y.saturating_add(header_rows),
         workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+        workspace_area.height.saturating_sub(header_rows + 1),
     );
     hits.workspace_body = body;
+    let filter_matches_nothing = filter.matches_nothing();
     let row_heights = rows
         .iter()
         .map(|row| match row {
@@ -502,7 +531,11 @@ pub(super) fn render_expanded(
                     badge.as_ref(),
                     palette,
                 );
-                if endpoint.status != ClientEndpointStatus::Online {
+                if endpoint.status != ClientEndpointStatus::Online
+                    || filter
+                        .view_for(&endpoint.endpoint_id)
+                        .is_some_and(|view| view.dimmed(&workspace.workspace_id))
+                {
                     buffer.set_style(
                         rect,
                         Style::default()
@@ -535,6 +568,19 @@ pub(super) fn render_expanded(
         let track = Rect::new(body.right().saturating_sub(1), body.y, 1, body.height);
         hits.workspace_scrollbar = track;
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
+    }
+    if filter_matches_nothing {
+        let below = y.min(body.bottom());
+        super::sidebar_filter::render_no_matches(
+            buffer,
+            Rect::new(
+                body.x,
+                below,
+                body.width,
+                body.bottom().saturating_sub(below),
+            ),
+            palette,
+        );
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);

@@ -85,6 +85,8 @@ pub(crate) enum KeybindAction {
     CloseStaleWorkspaces,
     /// Open the restart-agents review dialog.
     RestartAgents,
+    /// Open the sidebar filter row and focus its search text.
+    SearchWorkspaces,
 }
 
 pub(crate) fn resolve_direct_binding(
@@ -176,6 +178,7 @@ pub(crate) fn resolve_non_indexed_action(
             KeybindAction::CloseStaleWorkspaces,
         ),
         (&keybinds.restart_agents, KeybindAction::RestartAgents),
+        (&keybinds.search_workspaces, KeybindAction::SearchWorkspaces),
         (&keybinds.reload_config, KeybindAction::ReloadConfig),
         (
             &keybinds.open_notification_target,

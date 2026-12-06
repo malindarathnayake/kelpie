@@ -53,6 +53,11 @@ impl Default for StaleAfterConfig {
 }
 
 impl StaleAfterConfig {
+    /// Default of `[ui] filter_stale_after`: 24 hours.
+    pub const FILTER_DEFAULT: Self = Self {
+        secs: crate::workspace_filter::DEFAULT_STALE_AFTER_MS / 1000,
+    };
+
     pub fn as_millis(self) -> u64 {
         self.secs.saturating_mul(1000)
     }

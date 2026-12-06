@@ -206,6 +206,7 @@ pub(crate) fn keybind_help_groups(
                     "close stale workspaces",
                 ),
                 entry(binding_label(&keybinds.restart_agents), "restart agents"),
+                entry(binding_label(&keybinds.search_workspaces), "filter spaces"),
                 entry(binding_label(&keybinds.focus_pane_left), "focus pane left"),
                 entry(binding_label(&keybinds.focus_pane_down), "focus pane down"),
                 entry(binding_label(&keybinds.focus_pane_up), "focus pane up"),

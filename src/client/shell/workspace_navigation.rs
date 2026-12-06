@@ -100,6 +100,7 @@ impl ClientShellState {
         let mobile = self.mobile_layout_active();
         let surface_available = self.snapshot.is_some() && self.pane_surface.is_some();
         let empty_collapsed_groups = HashSet::new();
+        let filter = self.applied_sidebar_filter();
         let mut targets = Vec::new();
         for endpoint in &self.endpoints {
             if endpoint.status != ClientEndpointStatus::Online {
@@ -129,6 +130,13 @@ impl ClientShellState {
                 render::workspace_entries(snapshot, collapsed_groups)
             };
             for entry in entries {
+                if Self::workspace_hidden_by_filter(
+                    filter,
+                    &endpoint.endpoint_id,
+                    &snapshot.workspaces[entry.index].workspace_id,
+                ) {
+                    continue;
+                }
                 targets.push(WorkspaceNavigationTarget {
                     endpoint_id: endpoint.endpoint_id.clone(),
                     workspace_id: snapshot.workspaces[entry.index].workspace_id.clone(),

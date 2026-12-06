@@ -120,6 +120,7 @@ impl ClientShellState {
             || key.kind != KeyEventKind::Press
             || self.mode != ClientShellMode::Terminal
             || self.overlay.is_some()
+            || self.sidebar_filter.focus.is_some()
         {
             return None;
         }
@@ -272,6 +273,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
+                        } else if self.overlay.is_none()
+                            && self.insert_sidebar_filter_text(&text, &mut outcome)
+                        {
+                            // Fork (0.3.5): the sidebar filter row took the text.
                         } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::TextCommit(text),
@@ -305,6 +310,10 @@ impl ClientShellState {
                     } else if !self.popup_pending {
                         if self.insert_overlay_text(&text) {
                             outcome.repaint = true;
+                        } else if self.overlay.is_none()
+                            && self.insert_sidebar_filter_text(&text, &mut outcome)
+                        {
+                            // Fork (0.3.5): the sidebar filter row took the paste.
                         } else if self.overlay.is_none() && self.mode == ClientShellMode::Terminal {
                             self.push_focused_pane_event(
                                 ClientPaneInputEvent::Paste(text),
@@ -668,6 +677,13 @@ impl ClientShellState {
             outcome.repaint = true;
         }
 
+        if self.sidebar_filter.focus.is_some()
+            && matches!(self.mode, ClientShellMode::Terminal | ClientShellMode::Copy)
+        {
+            // Fork (0.3.5): the sidebar filter row has focus; keys edit it.
+            self.route_sidebar_filter_key(key, outcome);
+            return None;
+        }
         match self.mode {
             ClientShellMode::Terminal => {
                 if let Some(binding) =
@@ -1082,6 +1098,7 @@ impl ClientShellState {
                 .selection
                 .as_ref()
                 .is_some_and(crate::selection::Selection::is_visible),
+            sidebar_filter: self.sidebar_filter.focus.is_some(),
         }
     }
 

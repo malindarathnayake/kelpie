@@ -116,6 +116,7 @@ impl ClientShellState {
             action,
             KeybindAction::PreviousWorkspace | KeybindAction::NextWorkspace
         ) {
+            let filter = self.applied_sidebar_filter();
             let workspaces = self
                 .endpoints
                 .iter()
@@ -134,6 +135,13 @@ impl ClientShellState {
                                             workspace.workspace_id.clone(),
                                         )
                                     })
+                                })
+                                .filter(|(endpoint_id, workspace_id)| {
+                                    !Self::workspace_hidden_by_filter(
+                                        filter,
+                                        endpoint_id,
+                                        workspace_id,
+                                    )
                                 })
                                 .collect()
                         })

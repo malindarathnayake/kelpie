@@ -37,6 +37,7 @@ mod render;
 mod scroll;
 mod settings;
 mod sidebar_activity;
+mod sidebar_filter;
 mod state;
 mod surface_patch;
 mod system_meter;

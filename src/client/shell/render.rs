@@ -283,6 +283,8 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_navigation_workspace: &'a mut bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
+    /// Fork (0.3.5): the sidebar filter row and its cached visible set.
+    pub(super) sidebar_filter: &'a super::sidebar_filter::SidebarFilter,
     /// Fork (Q1): clock and attention state for idle, stale and waiting badges.
     pub(super) activity: super::sidebar_activity::SidebarActivityContext<'a>,
     /// Fork: the prepared usage meter, when usage is on.
@@ -340,6 +342,7 @@ pub(super) fn render_shell(
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),
+                state.sidebar_filter.view_for(state.active_endpoint_id),
                 &mut hits,
             );
         } else {
