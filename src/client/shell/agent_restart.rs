@@ -80,8 +80,10 @@ fn notice_text(notice: &str) -> String {
     match notice {
         "started" => "Restarting; panes go one at a time".to_owned(),
         "restart_running" => "A restart is already running".to_owned(),
+        // Any skip reason can cause it (busy, edited, another session, you typed); the
+        // reloaded plan shows which.
         "nothing_to_restart" => {
-            "Nothing to restart: the ticked panes are no longer idle".to_owned()
+            "Nothing to restart: the ticked panes changed; press r to see why".to_owned()
         }
         "plan_stale" => "The plan is out of date; press r to reload it".to_owned(),
         other => format!("Restart refused: {other}"),

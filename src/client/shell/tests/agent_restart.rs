@@ -158,6 +158,29 @@ fn a_window_too_short_to_list_the_rows_cannot_confirm() {
 }
 
 #[test]
+fn a_refused_confirm_does_not_guess_the_reason() {
+    // LOW 5: the server answers `nothing_to_restart` for any skip reason, such as a
+    // session change on an idle pane, so the notice must not claim the panes are busy.
+    let (mut state, _) = open_dialog();
+    state.receive_agent_restart(&ClientEndpointId::Local, plan_document());
+    state.receive_agent_restart(
+        &ClientEndpointId::Local,
+        PlanDocument {
+            plan: AgentRestartPlan {
+                pane_cap: 32,
+                panes: Vec::new(),
+                run: None,
+            },
+            plan_id: None,
+            notice: Some("nothing_to_restart".into()),
+        },
+    );
+    let notice = dialog(&state).notice.clone().unwrap_or_default();
+    assert!(!notice.contains("idle"), "{notice}");
+    assert!(notice.contains("press r"), "{notice}");
+}
+
+#[test]
 fn nothing_ticked_sends_nothing() {
     let (mut state, _) = open_dialog();
     state.receive_agent_restart(&ClientEndpointId::Local, plan_document());
