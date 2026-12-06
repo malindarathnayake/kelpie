@@ -196,8 +196,10 @@ pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'
     if matches!(
         previous.kind,
         ResolvedTokenKind::StateIcon | ResolvedTokenKind::AgentGlyph(_)
-    ) || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
-    {
+    ) || matches!(
+        current.kind,
+        ResolvedTokenKind::GitStatus { .. } | ResolvedTokenKind::AgentGlyph(_)
+    ) {
         " "
     } else {
         " · "
@@ -638,6 +640,14 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
         // Once a text token would be dropped, the glyph goes first.
         assert_eq!(text(8), "● r… · …");
         assert!(!text(5).contains('✻'));
+        // In the middle of a custom row the glyph takes single spaces on both sides.
+        let custom = [
+            ResolvedToken::unstyled(ResolvedTokenKind::Workspace("repo".into())),
+            ResolvedToken::unstyled(ResolvedTokenKind::AgentGlyph("✻")),
+            ResolvedToken::unstyled(ResolvedTokenKind::Tab("tab".into())),
+        ];
+        assert_eq!(separator(&custom[0], &custom[1]), " ");
+        assert_eq!(separator(&custom[1], &custom[2]), " ");
     }
 
     #[test]

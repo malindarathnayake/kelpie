@@ -713,9 +713,14 @@ fn mobile_items(
                 Modifier::empty()
             };
             let title = format!("{} · {primary}", endpoint.label);
-            // The glyph and its space go first when the row is too narrow for the title.
+            // The glyph and its space go first when the row is too narrow for the title:
+            // it stays only if the whole title still fits, or if dropping it would not
+            // show the whole title either and at least MOBILE_GLYPH_MIN_TITLE cells remain.
             let glyph = config.agent_glyph(agent.agent.as_deref()).filter(|_| {
-                content_width.saturating_sub(7) >= display_width(&title).min(MOBILE_GLYPH_MIN_TITLE)
+                let with_glyph = content_width.saturating_sub(7);
+                let title_width = display_width(&title);
+                with_glyph >= title_width
+                    || (with_glyph + 2 < title_width && with_glyph >= MOBILE_GLYPH_MIN_TITLE)
             });
             let mut first_line = vec![
                 Span::styled("  ", Style::default().bg(background)),

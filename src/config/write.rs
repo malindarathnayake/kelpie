@@ -167,43 +167,46 @@ impl ConfigEdit<'_> {
 }
 
 impl ConfigEdit<'_> {
-    /// For an on/off switch: the table path, key and value the saved file
+    /// For a switch or choice: the table path, key and value the saved file
     /// must hold. The writer edits lines, so this is checked on the parsed
     /// result before the file is replaced.
-    fn expected_bool(self) -> Option<(&'static str, &'static str, bool)> {
-        match self {
-            Self::Usage(enabled) => Some(("usage", "enabled", enabled)),
-            Self::System(enabled) => Some(("system", "enabled", enabled)),
-            Self::SystemPublicIp(enabled) => Some(("system", "public_ip", enabled)),
-            Self::Sound(enabled) => Some(("ui.sound", "enabled", enabled)),
+    fn expected_value(self) -> Option<(&'static str, &'static str, toml::Value)> {
+        let (section, key, value) = match self {
+            Self::Usage(enabled) => ("usage", "enabled", enabled.into()),
+            Self::System(enabled) => ("system", "enabled", enabled.into()),
+            Self::SystemPublicIp(enabled) => ("system", "public_ip", enabled.into()),
+            Self::Sound(enabled) => ("ui.sound", "enabled", enabled.into()),
             Self::Access(setting, enabled) => {
                 let (section, key) = setting.section_and_key();
-                Some((section, key, enabled))
+                (section, key, enabled.into())
             }
-            _ => None,
-        }
+            Self::StatusIndicators(style) => ("ui", "status_indicators", style.as_str().into()),
+            Self::AgentGlyphs(mode) => ("ui.sidebar", "agent_glyphs", mode.as_str().into()),
+            _ => return None,
+        };
+        Some((section, key, value))
     }
 }
 
-fn parsed_bool(content: &str, section: &str, key: &str) -> Option<bool> {
+fn parsed_value(content: &str, section: &str, key: &str) -> Option<toml::Value> {
     let value = content.parse::<toml::Value>().ok()?;
     let table = section
         .split('.')
         .try_fold(&value, |value, part| value.get(part))?;
-    table.get(key)?.as_bool()
+    table.get(key).cloned()
 }
 
 /// Saves one settings edit to the config at `path`. A switch whose parsed
 /// value would not be the one asked for is refused, file unchanged.
 pub(crate) fn write_edit_at(path: &std::path::Path, edit: ConfigEdit<'_>) -> Result<(), String> {
     let description = edit.description();
-    let expected = edit.expected_bool();
+    let expected = edit.expected_value();
     let mut refused = None;
     update_file_at(path, description, |content| {
         let updated = edit.apply(content);
-        if let Some((section, key, value)) = expected {
+        if let Some((section, key, value)) = &expected {
             if updated.parse::<toml::Value>().is_ok()
-                && parsed_bool(&updated, section, key) != Some(value)
+                && parsed_value(&updated, section, key).as_ref() != Some(value)
             {
                 refused = Some(format!(
                     "could not save {description}: set [{section}] {key} = {value} in the config by hand"
@@ -388,6 +391,34 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err(), "{after}");
         assert_eq!(after, original);
+    }
+
+    #[test]
+    fn a_choice_inside_a_multiline_string_is_not_saved_as_the_choice() {
+        let path = std::env::temp_dir().join(format!(
+            "kelpie-write-choice-{}-{}.toml",
+            std::process::id(),
+            crate::supervisor::now_ms()
+        ));
+        let original = "[keys]
+command = \"\"\"
+[ui.sidebar]
+agent_glyphs = \"unicode\"
+\"\"\"
+";
+        std::fs::write(&path, original).unwrap();
+        let result = write_edit_at(
+            &path,
+            ConfigEdit::AgentGlyphs(super::super::AgentGlyphMode::Ascii),
+        );
+        let after = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        if result.is_ok() {
+            // Saved as a real key: the command text is untouched.
+            assert!(after.starts_with(original.trim_end()), "{after}");
+        } else {
+            assert_eq!(after, original);
+        }
     }
 
     const COMMENTED_CONFIG: &str = r##"# my kelpie config

@@ -141,21 +141,18 @@ pub(crate) fn resolved_token_spans(
             _ => 0,
         })
         .collect::<Vec<_>>();
+    // No allocation: this runs for every row, every frame, for every client.
     let minimum_width = |active: &[bool]| {
-        let indices = active
-            .iter()
-            .enumerate()
-            .filter_map(|(index, active)| active.then_some(index))
-            .collect::<Vec<_>>();
-        let content = indices
-            .iter()
-            .map(|index| fixed_widths[*index] + usize::from(flexible_widths[*index] > 0))
-            .sum::<usize>();
-        let separators = indices
-            .windows(2)
-            .map(|pair| display_width(tokens::separator(&resolved[pair[0]], &resolved[pair[1]])))
-            .sum::<usize>();
-        content + separators
+        let mut width = 0;
+        let mut previous = None;
+        for (index, _) in active.iter().enumerate().filter(|(_, active)| **active) {
+            width += fixed_widths[index] + usize::from(flexible_widths[index] > 0);
+            if let Some(previous) = previous {
+                width += display_width(tokens::separator(&resolved[previous], &resolved[index]));
+            }
+            previous = Some(index);
+        }
+        width
     };
     let mut active = resolved.iter().map(|_| true).collect::<Vec<_>>();
     // The agent glyph goes first when the row runs out of width, before any text.
