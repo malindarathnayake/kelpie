@@ -520,7 +520,325 @@ fn activity_chips_use_the_filter_cutoff() {
     state.config.filter_stale_after_ms = HOUR;
     click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
     sidebar_text(&mut state);
-    assert_eq!(hit_ids(&state), ["ws_1"], "nothing idle under an hour");
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_1", "ws_6"],
+        "nothing idle under an hour, so only the active spaces"
+    );
+}
+
+/// Blocked `erp-ui` is older than every idle space, working `billing-api` older still.
+fn recent_order_snapshot() -> ClientShellSnapshot {
+    let mut projected = filter_snapshot();
+    projected.workspaces[0].last_activity_ms = Some(NOW_MS - 6 * HOUR);
+    projected.workspaces[3].last_activity_ms = Some(NOW_MS - HOUR);
+    projected.workspaces[5].last_activity_ms = Some(NOW_MS - 5 * HOUR);
+    projected
+}
+
+fn dimmed(state: &ClientShellState, workspace_id: &str) -> bool {
+    state
+        .sidebar_filter
+        .view_for(&state.active_endpoint_id)
+        .expect("filter view")
+        .dimmed(workspace_id)
+}
+
+#[test]
+fn the_recent_chip_lists_active_spaces_first_then_the_newest() {
+    let mut state = shell_with(recent_order_snapshot());
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_6", "ws_1", "ws_4", "ws_2"],
+        "blocked 5h, working 6h, then idle 1h and 2h; the stale spaces stay hidden"
+    );
+    assert!(!dimmed(&state, "ws_6") && !dimmed(&state, "ws_1"));
+
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Active));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_6"], "sidebar order");
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_3", "ws_5"], "sidebar order");
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    sidebar_text(&mut state);
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_1", "ws_2", "ws_3", "ws_4", "ws_5", "ws_6"],
+        "no chip, sidebar order"
+    );
+}
+
+#[test]
+fn the_recent_order_keeps_ties_in_sidebar_order_and_follows_new_activity() {
+    let mut projected = filter_snapshot();
+    projected.workspaces[3].last_activity_ms = projected.workspaces[1].last_activity_ms;
+    let mut state = shell_with(projected.clone());
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_6", "ws_2", "ws_4"]);
+
+    projected.workspaces[3].last_activity_ms = Some(NOW_MS - 30 * MIN);
+    state.set_snapshot(Box::new(projected.clone()));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_6", "ws_4", "ws_2"]);
+
+    projected.workspaces[1].agent_status = AgentStatus::Working;
+    projected.agents[1].agent_status = AgentStatus::Working;
+    state.set_snapshot(Box::new(projected));
+    sidebar_text(&mut state);
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_1", "ws_6", "ws_2", "ws_4"],
+        "telemetry started working, so it joins the active rows by its 2h stamp"
+    );
+}
+
+#[test]
+fn the_recent_order_puts_the_dimmed_focused_space_last() {
+    let mut projected = filter_snapshot();
+    projected.workspaces[0].focused = false;
+    projected.workspaces[2].focused = true;
+    projected.focused_workspace_id = Some("ws_3".into());
+    let mut state = shell_with(projected);
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_6", "ws_2", "ws_4", "ws_3"]);
+    assert!(dimmed(&state, "ws_3"));
+}
+
+#[test]
+fn the_recent_order_moves_a_worktree_group_as_one_block() {
+    let mut projected = filter_snapshot();
+    let worktree = |linked: bool| ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: linked,
+    };
+    // Parents telemetry (2h) and docs-site (stale, kept for its members); linked
+    // mobile-app (3h) and infra (30m).
+    projected.workspaces[1].worktree = Some(worktree(false));
+    projected.workspaces[2].worktree = Some(worktree(false));
+    projected.workspaces[3].worktree = Some(worktree(true));
+    projected.workspaces[4].worktree = Some(worktree(true));
+    projected.workspaces[4].last_activity_ms = Some(NOW_MS - 30 * MIN);
+    let mut state = shell_with(projected);
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    let lines = sidebar_text(&mut state);
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_1", "ws_6", "ws_2", "ws_3", "ws_5", "ws_4"],
+        "erp-ui passes the group; inside it the newer member comes first"
+    );
+    let row = |workspace_id: &str| {
+        let hit = state
+            .hits
+            .workspaces
+            .iter()
+            .find(|hit| hit.workspace_id == workspace_id)
+            .expect("drawn");
+        lines[hit.rect.y as usize].clone()
+    };
+    assert!(row("ws_5").contains("├─"), "{}", row("ws_5"));
+    assert!(row("ws_4").contains("└─"), "{}", row("ws_4"));
+}
+
+#[test]
+fn a_folded_group_keeps_the_place_of_its_best_member() {
+    let mut projected = filter_snapshot();
+    let worktree = |linked: bool| ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: linked,
+    };
+    // Stale docs-site is the parent of blocked erp-ui.
+    projected.workspaces[2].worktree = Some(worktree(false));
+    projected.workspaces[5].worktree = Some(worktree(true));
+    let mut state = shell_with(projected);
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_3", "ws_6", "ws_2", "ws_4"]);
+    state.collapsed_groups.insert("repo".into());
+    sidebar_text(&mut state);
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_1", "ws_3", "ws_2", "ws_4"],
+        "folding hides erp-ui and leaves its group where it was"
+    );
+}
+
+#[test]
+fn a_group_and_a_plain_space_with_the_same_stamp_keep_the_sidebar_order() {
+    let mut projected = filter_snapshot();
+    let worktree = |linked: bool| ClientShellWorktree {
+        key: "repo".into(),
+        label: "repo".into(),
+        is_linked_worktree: linked,
+    };
+    // Sidebar order: telemetry (stale parent), mobile-app (its member), docs-site.
+    projected.workspaces[1].worktree = Some(worktree(false));
+    projected.workspaces[1].last_activity_ms = Some(NOW_MS - 30 * HOUR);
+    projected.workspaces[2].last_activity_ms = Some(NOW_MS - 3 * HOUR);
+    projected.workspaces[3].worktree = Some(worktree(true));
+    projected.agents.push(agent(3, "claude", AgentStatus::Idle));
+    let mut state = shell_with(projected);
+    sidebar_text(&mut state);
+    assert_eq!(
+        hit_ids(&state),
+        ["ws_1", "ws_2", "ws_4", "ws_3", "ws_5", "ws_6"]
+    );
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_6", "ws_2", "ws_4", "ws_3"]);
+}
+
+#[test]
+fn the_icon_only_sidebar_keeps_the_sidebar_order() {
+    let mut state = shell_with(recent_order_snapshot());
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    state.sidebar_collapsed = true;
+    state.compose(110, 30).expect("frame");
+    assert_eq!(hit_ids(&state), ["ws_1", "ws_2", "ws_4", "ws_6"]);
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::NextWorkspace),
+        &mut outcome,
+    );
+    assert_eq!(focus_requests(&outcome), ["ws_2"], "the row below");
+}
+
+#[test]
+fn next_and_previous_workspace_follow_the_recent_order() {
+    let mut state = shell_with(recent_order_snapshot());
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(hit_ids(&state), ["ws_6", "ws_1", "ws_4", "ws_2"]);
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::NextWorkspace),
+        &mut outcome,
+    );
+    assert_eq!(focus_requests(&outcome), ["ws_4"]);
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::PreviousWorkspace),
+        &mut outcome,
+    );
+    assert_eq!(focus_requests(&outcome), ["ws_6"]);
+}
+
+#[test]
+fn navigate_mode_follows_the_recent_order_on_every_machine() {
+    let mut state = shell_with(recent_order_snapshot());
+    let mut remote = filter_snapshot();
+    remote.boot_id = "remote-boot".into();
+    remote.workspaces[1].last_activity_ms = Some(NOW_MS - 4 * HOUR);
+    add_remote(&mut state, remote);
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    let drawn = state
+        .hits
+        .workspaces
+        .iter()
+        .map(|hit| (hit.endpoint_id.is_local(), hit.workspace_id.clone()))
+        .collect::<Vec<_>>();
+    let id = |workspace_id: &str| workspace_id.to_owned();
+    assert_eq!(
+        drawn,
+        [
+            (true, id("ws_6")),
+            (true, id("ws_1")),
+            (true, id("ws_4")),
+            (true, id("ws_2")),
+            (false, id("ws_1")),
+            (false, id("ws_6")),
+            (false, id("ws_4")),
+            (false, id("ws_2")),
+        ]
+    );
+    let mut seen = Vec::new();
+    for _ in 0..drawn.len() {
+        state.move_navigate_workspace(1);
+        let target = state.navigate_workspace_id.as_ref().expect("target");
+        seen.push((target.endpoint_id.is_local(), target.workspace_id.clone()));
+    }
+    let start = drawn
+        .iter()
+        .position(|row| *row == seen[0])
+        .expect("first target is drawn");
+    let expected = drawn
+        .iter()
+        .cycle()
+        .skip(start)
+        .take(drawn.len())
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(seen, expected);
+}
+
+/// Drags the first drawn row below the third and reports whether a move was requested.
+fn drag_first_row_below_third(state: &mut ClientShellState) -> bool {
+    sidebar_text(state);
+    let first = state.hits.workspaces[0].rect;
+    let third = state.hits.workspaces[2].rect;
+    let mouse = |kind, rect: Rect, row| {
+        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column: rect.x + 2,
+            row,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        first,
+        first.y,
+    )]);
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        third,
+        third.bottom(),
+    )]);
+    let release = state.handle_raw_events(vec![mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        third,
+        third.bottom(),
+    )]);
+    release.actions.iter().any(|action| {
+        matches!(
+            action,
+            ClientShellAction::Endpoint { request, .. } if matches!(
+                request.method,
+                crate::api::schema::Method::WorkspaceMove(_)
+                    | crate::api::schema::Method::WorkspaceMoveBlock(_)
+            )
+        )
+    })
+}
+
+#[test]
+fn rows_in_recent_order_take_no_drag_reorder() {
+    let mut state = shell_with(recent_order_snapshot());
+    assert!(
+        drag_first_row_below_third(&mut state),
+        "without the chip the same drag moves the space"
+    );
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    assert!(
+        !drag_first_row_below_third(&mut state),
+        "no reordering while a filter is set, the recent order included"
+    );
 }
 
 #[test]

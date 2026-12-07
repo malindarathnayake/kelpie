@@ -50,7 +50,17 @@ pub(super) struct EndpointFilterView {
     hidden: HashSet<String>,
     /// The focused space when it does not match: still drawn, dimmed, not counted.
     dimmed: HashSet<String>,
+    /// Sort key of each matching space while the `recent` chip is set. `None` keeps
+    /// the sidebar order.
+    rank: Option<HashMap<String, ActivityRank>>,
 }
+
+/// Lower sorts first: working and waiting spaces (0) before idle ones (1), then the
+/// newest published activity. Equal keys keep the sidebar order.
+type ActivityRank = (u8, std::cmp::Reverse<Option<u64>>);
+/// A drawn row that does not match (a parent kept for a member, the dimmed focused
+/// space) goes after every match.
+const UNRANKED: ActivityRank = (2, std::cmp::Reverse(None));
 
 impl EndpointFilterView {
     pub(super) fn hidden(&self, workspace_id: &str) -> bool {
@@ -755,7 +765,14 @@ fn build_endpoint_view(
             });
     }
     let watch_cutoff = workspace_filter.activity.is_some();
-    let matched = snapshot
+    // The `recent` chip also lists working and waiting spaces. Sidebar only:
+    // `workspace.search` and `workspace list --activity recent` keep the exclusive group.
+    let recent_with_active =
+        (workspace_filter.activity == Some(ActivityGroup::Recent)).then(|| WorkspaceFilter {
+            activity: None,
+            ..workspace_filter.clone()
+        });
+    let (matched, active): (Vec<bool>, Vec<bool>) = snapshot
         .workspaces
         .iter()
         .map(|workspace| {
@@ -791,12 +808,41 @@ fn build_endpoint_view(
                     }
                 }
             }
-            filter::matches(&facts, workspace_filter, rule)
+            match &recent_with_active {
+                Some(other_dimensions) => {
+                    let group = filter::activity_group(&facts, rule);
+                    (
+                        matches!(group, Some(ActivityGroup::Active | ActivityGroup::Recent))
+                            && filter::matches(&facts, other_dimensions, rule),
+                        group == Some(ActivityGroup::Active),
+                    )
+                }
+                None => (filter::matches(&facts, workspace_filter, rule), false),
+            }
         })
-        .collect::<Vec<_>>();
+        .unzip();
     if !workspace_filter.is_active() {
         view.visible_count += snapshot.workspaces.len();
         return;
+    }
+    if recent_with_active.is_some() {
+        endpoint_view.rank = Some(
+            snapshot
+                .workspaces
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| matched[*index])
+                .map(|(index, workspace)| {
+                    (
+                        workspace.workspace_id.clone(),
+                        (
+                            u8::from(!active[index]),
+                            std::cmp::Reverse(workspace.last_activity_ms),
+                        ),
+                    )
+                })
+                .collect(),
+        );
     }
     // A worktree group's parent row stays while a linked member matches. Same rule as
     // the renderer: a group needs a linked worktree, so primaries that only share a
@@ -842,6 +888,94 @@ pub(super) fn retain_visible(
             .get(entry.index)
             .is_none_or(|workspace| !view.hidden(&workspace.workspace_id))
     });
+}
+
+/// [`retain_visible`] for the expanded sidebar, which draws the `recent` chip's rows
+/// in activity order. The icon-only sidebar keeps the sidebar order.
+pub(super) fn retain_visible_in_drawn_order(
+    entries: &mut Vec<WorkspaceEntry>,
+    snapshot: &ClientShellSnapshot,
+    view: Option<&EndpointFilterView>,
+) {
+    retain_visible(entries, snapshot, view);
+    if let Some(rank) = view.and_then(|view| view.rank.as_ref()) {
+        order_by_rank(entries, snapshot, rank);
+    }
+}
+
+/// Reorders the visible entries by `rank`. A worktree group moves as one block, placed
+/// by its best-ranked member, drawn or folded away; inside it the parents, then the
+/// linked rows, are ordered the same way. Runs per sidebar walk, over spaces only, and only for
+/// the `recent` chip.
+fn order_by_rank(
+    entries: &mut Vec<WorkspaceEntry>,
+    snapshot: &ClientShellSnapshot,
+    rank: &HashMap<String, ActivityRank>,
+) {
+    let rank_of = |workspace: &ClientShellWorkspace| {
+        rank.get(&workspace.workspace_id)
+            .copied()
+            .unwrap_or(UNRANKED)
+    };
+    let mut linked = HashSet::<&str>::new();
+    let mut primary = HashSet::<&str>::new();
+    let mut best_in_group = HashMap::<&str, ActivityRank>::new();
+    for workspace in &snapshot.workspaces {
+        let Some(worktree) = &workspace.worktree else {
+            continue;
+        };
+        if worktree.is_linked_worktree {
+            linked.insert(&worktree.key);
+        } else {
+            primary.insert(&worktree.key);
+        }
+        let workspace_rank = rank_of(workspace);
+        best_in_group
+            .entry(&worktree.key)
+            .and_modify(|best| *best = (*best).min(workspace_rank))
+            .or_insert(workspace_rank);
+    }
+    // Same rule as the renderer: a group needs a linked worktree and a primary.
+    let group_key = |entry: &WorkspaceEntry| {
+        snapshot
+            .workspaces
+            .get(entry.index)?
+            .worktree
+            .as_ref()
+            .map(|worktree| worktree.key.as_str())
+            .filter(|key| linked.contains(key) && primary.contains(key))
+    };
+    let entry_rank = |entry: &WorkspaceEntry| {
+        snapshot
+            .workspaces
+            .get(entry.index)
+            .map_or(UNRANKED, rank_of)
+    };
+    let mut blocks = Vec::<(ActivityRank, Vec<WorkspaceEntry>)>::new();
+    let mut previous_key = None;
+    for entry in entries.drain(..) {
+        let key = group_key(&entry);
+        match blocks.last_mut() {
+            Some((_, block)) if key.is_some() && key == previous_key => block.push(entry),
+            _ => blocks.push((
+                key.and_then(|key| best_in_group.get(key).copied())
+                    .unwrap_or_else(|| entry_rank(&entry)),
+                vec![entry],
+            )),
+        }
+        previous_key = key;
+    }
+    blocks.sort_by_key(|(best, _)| *best);
+    for (_, mut block) in blocks {
+        block.sort_by_key(|entry| (entry.indented, entry_rank(entry)));
+        let last_linked = block.iter().rposition(|entry| entry.indented);
+        for (position, entry) in block.iter_mut().enumerate() {
+            if entry.indented {
+                entry.last_child = Some(position) == last_linked;
+            }
+        }
+        entries.extend(block);
+    }
 }
 
 /// Draws the header title, plus ` · N hidden · reset` while a filter is set. A narrow

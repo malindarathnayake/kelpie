@@ -32,7 +32,7 @@ pub(super) fn endpoint_workspace_rows(
         snapshot,
         collapsed_groups.unwrap_or(&empty_collapsed_groups),
     );
-    super::sidebar_filter::retain_visible(&mut entries, snapshot, filter);
+    super::sidebar_filter::retain_visible_in_drawn_order(&mut entries, snapshot, filter);
     entries
 }
 

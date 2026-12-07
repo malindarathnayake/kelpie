@@ -257,7 +257,11 @@ pub(crate) fn render_sidebar(
 
     let filter_view = filter.view_for(state.active_endpoint_id);
     let mut entries = workspace_entries(snapshot, state.collapsed_groups);
-    super::super::sidebar_filter::retain_visible(&mut entries, snapshot, filter_view);
+    super::super::sidebar_filter::retain_visible_in_drawn_order(
+        &mut entries,
+        snapshot,
+        filter_view,
+    );
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(header_rows),

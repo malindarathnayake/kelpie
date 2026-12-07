@@ -114,7 +114,8 @@ impl ClientShellState {
             let Some(snapshot) = endpoint.snapshot.as_deref() else {
                 continue;
             };
-            let entries = if self.sidebar_collapsed && !mobile && surface_available {
+            let icon_only = self.sidebar_collapsed && !mobile && surface_available;
+            let mut entries: Vec<WorkspaceEntry> = if icon_only {
                 snapshot
                     .workspaces
                     .iter()
@@ -134,14 +135,14 @@ impl ClientShellState {
                 };
                 render::workspace_entries(snapshot, collapsed_groups)
             };
+            // Same rows in the same order as the sidebar draws them.
+            let view = filter.and_then(|filter| filter.view_for(&endpoint.endpoint_id));
+            if icon_only {
+                super::sidebar_filter::retain_visible(&mut entries, snapshot, view);
+            } else {
+                super::sidebar_filter::retain_visible_in_drawn_order(&mut entries, snapshot, view);
+            }
             for entry in entries {
-                if Self::workspace_hidden_by_filter(
-                    filter,
-                    &endpoint.endpoint_id,
-                    &snapshot.workspaces[entry.index].workspace_id,
-                ) {
-                    continue;
-                }
                 targets.push(WorkspaceNavigationTarget {
                     endpoint_id: endpoint.endpoint_id.clone(),
                     workspace_id: snapshot.workspaces[entry.index].workspace_id.clone(),

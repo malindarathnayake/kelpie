@@ -1351,12 +1351,19 @@ impl ClientShellState {
         snapshot: &ClientShellSnapshot,
     ) -> Vec<WorkspaceEntry> {
         let mut entries = self.navigation_workspace_entries(snapshot);
-        super::sidebar_filter::retain_visible(
-            &mut entries,
-            snapshot,
-            self.applied_sidebar_filter()
-                .and_then(|filter| filter.view_for(&self.active_endpoint_id)),
-        );
+        let view = self
+            .applied_sidebar_filter()
+            .and_then(|filter| filter.view_for(&self.active_endpoint_id));
+        // Without a pane surface the collapsed sidebar is drawn expanded.
+        let icon_only = self.sidebar_collapsed
+            && !self.mobile_layout_active()
+            && self.snapshot.is_some()
+            && self.pane_surface.is_some();
+        if icon_only {
+            super::sidebar_filter::retain_visible(&mut entries, snapshot, view);
+        } else {
+            super::sidebar_filter::retain_visible_in_drawn_order(&mut entries, snapshot, view);
+        }
         entries
     }
 
