@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.7] - 2026-12-06
+
+### Changed
+- A quiet space with no agent pane (a plain shell, or a space whose agent has exited) now counts as `stale` at once in the sidebar filter, `kelpie workspace list --activity` and `workspace.search`, so `recent` lists only spaces that still hold an agent. Set `[ui] filter_agentless_stale = false` to group by `filter_stale_after` alone.
+
+### Added
+- Settings › filter: turn the no-agent rule on or off, and step the recent/stale cutoff through 1h, 4h, 12h, 24h, 3d, 7d and 30d.
+- `workspace.search` accepts `agentless_stale` (default `true`).
+
 ## [0.3.6] - 2026-12-06
 
 ### Changed
