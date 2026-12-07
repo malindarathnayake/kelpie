@@ -1077,6 +1077,12 @@
           "description": "Idle time after which the sidebar filter's activity chips and kelpie workspace list --activity count a quiet space as stale. A duration such as \"30m\", \"24h\" or \"7d\"; the filter uses 1m to 30d; a value outside that range is reported and 24h is used."
         },
         {
+          "key": "ui.filter_agentless_stale",
+          "type": "boolean",
+          "default": "true",
+          "description": "The sidebar filter's activity chips and kelpie workspace list --activity count a quiet space with no agent pane as stale at once, whatever its idle time. false groups by ui.filter_stale_after alone. workspace.search callers pass their own agentless_stale (default true). Does not change the amber stale badge (ui.stale_after)."
+        },
+        {
           "key": "ui.agent_panel_sort",
           "type": "enum",
           "default": "\"spaces\"",

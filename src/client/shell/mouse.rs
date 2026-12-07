@@ -1546,7 +1546,8 @@ impl ClientShellState {
                                 | ClientSettingsSection::Sound
                                 | ClientSettingsSection::Toast
                                 | ClientSettingsSection::Usage
-                                | ClientSettingsSection::System,
+                                | ClientSettingsSection::System
+                                | ClientSettingsSection::Filter,
                             ..
                         }))
                     );

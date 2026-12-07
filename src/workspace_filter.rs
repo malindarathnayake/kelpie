@@ -82,9 +82,11 @@ impl TextQuery {
 pub(crate) enum ActivityGroup {
     /// Working or waiting on the owner now.
     Active,
-    /// Not active, idle at most the stale cutoff.
+    /// Not active, idle at most the stale cutoff. With `agentless_stale`, only
+    /// workspaces that hold an agent pane.
     Recent,
-    /// Not active, idle past the stale cutoff and no background work running.
+    /// Not active, idle past the stale cutoff and no background work running. With
+    /// `agentless_stale`, also every quiet workspace without an agent pane.
     Stale,
 }
 
@@ -193,6 +195,8 @@ pub(crate) struct WorkspaceFacts<'a> {
     pub(crate) branch: Option<&'a str>,
     pub(crate) agents: AgentSet,
     pub(crate) has_other_agent: bool,
+    /// Any agent pane, including one whose agent is not identified yet.
+    pub(crate) has_agent_pane: bool,
     pub(crate) working: bool,
     pub(crate) waiting: bool,
     pub(crate) background_active: bool,
@@ -214,6 +218,7 @@ impl<'a> WorkspaceFacts<'a> {
         for pane in panes {
             self.working |= pane.status == AgentStatus::Working;
             self.waiting |= pane.status == AgentStatus::Blocked;
+            self.has_agent_pane = true;
             let Some(label) = pane.agent.map(str::trim).filter(|label| !label.is_empty()) else {
                 continue;
             };
@@ -233,13 +238,36 @@ impl<'a> WorkspaceFacts<'a> {
     }
 }
 
-/// The activity group of a workspace. Unknown idle time is never Recent or Stale.
-pub(crate) fn activity_group(facts: &WorkspaceFacts, stale_after_ms: u64) -> Option<ActivityGroup> {
+/// How quiet workspaces are split into Recent and Stale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ActivityRule {
+    /// Idle time after which a quiet workspace is stale.
+    pub(crate) stale_after_ms: u64,
+    /// `[ui] filter_agentless_stale`: a quiet workspace without an agent pane is
+    /// stale whatever its idle time.
+    pub(crate) agentless_stale: bool,
+}
+
+impl Default for ActivityRule {
+    fn default() -> Self {
+        Self {
+            stale_after_ms: DEFAULT_STALE_AFTER_MS,
+            agentless_stale: true,
+        }
+    }
+}
+
+/// The activity group of a workspace. Unknown idle time is never Recent, and Stale
+/// only through the agentless rule.
+pub(crate) fn activity_group(facts: &WorkspaceFacts, rule: ActivityRule) -> Option<ActivityGroup> {
     if facts.working || facts.waiting {
         return Some(ActivityGroup::Active);
     }
+    if rule.agentless_stale && !facts.has_agent_pane {
+        return Some(ActivityGroup::Stale);
+    }
     let idle = facts.idle_ms?;
-    if idle <= stale_after_ms {
+    if idle <= rule.stale_after_ms {
         Some(ActivityGroup::Recent)
     } else if !facts.background_active {
         Some(ActivityGroup::Stale)
@@ -252,7 +280,7 @@ pub(crate) fn activity_group(facts: &WorkspaceFacts, stale_after_ms: u64) -> Opt
 pub(crate) fn matches(
     facts: &WorkspaceFacts,
     filter: &WorkspaceFilter,
-    stale_after_ms: u64,
+    rule: ActivityRule,
 ) -> bool {
     if !filter
         .text
@@ -267,7 +295,7 @@ pub(crate) fn matches(
     }
     filter
         .activity
-        .is_none_or(|group| activity_group(facts, stale_after_ms) == Some(group))
+        .is_none_or(|group| activity_group(facts, rule) == Some(group))
 }
 
 /// Validates API search text: no control characters anywhere in the text as sent, at
@@ -333,6 +361,15 @@ mod tests {
 
     const HOUR: u64 = 60 * 60 * 1000;
     const DAY: u64 = 24 * HOUR;
+    /// The cutoff alone decides, as before `filter_agentless_stale`.
+    const TIME_ONLY: ActivityRule = ActivityRule {
+        stale_after_ms: DAY,
+        agentless_stale: false,
+    };
+    const AGENTLESS_STALE: ActivityRule = ActivityRule {
+        stale_after_ms: DAY,
+        agentless_stale: true,
+    };
 
     fn facts() -> WorkspaceFacts<'static> {
         WorkspaceFacts {
@@ -363,8 +400,8 @@ mod tests {
     fn empty_filter_matches_everything() {
         let filter = WorkspaceFilter::default();
         assert!(!filter.is_active());
-        assert!(matches(&WorkspaceFacts::default(), &filter, DAY));
-        assert!(matches(&facts(), &filter, DAY));
+        assert!(matches(&WorkspaceFacts::default(), &filter, TIME_ONLY));
+        assert!(matches(&facts(), &filter, TIME_ONLY));
     }
 
     #[test]
@@ -373,17 +410,23 @@ mod tests {
             text: TextQuery::new("  API  search "),
             ..WorkspaceFilter::default()
         };
-        assert!(matches(&facts(), &filter, DAY), "label + branch, any case");
+        assert!(
+            matches(&facts(), &filter, TIME_ONLY),
+            "label + branch, any case"
+        );
         filter.text = TextQuery::new("kelpie server");
-        assert!(matches(&facts(), &filter, DAY), "cwd + label");
+        assert!(matches(&facts(), &filter, TIME_ONLY), "cwd + label");
         filter.text = TextQuery::new("api missing");
-        assert!(!matches(&facts(), &filter, DAY), "every word must match");
+        assert!(
+            !matches(&facts(), &filter, TIME_ONLY),
+            "every word must match"
+        );
         filter.text = TextQuery::new("search");
         let no_branch = WorkspaceFacts {
             branch: None,
             ..facts()
         };
-        assert!(!matches(&no_branch, &filter, DAY));
+        assert!(!matches(&no_branch, &filter, TIME_ONLY));
     }
 
     #[test]
@@ -428,18 +471,18 @@ mod tests {
             agents: claude,
             ..WorkspaceFilter::default()
         };
-        assert!(!matches(&workspace, &only_claude, DAY));
+        assert!(!matches(&workspace, &only_claude, TIME_ONLY));
         let either = WorkspaceFilter {
             agents: claude_or_codex,
             ..WorkspaceFilter::default()
         };
-        assert!(matches(&workspace, &either, DAY));
+        assert!(matches(&workspace, &either, TIME_ONLY));
         let other = WorkspaceFilter {
             other_agents: true,
             ..WorkspaceFilter::default()
         };
-        assert!(matches(&workspace, &other, DAY));
-        assert!(!matches(&facts(), &other, DAY), "no agents, no match");
+        assert!(matches(&workspace, &other, TIME_ONLY));
+        assert!(!matches(&facts(), &other, TIME_ONLY), "no agents, no match");
     }
 
     #[test]
@@ -452,10 +495,95 @@ mod tests {
             idle_ms: Some(DAY + 1),
             ..facts()
         };
-        assert_eq!(activity_group(&at_cutoff, DAY), Some(ActivityGroup::Recent));
-        assert_eq!(activity_group(&past, DAY), Some(ActivityGroup::Stale));
-        assert!(matches(&past, &activity(ActivityGroup::Stale), DAY));
-        assert!(!matches(&past, &activity(ActivityGroup::Recent), DAY));
+        assert_eq!(
+            activity_group(&at_cutoff, TIME_ONLY),
+            Some(ActivityGroup::Recent)
+        );
+        assert_eq!(activity_group(&past, TIME_ONLY), Some(ActivityGroup::Stale));
+        assert!(matches(&past, &activity(ActivityGroup::Stale), TIME_ONLY));
+        assert!(!matches(&past, &activity(ActivityGroup::Recent), TIME_ONLY));
+    }
+
+    #[test]
+    fn a_quiet_space_without_an_agent_pane_is_stale_when_the_rule_is_on() {
+        let shell = facts();
+        assert_eq!(shell.idle_ms, Some(HOUR), "well inside the cutoff");
+        assert_eq!(
+            activity_group(&shell, AGENTLESS_STALE),
+            Some(ActivityGroup::Stale)
+        );
+        assert_eq!(
+            activity_group(&shell, TIME_ONLY),
+            Some(ActivityGroup::Recent)
+        );
+        let unstamped = WorkspaceFacts {
+            idle_ms: None,
+            ..facts()
+        };
+        assert_eq!(
+            activity_group(&unstamped, AGENTLESS_STALE),
+            Some(ActivityGroup::Stale),
+            "no stamp is needed to call an agentless space stale"
+        );
+        assert!(matches(
+            &shell,
+            &activity(ActivityGroup::Stale),
+            AGENTLESS_STALE
+        ));
+        assert!(!matches(
+            &shell,
+            &activity(ActivityGroup::Recent),
+            AGENTLESS_STALE
+        ));
+    }
+
+    #[test]
+    fn an_agent_pane_keeps_the_time_cutoff_when_the_rule_is_on() {
+        let idle_agent = facts().with_panes(
+            AgentStatus::Idle,
+            0,
+            [pane(AgentStatus::Idle, Some("claude"))],
+        );
+        assert_eq!(
+            activity_group(&idle_agent, AGENTLESS_STALE),
+            Some(ActivityGroup::Recent)
+        );
+        // A pane that is an agent terminal but not identified yet (a launch in
+        // progress) still counts as an agent pane.
+        let launching = facts().with_panes(AgentStatus::Idle, 0, [pane(AgentStatus::Idle, None)]);
+        assert!(launching.has_agent_pane);
+        assert_eq!(
+            activity_group(&launching, AGENTLESS_STALE),
+            Some(ActivityGroup::Recent)
+        );
+        let old_agent = WorkspaceFacts {
+            idle_ms: Some(DAY + 1),
+            ..facts()
+        }
+        .with_panes(
+            AgentStatus::Idle,
+            0,
+            [pane(AgentStatus::Idle, Some("claude"))],
+        );
+        assert_eq!(
+            activity_group(&old_agent, AGENTLESS_STALE),
+            Some(ActivityGroup::Stale)
+        );
+    }
+
+    #[test]
+    fn working_or_waiting_wins_over_the_agentless_rule() {
+        for workspace in [
+            facts().with_panes(AgentStatus::Working, 0, []),
+            facts().with_panes(AgentStatus::Blocked, 0, []),
+            facts().with_panes(AgentStatus::Idle, 1, []),
+        ] {
+            assert!(!workspace.has_agent_pane);
+            assert_eq!(
+                activity_group(&workspace, AGENTLESS_STALE),
+                Some(ActivityGroup::Active)
+            );
+        }
     }
 
     #[test]
@@ -464,13 +592,16 @@ mod tests {
             idle_ms: None,
             ..facts()
         };
-        assert_eq!(activity_group(&unknown, DAY), None);
+        assert_eq!(activity_group(&unknown, TIME_ONLY), None);
         let working = unknown.with_panes(
             AgentStatus::Idle,
             0,
             [pane(AgentStatus::Working, Some("claude"))],
         );
-        assert_eq!(activity_group(&working, DAY), Some(ActivityGroup::Active));
+        assert_eq!(
+            activity_group(&working, TIME_ONLY),
+            Some(ActivityGroup::Active)
+        );
     }
 
     #[test]
@@ -486,7 +617,10 @@ mod tests {
             old.with_panes(AgentStatus::Blocked, 0, []),
             old.with_panes(AgentStatus::Idle, 2, []),
         ] {
-            assert_eq!(activity_group(&workspace, DAY), Some(ActivityGroup::Active));
+            assert_eq!(
+                activity_group(&workspace, TIME_ONLY),
+                Some(ActivityGroup::Active)
+            );
         }
     }
 
@@ -506,7 +640,7 @@ mod tests {
             }],
         );
         assert!(busy.background_active);
-        assert_eq!(activity_group(&busy, DAY), None);
+        assert_eq!(activity_group(&busy, TIME_ONLY), None);
         let shell_jobs = old.with_panes(
             AgentStatus::Idle,
             0,
@@ -520,7 +654,10 @@ mod tests {
             !shell_jobs.background_active,
             "only agent panes report jobs"
         );
-        assert_eq!(activity_group(&shell_jobs, DAY), Some(ActivityGroup::Stale));
+        assert_eq!(
+            activity_group(&shell_jobs, TIME_ONLY),
+            Some(ActivityGroup::Stale)
+        );
     }
 
     #[test]
@@ -537,9 +674,9 @@ mod tests {
             other_agents: false,
             activity: Some(ActivityGroup::Recent),
         };
-        assert!(matches(&workspace, &filter, DAY));
+        assert!(matches(&workspace, &filter, TIME_ONLY));
         filter.activity = Some(ActivityGroup::Stale);
-        assert!(!matches(&workspace, &filter, DAY));
+        assert!(!matches(&workspace, &filter, TIME_ONLY));
     }
 
     #[test]

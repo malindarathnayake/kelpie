@@ -263,6 +263,7 @@ mod copy;
 mod delegation;
 mod endpoint_requests;
 mod endpoints;
+mod filter_settings;
 mod graphics;
 mod host_facts;
 mod input_conformance;

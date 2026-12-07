@@ -1142,7 +1142,8 @@ fn the_repaint_timer_wakes_when_a_space_crosses_the_filter_cutoff() {
     // filter must drop it from "recent" after 6 h.
     let mut projected = filter_snapshot();
     projected.workspaces = vec![ws(3, "docs-site", AgentStatus::Idle, 30 * HOUR)];
-    projected.agents.clear();
+    // An agent pane, so the cutoff (not the agentless rule) decides.
+    projected.agents = vec![agent(3, "claude", AgentStatus::Idle)];
     let mut state = shell_with(projected);
     state.config.filter_stale_after_ms = 36 * HOUR;
     open_filter(&mut state);
@@ -1159,6 +1160,70 @@ fn the_repaint_timer_wakes_when_a_space_crosses_the_filter_cutoff() {
     assert!(state.tick_sidebar_activity(due), "repaint at the cutoff");
     sidebar_text(&mut state);
     assert!(hit_ids(&state).is_empty(), "docs-site is stale now");
+}
+
+/// Two quiet spaces touched a minute ago: one runs an idle agent, one is a plain shell.
+fn agent_and_shell_snapshot() -> ClientShellSnapshot {
+    let mut projected = filter_snapshot();
+    projected.workspaces = vec![
+        ws(1, "with-agent", AgentStatus::Idle, MIN),
+        ws(2, "plain-shell", AgentStatus::Idle, MIN),
+    ];
+    projected.agents = vec![agent(1, "claude", AgentStatus::Idle)];
+    projected
+}
+
+#[test]
+fn a_space_without_an_agent_is_stale_at_once_and_recent_when_the_rule_is_off() {
+    let mut state = shell_with(agent_and_shell_snapshot());
+    assert!(state.config.filter_agentless_stale, "on by default");
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    sidebar_text(&mut state);
+    // The focused space stays as a dimmed row, so check what the filter hides.
+    let hidden = |state: &ClientShellState| {
+        let mut hidden = state
+            .sidebar_filter_hidden_ids_for_test()
+            .into_iter()
+            .collect::<Vec<_>>();
+        hidden.sort();
+        hidden
+    };
+    assert!(hit_ids(&state).contains(&"ws_2".to_string()));
+    assert!(!hidden(&state).contains(&"ws_2".to_string()));
+
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Recent));
+    sidebar_text(&mut state);
+    assert_eq!(hidden(&state), ["ws_2"], "the plain shell is not recent");
+
+    // Turning the rule off in settings rebuilds the cached view with no other change.
+    state.config.filter_agentless_stale = false;
+    sidebar_text(&mut state);
+    assert!(
+        hidden(&state).is_empty(),
+        "both were touched a minute ago, so both are recent by time alone"
+    );
+}
+
+#[test]
+fn an_agentless_space_sets_no_cutoff_wakeup() {
+    let mut projected = agent_and_shell_snapshot();
+    projected.workspaces.remove(0);
+    projected.agents.clear();
+    projected.focused_workspace_id = Some("ws_2".into());
+    let mut state = shell_with(projected);
+    sidebar_text(&mut state);
+    click_chip(&mut state, FilterChip::Activity(ActivityGroup::Stale));
+    sidebar_text(&mut state);
+    assert_eq!(state.sidebar_filter_valid_until_for_test(), None);
+
+    state.config.filter_agentless_stale = false;
+    sidebar_text(&mut state);
+    assert_eq!(
+        state.sidebar_filter_valid_until_for_test(),
+        Some(NOW_MS - MIN + 24 * HOUR + 1),
+        "by time alone it crosses the cutoff in a day"
+    );
 }
 
 #[test]

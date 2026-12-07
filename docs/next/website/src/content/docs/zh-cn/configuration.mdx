@@ -337,9 +337,12 @@ tab_bar_right_separator = " · "
 
 当前聚焦的空间即使不匹配也会保持可见并变暗。下一个/上一个工作区和导航模式只在可见空间之间移动；有多台机器时，下一个/上一个还会像侧边栏一样跳过已折叠的机器和 worktree 组。文本框获得焦点时会接收所有按键（包括导航模式的按键），粘贴的内容只作为搜索文本，不会作为文件或图片发送到窗格。该行无法显示时（移动布局、侧边栏已折叠或空间列表过短），焦点会还给窗格。Go To（`prefix+g`）按同样的规则匹配空间：每个词出现在名称、目录或分支中即可。过滤器仅存在于客户端，不会保存。
 
+没有代理窗格的安静空间（普通 shell，或代理已退出的空间）无论空闲多久都会立即归为 `stale`，因此 `recent` 只列出仍有代理的空间。设置 `filter_agentless_stale = false` 可只按阈值分组。这两项设置也在 settings › filter 中，在阈值一行按 `enter` 会依次切换 1h、4h、12h、24h、3d、7d 和 30d；其他值需在配置文件中设置。该规则只影响过滤器筛选片、`kelpie workspace list --activity` 和 `workspace.search`，不影响琥珀色的 stale 标记（`stale_after`）。
+
 ```toml
 [ui]
-filter_stale_after = "24h"   # recent 与 stale 的分界；1m 到 30d，超出范围会警告并使用 24h
+filter_stale_after = "24h"       # recent 与 stale 的分界；1m 到 30d，超出范围会警告并使用 24h
+filter_agentless_stale = true    # 没有代理窗格的安静空间立即归为 stale
 ```
 
 ### 外层终端窗口标题

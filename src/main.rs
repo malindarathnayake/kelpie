@@ -312,6 +312,10 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # stale after this idle time; before it, the workspace is recent.
 # filter_stale_after = "24h"
 
+# A quiet workspace with no agent pane counts as stale at once, whatever its
+# idle time. Set false to group by filter_stale_after alone.
+# filter_agentless_stale = true
+
 # Attention marker for rows waiting on you: full pulses for 5 s then stays a
 # steady red "!!"; basic and none show the steady marker only.
 # KELPIE_ANIMATIONS overrides this.

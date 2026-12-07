@@ -14,8 +14,8 @@ use super::text_editor::TextEditor;
 use super::*;
 use crate::detect::Agent;
 use crate::workspace_filter::{
-    self as filter, ActivityGroup, AgentSet, PaneAgentFact, TextQuery, WorkspaceFacts,
-    WorkspaceFilter,
+    self as filter, ActivityGroup, ActivityRule, AgentSet, PaneAgentFact, TextQuery,
+    WorkspaceFacts, WorkspaceFilter,
 };
 
 /// Rows the open filter adds above the space list: the search text, then the chips.
@@ -74,7 +74,7 @@ struct ViewKey {
 #[derive(Debug)]
 struct FilterView {
     generation: u64,
-    stale_after_ms: u64,
+    rule: ActivityRule,
     keys: Vec<ViewKey>,
     /// A space crosses the stale cutoff at this unix ms; rebuild then.
     valid_until_ms: Option<u64>,
@@ -387,7 +387,10 @@ impl ClientShellState {
             self.sidebar_filter.view = None;
             return;
         }
-        let stale_after_ms = self.config.filter_stale_after_ms;
+        let rule = ActivityRule {
+            stale_after_ms: self.config.filter_stale_after_ms,
+            agentless_stale: self.config.filter_agentless_stale,
+        };
         let generation = self.sidebar_filter.generation;
         let previous = self
             .sidebar_filter
@@ -396,7 +399,7 @@ impl ClientShellState {
             .map(|view| (view.generation, view.valid_until_ms));
         if self.sidebar_filter.view.as_ref().is_some_and(|view| {
             view.generation == generation
-                && view.stale_after_ms == stale_after_ms
+                && view.rule == rule
                 && view.valid_until_ms.is_none_or(|until| now_ms < until)
                 && self.filter_inputs_unchanged(&view.keys)
         }) {
@@ -421,7 +424,7 @@ impl ClientShellState {
         let filtering = workspace_filter.is_active();
         let mut view = FilterView {
             generation,
-            stale_after_ms,
+            rule,
             keys: Vec::new(),
             valid_until_ms: None,
             endpoints: HashMap::new(),
@@ -452,7 +455,7 @@ impl ClientShellState {
             build_endpoint_view(
                 snapshot,
                 &workspace_filter,
-                stale_after_ms,
+                rule,
                 now_ms,
                 **endpoint_id == self.active_endpoint_id,
                 &mut endpoint_view,
@@ -706,10 +709,31 @@ impl ClientShellState {
     }
 }
 
+#[cfg(test)]
+impl ClientShellState {
+    /// Ids the current filter hides, across every endpoint.
+    pub(super) fn sidebar_filter_hidden_ids_for_test(&self) -> HashSet<String> {
+        self.sidebar_filter
+            .view
+            .iter()
+            .flat_map(|view| view.endpoints.values())
+            .flat_map(|endpoint| endpoint.hidden.iter().cloned())
+            .collect()
+    }
+
+    /// When the cached view next needs a rebuild for a cutoff crossing.
+    pub(super) fn sidebar_filter_valid_until_for_test(&self) -> Option<u64> {
+        self.sidebar_filter
+            .view
+            .as_ref()
+            .and_then(|view| view.valid_until_ms)
+    }
+}
+
 fn build_endpoint_view(
     snapshot: &ClientShellSnapshot,
     workspace_filter: &WorkspaceFilter,
-    stale_after_ms: u64,
+    rule: ActivityRule,
     now_ms: u64,
     active_endpoint: bool,
     endpoint_view: &mut EndpointFilterView,
@@ -755,9 +779,10 @@ fn build_endpoint_view(
             );
             view.present_agents.extend(facts.agents);
             view.present_other |= facts.has_other_agent;
-            if watch_cutoff {
+            // A space the agentless rule already calls stale has no cutoff to cross.
+            if watch_cutoff && (facts.has_agent_pane || !rule.agentless_stale) {
                 if let Some(last) = workspace.last_activity_ms {
-                    let boundary = last.saturating_add(stale_after_ms).saturating_add(1);
+                    let boundary = last.saturating_add(rule.stale_after_ms).saturating_add(1);
                     if boundary > now_ms {
                         view.valid_until_ms = Some(
                             view.valid_until_ms
@@ -766,7 +791,7 @@ fn build_endpoint_view(
                     }
                 }
             }
-            filter::matches(&facts, workspace_filter, stale_after_ms)
+            filter::matches(&facts, workspace_filter, rule)
         })
         .collect::<Vec<_>>();
     if !workspace_filter.is_active() {

@@ -4569,12 +4569,12 @@
             },
             {
               "const": "recent",
-              "description": "Not active and idle no longer than `stale_after_ms`.",
+              "description": "Not active and idle no longer than `stale_after_ms`. With `agentless_stale`,\nonly workspaces that hold an agent pane.",
               "type": "string"
             },
             {
               "const": "stale",
-              "description": "Not active, idle longer than `stale_after_ms` and no background jobs.",
+              "description": "Not active, idle longer than `stale_after_ms` and no background jobs. With\n`agentless_stale`, also every quiet workspace without an agent pane.",
               "type": "string"
             }
           ]
@@ -4736,6 +4736,13 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "agentless_stale": {
+              "description": "Whether a quiet workspace without an agent pane is stale whatever its idle\ntime. `false` lets `stale_after_ms` alone decide. Default: true.",
+              "type": [
+                "boolean",
+                "null"
               ]
             },
             "agents": {

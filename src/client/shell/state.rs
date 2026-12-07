@@ -68,6 +68,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) stale_after_ms: u64,
     /// Fork: idle cutoff between the sidebar filter's recent and stale chips.
     pub(super) filter_stale_after_ms: u64,
+    /// Fork: `[ui] filter_agentless_stale`.
+    pub(super) filter_agentless_stale: bool,
     /// Fork (Q1): `[ui] animations` after the `KELPIE_ANIMATIONS` override.
     pub(super) animations: crate::config::AnimationsConfig,
     pub(super) mouse_capture: bool,
@@ -446,6 +448,16 @@ pub(super) enum ClientSettingsSection {
     Usage,
     /// Fork: system meter figures of the active endpoint, with its switches.
     System,
+    /// Fork: sidebar filter grouping: `[ui] filter_agentless_stale` and
+    /// `filter_stale_after`.
+    Filter,
+}
+
+/// Fork: the values the Settings filter section shows, refreshed after each save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FilterSettings {
+    pub(super) agentless_stale: bool,
+    pub(super) stale_after_ms: u64,
 }
 
 impl ClientSettingsSection {
@@ -460,6 +472,7 @@ impl ClientSettingsSection {
         Self::Host,
         Self::Usage,
         Self::System,
+        Self::Filter,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -474,6 +487,7 @@ impl ClientSettingsSection {
             Self::Host => "host",
             Self::Usage => "usage",
             Self::System => "system",
+            Self::Filter => "filter",
         }
     }
 }
@@ -501,6 +515,8 @@ pub(super) struct ClientSettingsOverlay {
     pub(super) usage: Box<super::usage_panel::UsagePanelState>,
     /// Fork: the System section's view, refreshed at compose while it is open.
     pub(super) system: Box<super::system_panel::SystemPanelState>,
+    /// Fork: the Filter section's values.
+    pub(super) filter: FilterSettings,
 }
 
 #[derive(Debug)]

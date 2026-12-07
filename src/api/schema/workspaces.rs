@@ -79,6 +79,10 @@ pub struct WorkspaceSearchParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 60_000, max = 2_592_000_000_u64))]
     pub stale_after_ms: Option<u64>,
+    /// Whether a quiet workspace without an agent pane is stale whatever its idle
+    /// time. `false` lets `stale_after_ms` alone decide. Default: true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agentless_stale: Option<bool>,
 }
 
 /// Activity group for `workspace.search`.
@@ -87,9 +91,11 @@ pub struct WorkspaceSearchParams {
 pub enum WorkspaceActivityFilter {
     /// An agent is working, blocked or has an open question.
     Active,
-    /// Not active and idle no longer than `stale_after_ms`.
+    /// Not active and idle no longer than `stale_after_ms`. With `agentless_stale`,
+    /// only workspaces that hold an agent pane.
     Recent,
-    /// Not active, idle longer than `stale_after_ms` and no background jobs.
+    /// Not active, idle longer than `stale_after_ms` and no background jobs. With
+    /// `agentless_stale`, also every quiet workspace without an agent pane.
     Stale,
 }
 

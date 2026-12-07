@@ -171,7 +171,7 @@ kelpie workspace list --agent claude --agent other --activity stale --stale-afte
 kelpie workspace list --search "billing api"
 ```
 
-`--agent` 可重复使用，接受内置代理名称或 `other`。`--activity` 接受 `active`、`recent` 或 `stale`；`--stale-after` 设置 recent 与 stale 的分界（默认为 `ui.filter_stale_after`，1m 到 30d）。`--search` 将每个词与工作区名称、新窗格目录和 git 分支进行匹配。各筛选条件以 AND 组合，输出保持 `workspace list` 的 JSON 结构。结果为空时退出码为 0，并向 stderr 输出 `no workspaces match`；比此客户端旧的服务器会报告不支持筛选，并给出针对该命令所连接的机器或会话的重启指引。
+`--agent` 可重复使用，接受内置代理名称或 `other`。`--activity` 接受 `active`、`recent` 或 `stale`；`--stale-after` 设置 recent 与 stale 的分界（默认为 `ui.filter_stale_after`，1m 到 30d）。除非 `ui.filter_agentless_stale = false`，没有代理窗格的安静工作区无论空闲多久都归为 `stale`。`--search` 将每个词与工作区名称、新窗格目录和 git 分支进行匹配。各筛选条件以 AND 组合，输出保持 `workspace list` 的 JSON 结构。结果为空时退出码为 0，并向 stderr 输出 `no workspaces match`；比此客户端旧的服务器会报告不支持筛选，并给出针对该命令所连接的机器或会话的重启指引。
 
 工作区是顶层项目或工作上下文。创建工作区也会创建第一个标签页和根窗格。JSON 响应中的 `.result.workspace.workspace_id`、`.result.tab.tab_id` 和 `.result.root_pane.pane_id` 是对应 ID。
 

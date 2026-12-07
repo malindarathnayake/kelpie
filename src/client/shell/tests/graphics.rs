@@ -325,6 +325,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             handover_keys: None,
             usage: Default::default(),
             system: Default::default(),
+            filter: Default::default(),
         }),
     ];
     for overlay in overlays {

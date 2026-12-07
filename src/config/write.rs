@@ -14,6 +14,44 @@ pub(crate) enum ConfigEdit<'a> {
     System(bool),
     /// Fork: `[system] public_ip` from Settings -> system.
     SystemPublicIp(bool),
+    /// Fork: `[ui] filter_agentless_stale` from Settings -> filter.
+    FilterAgentlessStale(bool),
+    /// Fork: `[ui] filter_stale_after` from Settings -> filter, one of
+    /// [`FILTER_STALE_AFTER_PRESETS`].
+    FilterStaleAfter(&'static str),
+}
+
+/// Cutoffs the Settings filter section steps through, shortest first. Any other
+/// value in the 1m to 30d range is set in the config file.
+pub(crate) const FILTER_STALE_AFTER_PRESETS: [&str; 7] =
+    ["1h", "4h", "12h", "24h", "3d", "7d", "30d"];
+
+/// The preset after `current_ms`, wrapping to the shortest past the longest.
+pub(crate) fn next_filter_stale_after_preset(current_ms: u64) -> &'static str {
+    FILTER_STALE_AFTER_PRESETS
+        .into_iter()
+        .find(|preset| {
+            super::StaleAfterConfig::parse(preset)
+                .is_some_and(|value| value.as_millis() > current_ms)
+        })
+        .unwrap_or(FILTER_STALE_AFTER_PRESETS[0])
+}
+
+/// A cutoff in the config file's own duration syntax: the preset's own spelling,
+/// otherwise the largest unit that divides it.
+pub(crate) fn format_filter_stale_after(ms: u64) -> String {
+    if let Some(preset) = FILTER_STALE_AFTER_PRESETS.into_iter().find(|preset| {
+        super::StaleAfterConfig::parse(preset).is_some_and(|value| value.as_millis() == ms)
+    }) {
+        return preset.to_owned();
+    }
+    let secs = ms / 1000;
+    match secs {
+        secs if secs >= 86_400 && secs % 86_400 == 0 => format!("{}d", secs / 86_400),
+        secs if secs >= 3_600 && secs % 3_600 == 0 => format!("{}h", secs / 3_600),
+        secs if secs >= 60 && secs % 60 == 0 => format!("{}m", secs / 60),
+        secs => format!("{secs}s"),
+    }
 }
 
 /// Server-start switches the Settings access section can flip. Each takes effect the
@@ -108,6 +146,7 @@ impl ConfigEdit<'_> {
             Self::Access(_, _) => "access setting",
             Self::Usage(_) => "usage setting",
             Self::System(_) | Self::SystemPublicIp(_) => "system meter setting",
+            Self::FilterAgentlessStale(_) | Self::FilterStaleAfter(_) => "sidebar filter setting",
         }
     }
 
@@ -162,6 +201,15 @@ impl ConfigEdit<'_> {
             Self::SystemPublicIp(enabled) => {
                 super::upsert_section_bool(content, "system", "public_ip", enabled)
             }
+            Self::FilterAgentlessStale(enabled) => {
+                super::upsert_section_bool(content, "ui", "filter_agentless_stale", enabled)
+            }
+            Self::FilterStaleAfter(preset) => super::upsert_section_value(
+                content,
+                "ui",
+                "filter_stale_after",
+                &format!("\"{preset}\""),
+            ),
         }
     }
 }
@@ -182,6 +230,8 @@ impl ConfigEdit<'_> {
             }
             Self::StatusIndicators(style) => ("ui", "status_indicators", style.as_str().into()),
             Self::AgentGlyphs(mode) => ("ui.sidebar", "agent_glyphs", mode.as_str().into()),
+            Self::FilterAgentlessStale(enabled) => ("ui", "filter_agentless_stale", enabled.into()),
+            Self::FilterStaleAfter(preset) => ("ui", "filter_stale_after", preset.into()),
             _ => return None,
         };
         Some((section, key, value))
@@ -376,6 +426,71 @@ pub(crate) fn write_edit(edit: ConfigEdit<'_>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cutoff_steps_to_the_next_longer_preset_and_wraps() {
+        const MIN: u64 = 60 * 1000;
+        const HOUR: u64 = 60 * MIN;
+        for (current, next) in [
+            (MIN, "1h"),
+            (HOUR, "4h"),
+            (90 * MIN, "4h"),
+            (24 * HOUR, "3d"),
+            (36 * HOUR, "3d"),
+            (7 * 24 * HOUR, "30d"),
+            (30 * 24 * HOUR, "1h"),
+        ] {
+            assert_eq!(next_filter_stale_after_preset(current), next, "{current}");
+        }
+        for preset in FILTER_STALE_AFTER_PRESETS {
+            let ms = crate::config::StaleAfterConfig::parse(preset)
+                .expect("a preset parses")
+                .as_millis();
+            assert_eq!(format_filter_stale_after(ms), preset);
+        }
+        assert_eq!(format_filter_stale_after(90 * MIN), "90m");
+        assert_eq!(format_filter_stale_after(36 * HOUR), "36h");
+        assert_eq!(format_filter_stale_after(2 * 24 * HOUR), "2d");
+        assert_eq!(format_filter_stale_after(90 * 1000), "90s");
+    }
+
+    #[test]
+    fn filter_edits_write_the_ui_keys_and_keep_the_rest() {
+        let original = "# note
+[ui]
+sidebar_width = 31
+
+[theme]
+name = \"nord\"
+";
+        let off = ConfigEdit::FilterAgentlessStale(false).apply(original);
+        assert_eq!(
+            parsed_value(&off, "ui", "filter_agentless_stale"),
+            Some(false.into())
+        );
+        let stepped = ConfigEdit::FilterStaleAfter("7d").apply(&off);
+        assert_eq!(
+            parsed_value(&stepped, "ui", "filter_stale_after"),
+            Some("7d".into())
+        );
+        assert_eq!(
+            parsed_value(&stepped, "ui", "filter_agentless_stale"),
+            Some(false.into()),
+            "the second edit keeps the first"
+        );
+        assert_eq!(
+            parsed_value(&stepped, "ui", "sidebar_width"),
+            Some(31.into())
+        );
+        assert_eq!(parsed_value(&stepped, "theme", "name"), Some("nord".into()));
+        assert!(
+            stepped.starts_with(
+                "# note
+"
+            ),
+            "{stepped}"
+        );
+    }
 
     #[test]
     fn a_switch_inside_a_multiline_string_is_not_saved_as_the_switch() {

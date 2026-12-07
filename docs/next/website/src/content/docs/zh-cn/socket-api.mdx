@@ -109,7 +109,7 @@ kelpie pane read w1:p2 --source recent --lines 50
 
 `agent.wait` 由服务器拥有并由事件驱动。它会固定到已解析的窗格占用者,因此替换后的智能体不能满足该等待。`agent.prompt` 接受可选的 `wait` 对象,其中包含 `until` 和 `timeout_ms`;这样可在一个请求中提交提示并开始等待,避免两个独立调用之间的竞态。如果解析出的智能体已经是 `blocked`,`agent.prompt` 不会发送输入或开始等待,而是返回 `agent_blocked`。
 
-`workspace.search` 按列表顺序返回与所有给定字段都匹配的 `workspace.list` 条目。省略的字段不参与筛选，因此 `{}` 返回整个列表。`text`（1–256 字节，不含控制字符，去掉零宽字符和双向控制字符后至少保留一个词）将每个不区分大小写的词与工作区名称、新窗格目录和 git 分支进行匹配。目录取自服务器上该工作区的活动标签页；TUI 侧边栏过滤器匹配的是其客户端当前显示的标签页，因此各客户端显示不同标签页时结果可能不同。`agents`（最多 16 个）接受 `claude`、`codex` 等内置代理标签，以及代表其他任意代理的 `other`；只要有窗格运行其中之一，该工作区即匹配。`activity` 为 `active`、`recent` 或 `stale`，recent 与 stale 的分界由 `stale_after_ms` 决定（60000–2592000000，默认 86400000）。超出范围的值返回 `invalid_request`。早于此方法的服务器会以指明未知变体的 `invalid_request` 拒绝请求。
+`workspace.search` 按列表顺序返回与所有给定字段都匹配的 `workspace.list` 条目。省略的字段不参与筛选，因此 `{}` 返回整个列表。`text`（1–256 字节，不含控制字符，去掉零宽字符和双向控制字符后至少保留一个词）将每个不区分大小写的词与工作区名称、新窗格目录和 git 分支进行匹配。目录取自服务器上该工作区的活动标签页；TUI 侧边栏过滤器匹配的是其客户端当前显示的标签页，因此各客户端显示不同标签页时结果可能不同。`agents`（最多 16 个）接受 `claude`、`codex` 等内置代理标签，以及代表其他任意代理的 `other`；只要有窗格运行其中之一，该工作区即匹配。`activity` 为 `active`、`recent` 或 `stale`，recent 与 stale 的分界由 `stale_after_ms` 决定（60000–2592000000，默认 86400000）。`agentless_stale`（默认 `true`）会把没有代理窗格的安静工作区无论空闲多久都归为 `stale`；设为 `false` 则只由阈值决定。超出范围的值返回 `invalid_request`。早于此方法的服务器会以指明未知变体的 `invalid_request` 拒绝请求。
 
 ```json
 {"id":"1","method":"workspace.search","params":{"agents":["claude"],"activity":"stale","stale_after_ms":604800000}}

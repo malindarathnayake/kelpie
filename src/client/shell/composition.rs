@@ -194,6 +194,7 @@ impl ClientShellState {
         self.sync_settings_usage(usage_now_ms);
         self.refresh_sidebar_filter(usage_now_ms);
         self.sync_settings_system();
+        self.sync_settings_filter();
         if self.last_composed_size != Some((cols, rows)) && self.mode == ClientShellMode::Navigate {
             self.reveal_navigation_workspace = true;
             self.reveal_mobile_workspace = true;

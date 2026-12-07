@@ -184,7 +184,7 @@ kelpie workspace list --agent claude --agent other --activity stale --stale-afte
 kelpie workspace list --search "billing api"
 ```
 
-`--agent` is repeatable and takes a built-in agent name or `other`. `--activity` takes `active`, `recent` or `stale`; `--stale-after` sets the recent/stale cutoff (default `ui.filter_stale_after`, 1m to 30d). `--search` matches every word against the workspace name, new-pane directory and git branch. Filters combine with AND, and the output keeps the `workspace list` JSON shape. An empty result exits 0 and prints `no workspaces match` to stderr; a server older than this client reports that it does not support filters, with restart guidance for the machine or session the command reached.
+`--agent` is repeatable and takes a built-in agent name or `other`. `--activity` takes `active`, `recent` or `stale`; `--stale-after` sets the recent/stale cutoff (default `ui.filter_stale_after`, 1m to 30d). A quiet workspace with no agent pane is `stale` whatever its idle time, unless `ui.filter_agentless_stale = false`. `--search` matches every word against the workspace name, new-pane directory and git branch. Filters combine with AND, and the output keeps the `workspace list` JSON shape. An empty result exits 0 and prints `no workspaces match` to stderr; a server older than this client reports that it does not support filters, with restart guidance for the machine or session the command reached.
 
 A workspace is a top-level project or work context. Creating one also creates its first tab and root pane. The JSON response exposes their IDs as `.result.workspace.workspace_id`, `.result.tab.tab_id`, and `.result.root_pane.pane_id`.
 

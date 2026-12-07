@@ -113,6 +113,7 @@ mod tests {
             handover_keys: None,
             usage: Default::default(),
             system: Default::default(),
+            filter: Default::default(),
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
         let rendered = super::super::settings_overlay::render_settings_overlay(

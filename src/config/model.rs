@@ -1064,6 +1064,10 @@ pub struct UiConfig {
     /// Separate from `stale_after`, which drives the amber badge. Default: "24h".
     #[serde(deserialize_with = "super::attention::deserialize_filter_stale_after")]
     pub filter_stale_after: super::StaleAfterConfig,
+    /// Fork: the sidebar filter's activity chips count a quiet workspace without an
+    /// agent pane as stale whatever its idle time. Off: only `filter_stale_after`
+    /// decides. Default: true.
+    pub filter_agentless_stale: bool,
     /// Fork: attention marker motion: full (5 s pulse, then steady), basic or none (steady
     /// marker only). KELPIE_ANIMATIONS overrides it. Default: full.
     pub animations: super::AnimationsConfig,
@@ -1644,6 +1648,7 @@ impl Default for UiConfig {
             confirm_close: true,
             stale_after: super::StaleAfterConfig::default(),
             filter_stale_after: super::StaleAfterConfig::FILTER_DEFAULT,
+            filter_agentless_stale: true,
             animations: super::AnimationsConfig::default(),
             prompt_new_tab_name: true,
             prompt_new_workspace_name: false,

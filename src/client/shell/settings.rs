@@ -63,7 +63,54 @@ impl ClientShellState {
             handover_keys: super::delegate::handover_keys(&self.config.keybinds),
             usage: Default::default(),
             system: Default::default(),
+            filter: self.filter_settings(),
         }));
+    }
+
+    pub(super) fn filter_settings(&self) -> FilterSettings {
+        FilterSettings {
+            agentless_stale: self.config.filter_agentless_stale,
+            stale_after_ms: self.config.filter_stale_after_ms,
+        }
+    }
+
+    /// Settings -> filter: row 0 flips the agentless rule, row 1 steps the cutoff
+    /// to the next preset.
+    fn apply_filter_setting(&mut self, row: usize, outcome: &mut ClientShellInput) {
+        let current = self.filter_settings();
+        // The reload inside the save reads the global config path; record the one
+        // value just written so the section and the sidebar use it even before the
+        // reload lands. The other value keeps whatever the reload read.
+        match row {
+            0 => {
+                let enabled = !current.agentless_stale;
+                let edit = crate::config::ConfigEdit::FilterAgentlessStale(enabled);
+                if self.save_settings_edit(edit, outcome) {
+                    self.config.filter_agentless_stale = enabled;
+                }
+            }
+            1 => {
+                let preset = crate::config::next_filter_stale_after_preset(current.stale_after_ms);
+                let Some(value) = crate::config::StaleAfterConfig::parse(preset) else {
+                    return;
+                };
+                let edit = crate::config::ConfigEdit::FilterStaleAfter(preset);
+                if self.save_settings_edit(edit, outcome) {
+                    self.config.filter_stale_after_ms = value.as_millis();
+                }
+            }
+            _ => return,
+        }
+        self.sync_settings_filter();
+    }
+
+    /// Copies the current filter settings into the open settings overlay, so the
+    /// section follows a live config reload as well as its own saves.
+    pub(super) fn sync_settings_filter(&mut self) {
+        let current = self.filter_settings();
+        if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+            settings.filter = current;
+        }
     }
 
     /// Theme picker: the settings theme list on its own, grouped dark then light.
@@ -86,7 +133,8 @@ impl ClientShellState {
             | ClientSettingsSection::Access
             | ClientSettingsSection::Host
             | ClientSettingsSection::Usage
-            | ClientSettingsSection::System => 0,
+            | ClientSettingsSection::System
+            | ClientSettingsSection::Filter => 0,
         }
     }
 
@@ -122,6 +170,9 @@ impl ClientShellState {
         if section == ClientSettingsSection::System {
             self.sync_settings_system();
         }
+        if section == ClientSettingsSection::Filter {
+            self.sync_settings_filter();
+        }
         outcome.repaint = true;
     }
 
@@ -149,7 +200,7 @@ impl ClientShellState {
                 ClientSettingsSection::Integrations => settings.integrations.len(),
                 ClientSettingsSection::Access => crate::config::AccessSetting::SHOWN.len(),
                 ClientSettingsSection::Host | ClientSettingsSection::Usage => 0,
-                ClientSettingsSection::System => 2,
+                ClientSettingsSection::System | ClientSettingsSection::Filter => 2,
             },
             _ => 0,
         }
@@ -341,6 +392,7 @@ impl ClientShellState {
                 };
                 self.toggle_system(selected, outcome);
             }
+            ClientSettingsSection::Filter => self.apply_filter_setting(selected, outcome),
         }
     }
 

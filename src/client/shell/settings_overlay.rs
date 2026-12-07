@@ -360,6 +360,53 @@ pub(super) fn render_settings_overlay(
                 palette,
             );
         }
+        ClientSettingsSection::Filter => {
+            let rows = [
+                format!(
+                    "no agent means stale  {}",
+                    if settings.filter.agentless_stale {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ),
+                format!(
+                    "stale after  {}",
+                    crate::config::format_filter_stale_after(settings.filter.stale_after_ms)
+                ),
+            ];
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            render_choice_section(
+                buffer,
+                content,
+                "sidebar filter",
+                "how the active, recent and stale chips group quiet spaces",
+                &rows,
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+            let notes = [
+                format!(
+                    "enter steps the cutoff: {}",
+                    crate::config::FILTER_STALE_AFTER_PRESETS.join(" ")
+                ),
+                "other values: [ui] filter_stale_after in the config file".to_owned(),
+            ];
+            for (offset, note) in (6u16..).zip(&notes) {
+                let y = content.y.saturating_add(offset);
+                if y < content.bottom() {
+                    put_text(
+                        buffer,
+                        content.x,
+                        y,
+                        content.width,
+                        note,
+                        Style::default().fg(palette.overlay1).bg(palette.panel_bg),
+                    );
+                }
+            }
+        }
         ClientSettingsSection::Host | ClientSettingsSection::Usage => {}
     }
 
@@ -371,7 +418,8 @@ pub(super) fn render_settings_overlay(
         ClientSettingsSection::Integrations => installable,
         ClientSettingsSection::Host
         | ClientSettingsSection::Usage
-        | ClientSettingsSection::System => false,
+        | ClientSettingsSection::System
+        | ClientSettingsSection::Filter => false,
         _ => true,
     };
     let labels = if show_primary { vec![10, 12] } else { vec![12] };
@@ -425,6 +473,8 @@ pub(super) fn render_settings_overlay(
                 " ↑↓ select  ↵ toggle  pgup/pgdn scroll  tab section"
             } else if settings.section == ClientSettingsSection::System {
                 " pgup/pgdn scroll  tab section"
+            } else if settings.section == ClientSettingsSection::Filter {
+                " ↑↓ select  ↵ change  tab section"
             } else {
                 " ↑↓ select  tab section"
             },

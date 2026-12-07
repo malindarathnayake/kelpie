@@ -57,6 +57,10 @@ impl App {
                 ),
             );
         }
+        let rule = filter::ActivityRule {
+            stale_after_ms,
+            agentless_stale: params.agentless_stale.unwrap_or(true),
+        };
         let workspace_filter = filter::WorkspaceFilter {
             text: text.map(filter::TextQuery::new).unwrap_or_default(),
             agents,
@@ -122,7 +126,7 @@ impl App {
                     ..filter::WorkspaceFacts::default()
                 }
                 .with_panes(agent_status, open_questions, panes);
-                filter::matches(&facts, &workspace_filter, stale_after_ms)
+                filter::matches(&facts, &workspace_filter, rule)
                     .then(|| self.workspace_info(ws_idx))
             })
             .collect::<Vec<_>>();
@@ -1424,6 +1428,58 @@ mod tests {
                 serde_json::json!({"text": "billing", "agents": ["claude"]})
             ),
             billing
+        );
+    }
+
+    #[test]
+    fn workspace_search_counts_a_space_without_an_agent_as_stale_unless_told_otherwise() {
+        let mut app = search_app();
+        app.state.ensure_test_terminals();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0]
+            .pane_state(pane_id)
+            .unwrap()
+            .attached_terminal_id
+            .clone();
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_detected_state(
+                Some(crate::detect::Agent::Claude),
+                crate::detect::AgentState::Idle,
+            );
+        let agentless = Ok(vec!["telemetry".to_owned(), "API docs".to_owned()]);
+        assert_eq!(
+            search(&mut app, serde_json::json!({"activity": "stale"})),
+            agentless,
+            "the default"
+        );
+        assert_eq!(
+            search(
+                &mut app,
+                serde_json::json!({"activity": "stale", "agentless_stale": true})
+            ),
+            agentless
+        );
+        // By time alone nothing in a fresh app is past the cutoff.
+        assert_eq!(
+            search(
+                &mut app,
+                serde_json::json!({"activity": "stale", "agentless_stale": false})
+            ),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            search(
+                &mut app,
+                serde_json::json!({"activity": "recent", "agentless_stale": true})
+            )
+            .map(|labels| labels
+                .iter()
+                .any(|label| label == "telemetry" || label == "API docs")),
+            Ok(false),
+            "an agentless space is never recent while the rule is on"
         );
     }
 
