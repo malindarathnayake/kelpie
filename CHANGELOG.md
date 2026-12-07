@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.8] - 2026-12-07
+
+### Changed
+- The `recent` chip in the sidebar now also lists working, blocked and asking spaces, and draws its rows by activity: active spaces first, then the most recently active first. Next and previous workspace follow that order. The icon-only sidebar keeps the sidebar order. `kelpie workspace list --activity recent` and `workspace.search` are unchanged.
+
 ## [0.3.7] - 2026-12-06
 
 ### Changed
