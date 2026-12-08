@@ -353,14 +353,37 @@ impl App {
         }
         // One transition per check bounds disk writes and process shutdown latency.
         for id in candidates {
-            if self.agent_sleep_after_hours == 0 {
-                // Sleep was turned off while an identity check was in flight.
+            let still_due = self.state.terminals.get(&id).is_some_and(|terminal| {
+                terminal
+                    .idle_clock
+                    .due(self.agent_sleep_after_hours, now_ms)
+            });
+            if !still_due {
+                // The setting was turned off or lengthened while an identity
+                // check was in flight; the earlier clearance no longer applies.
                 changed |= self.cancel_agent_sleep_check(&id);
                 continue;
             }
             if self.sleep_idle_agent(&id, now_ms) {
                 changed = true;
                 break;
+            }
+            let abandoned = self.codex_sleep_probe.is_none()
+                && self.state.terminals.get(&id).is_some_and(|terminal| {
+                    matches!(
+                        terminal.sleep_phase,
+                        Some(SleepPhase::Checking {
+                            session: Some(_),
+                            cancelled: false,
+                            ..
+                        })
+                    )
+                });
+            if abandoned {
+                // The verified check could not continue and nothing will report
+                // back, so release it now instead of holding input until timeout.
+                changed |= self.cancel_agent_sleep_check(&id);
+                continue;
             }
             if self.codex_sleep_probe.is_some()
                 || self

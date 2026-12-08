@@ -132,18 +132,51 @@ fn read_small(path: &Path) -> Option<String> {
         .flatten()
 }
 
-fn configured_mcp_commands(cwd: &Path) -> Vec<McpCommand> {
+/// Which agents' MCP configuration may vouch for a helper process. An agent's
+/// helpers are recognized from its own configuration, never from another agent's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct McpSources {
+    claude: bool,
+    codex: bool,
+}
+
+impl McpSources {
+    fn for_agent(agent: crate::detect::Agent) -> Self {
+        match agent {
+            crate::detect::Agent::Claude => Self {
+                claude: true,
+                codex: false,
+            },
+            crate::detect::Agent::Codex => Self {
+                claude: false,
+                codex: true,
+            },
+            _ => Self {
+                claude: true,
+                codex: true,
+            },
+        }
+    }
+}
+
+fn configured_mcp_commands(cwd: &Path, sources: McpSources) -> Vec<McpCommand> {
     // Windows normally has no HOME; the shared lookup falls back to the user profile.
     let Ok(home) = crate::integration::home_dir() else {
         return Vec::new();
     };
     let codex_home = crate::integration::codex_dir().unwrap_or_else(|_| home.join(".codex"));
-    mcp_commands_from(&home, &codex_home, cwd)
+    mcp_commands_from(&home, &codex_home, cwd, sources)
 }
 
-fn mcp_commands_from(home: &Path, codex_home: &Path, cwd: &Path) -> Vec<McpCommand> {
+fn mcp_commands_from(
+    home: &Path,
+    codex_home: &Path,
+    cwd: &Path,
+    sources: McpSources,
+) -> Vec<McpCommand> {
     let mut out = Vec::new();
-    for path in [home.join(".claude.json"), cwd.join(".mcp.json")] {
+    let claude_files = [home.join(".claude.json"), cwd.join(".mcp.json")];
+    for path in claude_files.into_iter().filter(|_| sources.claude) {
         if let Some(value) =
             read_small(&path).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         {
@@ -157,10 +190,11 @@ fn mcp_commands_from(home: &Path, codex_home: &Path, cwd: &Path) -> Vec<McpComma
             }
         }
     }
-    for path in [
+    let codex_files = [
         codex_home.join("config.toml"),
         cwd.join(".codex/config.toml"),
-    ] {
+    ];
+    for path in codex_files.into_iter().filter(|_| sources.codex) {
         if let Some(value) = read_small(&path).and_then(|s| toml::from_str::<toml::Value>(&s).ok())
         {
             if let Some(servers) = value.get("mcp_servers").and_then(toml::Value::as_table) {
@@ -491,9 +525,10 @@ fn recognized_helper(
     commands: &[McpCommand],
     agent_pid: u32,
 ) -> bool {
-    if commands
-        .iter()
-        .any(|c| command_matches(&process.argv, &c.argv))
+    if descends_from(process, tree, agent_pid)
+        && commands
+            .iter()
+            .any(|c| command_matches(&process.argv, &c.argv))
     {
         return true;
     }
@@ -514,6 +549,39 @@ fn recognized_helper(
         && process.argv.iter().any(|a| a.starts_with("--type="))
     {
         return parent(process, tree).is_some_and(|p| automation_browser(p, tree, commands));
+    }
+    false
+}
+
+/// Without a validated registration the native idle check cannot run, and a
+/// daemon-backed conversation must not be released on screen state alone.
+fn required_codex_backend(
+    needed: bool,
+    registered: impl FnOnce() -> Option<super::codex_sleep::Backend>,
+) -> Option<Option<super::codex_sleep::Backend>> {
+    if needed {
+        Some(Some(registered()?))
+    } else {
+        Some(None)
+    }
+}
+
+/// A configured command only vouches for a process the agent started. The same
+/// command run by hand from the pane's shell is the user's job, not a helper.
+fn descends_from(
+    process: &crate::platform::OwnedProcess,
+    tree: &[crate::platform::OwnedProcess],
+    ancestor: u32,
+) -> bool {
+    let mut current = process.parent_pid;
+    for _ in 0..tree.len() {
+        if current == ancestor {
+            return true;
+        }
+        match tree.iter().find(|p| p.pid == current) {
+            Some(next) => current = next.parent_pid,
+            None => return false,
+        }
     }
     false
 }
@@ -719,17 +787,11 @@ pub(super) fn owned_idle_processes(
     if agent != expected {
         return None;
     }
-    let commands = configured_mcp_commands(cwd);
+    let commands = configured_mcp_commands(cwd, McpSources::for_agent(expected));
     let tree = crate::platform::owned_process_tree(shell_pid)?;
-    let backend = if expected == crate::detect::Agent::Codex
-        && codex_needs_registered_backend(&tree, agent_pid)?
-    {
-        // Without a validated registration the native idle check cannot run, and
-        // a daemon-backed conversation must not be released on screen state alone.
-        Some(registered_codex_backend()?)
-    } else {
-        None
-    };
+    let needs_backend = expected == crate::detect::Agent::Codex
+        && codex_needs_registered_backend(&tree, agent_pid)?;
+    let backend = required_codex_backend(needs_backend, registered_codex_backend)?;
     let registered_protection = current_shared_protection(&[]);
     if tree.iter().any(|process| {
         shared_codex_role(&process.argv)
@@ -975,8 +1037,12 @@ mod tests {
             .into_iter()
             .filter(|p| !protected.contains(&(p.pid, p.start_token)))
             .collect();
-        let classified =
-            classify_idle_tree(&exclusive, root, frontend, &configured_mcp_commands(&cwd));
+        let classified = classify_idle_tree(
+            &exclusive,
+            root,
+            frontend,
+            &configured_mcp_commands(&cwd, McpSources::for_agent(crate::detect::Agent::Codex)),
+        );
         if let Err(pid) = classified {
             let p = exclusive.iter().find(|p| p.pid == pid).unwrap();
             eprintln!("UNRECOGNIZED pid={} argv={:?}", p.pid, p.argv);
@@ -1110,7 +1176,13 @@ mod tests {
             "[mcp_servers.files]\ncommand = \"files-mcp\"\nargs = [\"--readonly\"]\n",
         );
         let home = f.0.join("home");
-        let commands = mcp_commands_from(&home, &f.0.join("codex"), &f.0.join("work"));
+        let both = McpSources {
+            claude: true,
+            codex: true,
+        };
+        let from =
+            |sources| mcp_commands_from(&home, &f.0.join("codex"), &f.0.join("work"), sources);
+        let commands = from(both);
         let argv: Vec<_> = commands.iter().map(|c| c.argv.clone()).collect();
         assert_eq!(
             argv,
@@ -1122,7 +1194,44 @@ mod tests {
                 args(&["files-mcp", "--readonly"]),
             ]
         );
-        assert!(mcp_commands_from(&f.0.join("empty"), &f.0.join("empty"), &f.0).is_empty());
+        assert!(mcp_commands_from(&f.0.join("empty"), &f.0.join("empty"), &f.0, both).is_empty());
+        // Each agent's helpers are recognized from its own configuration only.
+        let names = |agent| -> Vec<String> {
+            from(McpSources::for_agent(agent))
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
+        };
+        assert_eq!(names(crate::detect::Agent::Claude), ["notes"]);
+        assert_eq!(names(crate::detect::Agent::Codex), ["files"]);
+    }
+
+    #[test]
+    fn daemon_backed_codex_needs_a_validated_registration_to_sleep() {
+        assert!(required_codex_backend(true, || None).is_none());
+        assert_eq!(required_codex_backend(false, || None), Some(None));
+    }
+
+    #[test]
+    fn configured_command_run_outside_the_agent_is_not_an_idle_helper() {
+        let command = McpCommand {
+            name: "notes".into(),
+            argv: args(&["node", "/tools/mcp.js"]),
+        };
+        // 1 shell, 2 agent, 3 helper started by the agent, 4 the same command
+        // started from the shell, 5 a grandchild of the agent.
+        let tree = vec![
+            process(1, 0, args(&["zsh"])),
+            process(2, 1, args(&["claude"])),
+            process(3, 2, args(&["node", "/tools/mcp.js"])),
+            process(4, 1, args(&["node", "/tools/mcp.js"])),
+            process(5, 3, args(&["node", "/tools/mcp.js"])),
+        ];
+        let commands = [command];
+        assert!(recognized_helper(&tree[2], &tree, &commands, 2));
+        assert!(recognized_helper(&tree[4], &tree, &commands, 2));
+        assert!(!recognized_helper(&tree[3], &tree, &commands, 2));
+        assert_eq!(classify_idle_tree(&tree, 1, 2, &commands), Err(4));
     }
 
     #[test]
