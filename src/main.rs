@@ -452,8 +452,9 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # resume_agents_on_restore = true
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
-# Put inactive agent sessions to sleep to save computer resources. Zero means never.
-# agent_sleep_after_hours = 24
+# Hours of inactivity before agent sessions sleep to save computer resources.
+# Zero, the default, means never.
+# agent_sleep_after_hours = 0
 
 [remote]
 # Whether kelpie manages the ssh config used for `kelpie --remote`.

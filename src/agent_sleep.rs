@@ -138,9 +138,20 @@ pub(crate) fn report_is_fresh(seq: Option<u64>, started_at_ms: u64, now_ms: u64)
 pub(crate) struct IdleClock {
     since_ms: Option<u64>,
     last_owner_input_ms: Option<u64>,
+    /// Set when a due terminal was inspected and found ineligible. The inspection
+    /// snapshots the process table, so it is not repeated on every check.
+    retry_at_ms: Option<u64>,
 }
 
+/// How long a due but ineligible terminal waits before it is inspected again.
+pub(crate) const SLEEP_RETRY_MS: u64 = 3_600_000;
+
 impl IdleClock {
+    /// The terminal stays idle, but this attempt could not put it to sleep.
+    pub(crate) fn defer(&mut self, now_ms: u64) {
+        self.retry_at_ms = Some(now_ms.saturating_add(SLEEP_RETRY_MS));
+    }
+
     /// A verified local status query is maintenance, not user/agent work.
     pub(crate) fn acknowledge_identity_check(&mut self, observed_stamp: Option<u64>) {
         self.last_owner_input_ms = observed_stamp;
@@ -149,14 +160,17 @@ impl IdleClock {
     pub(crate) fn observe(&mut self, idle: bool, owner_input: Option<u64>, now_ms: u64) {
         if !idle {
             self.since_ms = None;
+            self.retry_at_ms = None;
         } else if self.since_ms.is_none() || self.last_owner_input_ms != owner_input {
             self.since_ms = Some(now_ms);
+            self.retry_at_ms = None;
         }
         self.last_owner_input_ms = owner_input;
     }
 
     pub(crate) fn due(&self, after_hours: u32, now_ms: u64) -> bool {
         after_hours != 0
+            && self.retry_at_ms.is_none_or(|retry| now_ms >= retry)
             && self.since_ms.is_some_and(|since| {
                 now_ms.saturating_sub(since) >= u64::from(after_hours) * 3_600_000
             })
@@ -179,6 +193,29 @@ mod tests {
         assert!(!clock.due(1, 3_600_101));
         clock.observe(false, Some(3_600_100), 3_600_102);
         assert!(!clock.due(1, u64::MAX));
+    }
+
+    #[test]
+    fn deferred_sleep_clock_waits_for_the_retry_and_restarts_with_new_activity() {
+        let mut clock = IdleClock::default();
+        clock.observe(true, Some(10), 100);
+        let due_at = 100 + 3_600_000;
+        assert!(clock.due(1, due_at));
+        clock.defer(due_at);
+        // Continued idleness alone does not bring the retry forward.
+        clock.observe(true, Some(10), due_at + 60_000);
+        assert!(!clock.due(1, due_at + SLEEP_RETRY_MS - 1));
+        assert!(clock.due(1, due_at + SLEEP_RETRY_MS));
+        // Work or owner input starts a new idle period with no pending retry. A
+        // 1-hour interval ends before the 1-hour retry armed two hours later would.
+        let start = due_at + SLEEP_RETRY_MS;
+        clock.defer(start + 2 * 3_600_000);
+        clock.observe(false, Some(10), start + 1);
+        clock.observe(true, Some(10), start + 2);
+        assert!(clock.due(1, start + 2 + 3_600_000));
+        clock.defer(start + 4 * 3_600_000);
+        clock.observe(true, Some(11), start + 3);
+        assert!(clock.due(1, start + 3 + 3_600_000));
     }
 
     #[test]

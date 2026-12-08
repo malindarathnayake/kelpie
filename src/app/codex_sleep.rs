@@ -349,7 +349,7 @@ fn inspect<S: Read + Write>(pipe: S, target: &str, quiet_before_ms: u64) -> Resu
 
 /// Disposable native qualification only: this observer never subscribes or loads
 /// a thread and is bounded independently of the app's asynchronous idle checks.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn observe_loaded_for_test(
     backend: &Backend,
     target: &str,

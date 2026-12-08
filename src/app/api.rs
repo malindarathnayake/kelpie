@@ -1604,11 +1604,11 @@ mod tests {
                 "session.sleep_settings.get",
                 serde_json::json!({}),
             );
-            assert_eq!(get["result"]["after_hours"], 24);
-            assert_eq!(app.agent_sleep_after_hours, 24);
+            assert_eq!(get["result"]["after_hours"], 0);
+            assert_eq!(app.agent_sleep_after_hours, 0);
 
-            // Exercise a changed interval, Never, and restoring the release default.
-            for hours in [6, 0, 24] {
+            // Exercise a changed interval, another interval, and restoring the release default.
+            for hours in [6, 24, 0] {
                 let set = agent_sleep_api_request(
                     &mut app,
                     "session.sleep_settings.set",
@@ -1658,14 +1658,14 @@ mod tests {
             assert_eq!(response["id"], "sleep-settings");
             assert_eq!(response["error"]["code"], "config_write_failed");
             assert!(response.get("result").is_none());
-            assert_eq!(app.agent_sleep_after_hours, 24);
+            assert_eq!(app.agent_sleep_after_hours, 0);
             assert!(path.is_dir());
             let get = agent_sleep_api_request(
                 &mut app,
                 "session.sleep_settings.get",
                 serde_json::json!({}),
             );
-            assert_eq!(get["result"]["after_hours"], 24);
+            assert_eq!(get["result"]["after_hours"], 0);
         });
     }
 

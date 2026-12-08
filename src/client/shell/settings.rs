@@ -174,9 +174,9 @@ impl ClientShellState {
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
             ClientSettingsSection::Agents => match self.overlay.as_ref() {
                 Some(ClientShellOverlay::Settings(settings)) => {
-                    agent_sleep_index(settings.agent_sleep.hours.unwrap_or(24))
+                    agent_sleep_index(settings.agent_sleep.hours.unwrap_or(0))
                 }
-                _ => agent_sleep_index(24),
+                _ => agent_sleep_index(0),
             },
             ClientSettingsSection::Integrations
             | ClientSettingsSection::Access
@@ -420,7 +420,7 @@ impl ClientShellState {
                     settings.selected = if settings.agent_sleep.help {
                         0
                     } else {
-                        agent_sleep_index(settings.agent_sleep.hours.unwrap_or(24))
+                        agent_sleep_index(settings.agent_sleep.hours.unwrap_or(0))
                     };
                     outcome.repaint = true;
                 } else if settings.agent_sleep.endpoint.as_ref() != Some(&self.active_endpoint_id) {
@@ -691,7 +691,7 @@ impl ClientShellState {
             if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
                 if settings.section == ClientSettingsSection::Agents && settings.agent_sleep.help {
                     settings.agent_sleep.help = false;
-                    settings.selected = agent_sleep_index(settings.agent_sleep.hours.unwrap_or(24));
+                    settings.selected = agent_sleep_index(settings.agent_sleep.hours.unwrap_or(0));
                     outcome.repaint = true;
                     return true;
                 }

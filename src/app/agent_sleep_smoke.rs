@@ -314,7 +314,8 @@ async fn native_sleep_cycle(
         rx,
         hub,
     );
-    assert_eq!(app.agent_sleep_after_hours, 24);
+    // Sleep is opt-in; these live cycles need it on.
+    app.agent_sleep_after_hours = 24;
     let cwd = std::env::current_dir().unwrap();
     let workspace = crate::workspace::Workspace::test_new("sleep-smoke");
     let pane = workspace.tabs[0].root_pane;

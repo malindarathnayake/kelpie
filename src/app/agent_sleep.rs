@@ -281,8 +281,21 @@ impl App {
                 self.codex_sleep_clearance = Some(context.clone());
                 changed |= self.sleep_idle_agent(&context.terminal, crate::supervisor::now_ms());
                 self.codex_sleep_clearance = None;
+                // A changed daemon makes that call start a replacement check. This
+                // attempt ends below, so the replacement must not outlive it.
+                self.codex_sleep_probe = None;
             } else if let Err(reason) = result {
                 tracing::debug!(terminal = %context.terminal, %reason, "agent stays awake: native idle check declined");
+            }
+            // The check typed a status query into the agent. If it did not end in
+            // sleep, wait a full inactivity interval before typing another one.
+            if let Some(terminal) = self
+                .state
+                .terminals
+                .get_mut(&context.terminal)
+                .filter(|terminal| terminal.sleeping_agent.is_none())
+            {
+                terminal.idle_clock = crate::agent_sleep::IdleClock::default();
             }
             // The frontend query has already returned to a clean composer.
             if let Some(terminal) =
@@ -317,7 +330,9 @@ impl App {
             }) = terminal.sleep_phase
             {
                 if session.is_some() && !cancelled {
-                    candidates.push(id.clone());
+                    // An identity check already in flight goes first: it has a
+                    // short deadline, and a fresh attempt on another pane can wait.
+                    candidates.insert(0, id.clone());
                 }
                 continue;
             }
@@ -338,6 +353,11 @@ impl App {
         }
         // One transition per check bounds disk writes and process shutdown latency.
         for id in candidates {
+            if self.agent_sleep_after_hours == 0 {
+                // Sleep was turned off while an identity check was in flight.
+                changed |= self.cancel_agent_sleep_check(&id);
+                continue;
+            }
             if self.sleep_idle_agent(&id, now_ms) {
                 changed = true;
                 break;
@@ -350,6 +370,11 @@ impl App {
                     .is_some_and(|t| t.sleep_phase.is_some())
             {
                 break;
+            }
+            // Nothing was started for this terminal. Inspecting it again on every
+            // check would repeat the process snapshots for no new information.
+            if let Some(terminal) = self.state.terminals.get_mut(&id) {
+                terminal.idle_clock.defer(now_ms);
             }
         }
         changed
@@ -365,6 +390,9 @@ impl App {
         let Some(agent) = terminal.effective_known_agent() else {
             return false;
         };
+        if !sleep_supported(agent) {
+            return false;
+        }
         let Some(profile) = crate::supervisor::profile::profile_for(agent) else {
             return false;
         };
@@ -527,7 +555,10 @@ impl App {
                                 Instant::now() + Duration::from_millis(100);
                         }
                         Err(error) => {
-                            tracing::debug!(%error, "agent stays awake: native idle check unavailable")
+                            tracing::debug!(%error, "agent stays awake: native idle check unavailable");
+                            // No worker will report back, so end the verified
+                            // identity check through its normal recovery path.
+                            self.cancel_agent_sleep_check(id);
                         }
                     }
                 }
@@ -1199,6 +1230,12 @@ impl App {
         }
         changed
     }
+}
+
+/// Sleep has been qualified with Claude Code on every platform. The other
+/// resumable agents, Codex included, have only been qualified on Unix.
+fn sleep_supported(agent: crate::detect::Agent) -> bool {
+    agent == crate::detect::Agent::Claude || cfg!(unix)
 }
 
 fn uncertain_cleanup_message(saved: &SleepingAgent) -> String {

@@ -43,6 +43,8 @@ impl Fixture {
             api_rx,
             crate::api::EventHub::default(),
         );
+        // Sleep is opt-in; these lifecycle tests need it on.
+        app.agent_sleep_after_hours = 24;
         app.state = AppState::test_with_adversarial_identity_state();
         let pane = app.state.workspaces[0].tabs[0].root_pane;
         let terminal = app.state.workspaces[0].tabs[0]
@@ -879,4 +881,12 @@ async fn waking_process_inspection_is_throttled_between_snapshots() {
             .unwrap()
             .cleanup_uncertain
     );
+}
+
+#[test]
+fn only_claude_code_sleeps_outside_unix() {
+    assert!(super::sleep_supported(Agent::Claude));
+    for agent in [Agent::Codex, Agent::Cursor, Agent::Antigravity] {
+        assert_eq!(super::sleep_supported(agent), cfg!(unix));
+    }
 }

@@ -15,8 +15,8 @@ pub(crate) use actions::{install_target, uninstall_retired_letta, uninstall_targ
 #[cfg(test)]
 pub(crate) use env::integration_env_lock;
 pub(crate) use env::{
-    apply_pane_base_env, claude_dir, codex_dir, KELPIE_PANE_ID_ENV_VAR, KELPIE_TAB_ID_ENV_VAR,
-    KELPIE_WORKSPACE_ID_ENV_VAR,
+    apply_pane_base_env, claude_dir, codex_dir, home_dir, KELPIE_PANE_ID_ENV_VAR,
+    KELPIE_TAB_ID_ENV_VAR, KELPIE_WORKSPACE_ID_ENV_VAR,
 };
 pub(crate) use registry::{
     installed_integration_statuses, integration_recommendations, integration_target_label,

@@ -133,27 +133,30 @@ fn read_small(path: &Path) -> Option<String> {
 }
 
 fn configured_mcp_commands(cwd: &Path) -> Vec<McpCommand> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    // Windows normally has no HOME; the shared lookup falls back to the user profile.
+    let Ok(home) = crate::integration::home_dir() else {
         return Vec::new();
     };
+    let codex_home = crate::integration::codex_dir().unwrap_or_else(|_| home.join(".codex"));
+    mcp_commands_from(&home, &codex_home, cwd)
+}
+
+fn mcp_commands_from(home: &Path, codex_home: &Path, cwd: &Path) -> Vec<McpCommand> {
     let mut out = Vec::new();
     for path in [home.join(".claude.json"), cwd.join(".mcp.json")] {
         if let Some(value) =
             read_small(&path).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         {
-            add_json_commands(&value, &home, &mut out);
+            add_json_commands(&value, home, &mut out);
             if let Some(projects) = value.get("projects").and_then(serde_json::Value::as_object) {
                 for (path, project) in projects {
                     if cwd.starts_with(path) {
-                        add_json_commands(project, &home, &mut out);
+                        add_json_commands(project, home, &mut out);
                     }
                 }
             }
         }
     }
-    let codex_home = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
     for path in [
         codex_home.join("config.toml"),
         cwd.join(".codex/config.toml"),
@@ -165,12 +168,12 @@ fn configured_mcp_commands(cwd: &Path) -> Vec<McpCommand> {
                     let Some(command) = server.get("command").and_then(toml::Value::as_str) else {
                         continue;
                     };
-                    let mut argv = vec![expanded(command, &home)];
+                    let mut argv = vec![expanded(command, home)];
                     if let Some(args) = server.get("args").and_then(toml::Value::as_array) {
                         argv.extend(
                             args.iter()
                                 .filter_map(toml::Value::as_str)
-                                .map(|s| expanded(s, &home)),
+                                .map(|s| expanded(s, home)),
                         );
                     }
                     out.push(McpCommand {
@@ -721,7 +724,9 @@ pub(super) fn owned_idle_processes(
     let backend = if expected == crate::detect::Agent::Codex
         && codex_needs_registered_backend(&tree, agent_pid)?
     {
-        registered_codex_backend()
+        // Without a validated registration the native idle check cannot run, and
+        // a daemon-backed conversation must not be released on screen state alone.
+        Some(registered_codex_backend()?)
     } else {
         None
     };
@@ -1090,6 +1095,41 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn mcp_commands_are_read_from_the_given_home_and_codex_home() {
+        let f = Fixture::new();
+        f.file(
+            "home/.claude.json",
+            r#"{"mcpServers":{"notes":{"command":"node","args":["~/tools/notes.js"]}}}"#,
+        );
+        f.file(
+            "codex/config.toml",
+            "[mcp_servers.files]\ncommand = \"files-mcp\"\nargs = [\"--readonly\"]\n",
+        );
+        let home = f.0.join("home");
+        let commands = mcp_commands_from(&home, &f.0.join("codex"), &f.0.join("work"));
+        let argv: Vec<_> = commands.iter().map(|c| c.argv.clone()).collect();
+        assert_eq!(
+            argv,
+            vec![
+                vec![
+                    "node".to_owned(),
+                    home.join("tools/notes.js").to_string_lossy().into_owned()
+                ],
+                args(&["files-mcp", "--readonly"]),
+            ]
+        );
+        assert!(mcp_commands_from(&f.0.join("empty"), &f.0.join("empty"), &f.0).is_empty());
+    }
+
+    #[test]
+    fn codex_registration_that_cannot_be_validated_offers_no_backend() {
+        let f = Fixture::new();
+        for record in ["not json", "{}", r#"{"pid":4294967295}"#] {
+            assert!(codex_backend_from_record(&f.0, record.into()).is_none());
         }
     }
 

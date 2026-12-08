@@ -1409,8 +1409,8 @@
         {
           "key": "session.agent_sleep_after_hours",
           "type": "integer",
-          "default": "24",
-          "description": "Whole hours of verified inactivity before eligible agents sleep to release resources while preserving their conversation and pane. 0 means Never. Applies to the server hosting the agents; config reload takes effect without restarting them."
+          "default": "0",
+          "description": "Whole hours of verified inactivity before eligible agents sleep to release resources while preserving their conversation and pane. 0, the default, means Never. Applies to the server hosting the agents; config reload takes effect without restarting them."
         },
         {
           "key": "session.resume_agents_on_restore",

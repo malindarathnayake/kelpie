@@ -125,7 +125,7 @@ A restart starts only from an attached Kelpie window. `kelpie agent restart --dr
 
 ## Agent inactivity sleep
 
-Kelpie can put eligible inactive agents to sleep to save computer resources. The default timeout is **24 hours**. Change it in **Settings → agents**, where **Learn more** explains the behavior. **Never** keeps agents running.
+Kelpie can put eligible inactive agents to sleep to save computer resources. Sleep is off by default (**Never**). Choose a timeout in **Settings → agents**, where **Learn more** explains the behavior.
 
 A sleeping conversation keeps its pane, workspace entry, and saved native conversation reference. Select the existing pane to resume that conversation. Sleeping conversations remain asleep through a Kelpie server restart until selected again.
 
@@ -133,7 +133,7 @@ During resume, typed text, pasted content, and Enter wait until the saved conver
 
 Sleep stops the agent and its owned tool processes. The agent reconnects tools when it resumes. Browser page state, live connections, and interpreter variables held only in memory must be recreated. Saved conversations, files, and saved browser profiles remain on disk; sleep does not delete them.
 
-Shared tools stay running while other conversations use them. Codex may take a little longer to release its conversation's resources after its terminal client stops. Kelpie checks the displayed Codex conversation before sleeping; typing during that check cancels sleep and waits briefly before reaching the agent.
+Shared tools stay running while other conversations use them. Codex may take a little longer to release its conversation's resources after its terminal client stops. Kelpie checks the displayed Codex conversation before sleeping; typing during that check cancels sleep and waits briefly before reaching the agent. On Windows, Codex sessions do not sleep yet.
 
 The timeout alone does not authorize stopping work. Active work, pending approvals, unsent input, and other signs that a session cannot safely sleep keep it awake. A missing or uncertain resume reference also keeps it awake. A **done** label means a turn finished; it does not prove that all background work ended.
 
