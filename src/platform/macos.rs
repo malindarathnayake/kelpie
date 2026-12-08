@@ -17,11 +17,11 @@ use super::{
 pub(crate) use super::unix_common::{
     configure_status_command, create_remote_private_dir, create_remote_ssh_config_dir,
     create_remote_ssh_config_file, hostname, is_runnable_file, local_datetime,
-    local_offset_secs_at, remote_bridge_endpoint_path, remote_private_temp_base,
-    remote_reattach_argument, remote_reattach_program, remote_ssh_config_paths,
-    set_default_plugin_pane_pwd, shutdown_client_stream, status_commands_supported,
-    wait_client_stream_readable, write_client_stream, ClientStreamReader, PinnedSshControlSocket,
-    StatusCommandGuard,
+    local_offset_secs_at, native_socket_identity, remote_bridge_endpoint_path,
+    remote_private_temp_base, remote_reattach_argument, remote_reattach_program,
+    remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
+    status_commands_supported, wait_client_stream_readable, write_client_stream,
+    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
 };
 
 mod bootstrap;
@@ -946,6 +946,67 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     process_bsdinfo(pid).map(|info| bsdinfo_start_token(&info))
 }
 
+/// Match Codex's native daemon registration without parsing locale-dependent ps dates.
+pub(crate) fn codex_process_identity_matches(pid: u32, record: &serde_json::Value) -> bool {
+    fn matches(pid: u32, record: &serde_json::Value) -> Option<bool> {
+        let native = record.get("processIdentity")?;
+        let info = process_bsdinfo(pid)?;
+        if info.pbi_status == libc::SZOMB {
+            return Some(false);
+        }
+        if native.get("startSeconds")?.as_u64()? != info.pbi_start_tvsec
+            || native.get("startMicroseconds")?.as_u64()? != info.pbi_start_tvusec
+        {
+            return Some(false);
+        }
+        if native.get("bootId").is_some() || native.get("uniqueId").is_some() {
+            let mut boot = [0u8; 37];
+            let mut length = boot.len();
+            // Fixed kernel UUID buffer; this call reads and never changes the sysctl.
+            if unsafe {
+                libc::sysctlbyname(
+                    c"kern.bootsessionuuid".as_ptr(),
+                    boot.as_mut_ptr().cast(),
+                    &mut length,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            } != 0
+                || length != boot.len()
+            {
+                return None;
+            }
+            let boot = std::ffi::CStr::from_bytes_with_nul(&boot)
+                .ok()?
+                .to_str()
+                .ok()?;
+            if native.get("bootId")?.as_str()? != boot {
+                return Some(false);
+            }
+            // XNU proc_uniqidentifierinfo ABI for PROC_PIDUNIQIDENTIFIERINFO (17).
+            #[repr(C)]
+            struct UniqueInfo {
+                executable_uuid: [u8; 16],
+                unique_id: u64,
+                parent_unique_id: u64,
+                reserved: [u64; 3],
+            }
+            let mut unique = std::mem::MaybeUninit::<UniqueInfo>::uninit();
+            let size = std::mem::size_of::<UniqueInfo>() as libc::c_int;
+            let pid = libc::pid_t::try_from(pid).ok()?;
+            // The buffer has the exact ABI size and alignment; read only after a full result.
+            if unsafe { libc::proc_pidinfo(pid, 17, 1, unique.as_mut_ptr().cast(), size) } != size {
+                return None;
+            }
+            if native.get("uniqueId")?.as_u64()? != unsafe { unique.assume_init() }.unique_id {
+                return Some(false);
+            }
+        }
+        Some(process_start_token(pid) == Some(bsdinfo_start_token(&info)))
+    }
+    matches(pid, record).unwrap_or(false)
+}
+
 /// Process group of `pid` while that same process, matched by its start
 /// token, is alive on the terminal of the pane shell `shell_pid`. A stopped or
 /// backgrounded job still counts.
@@ -1080,6 +1141,35 @@ fn procargs2_argv(buf: &[u8]) -> Option<Vec<String>> {
     Some(argv)
 }
 
+/// npm replaces its argv with one process title, leaving the original argc and
+/// empty argument slots behind. Recover that title only for owned-tree inspection;
+/// helper classification still requires the exact configured npm command.
+fn procargs2_owned_argv(buf: &[u8]) -> Option<Vec<String>> {
+    if let Some(argv) = procargs2_argv(buf) {
+        return Some(argv);
+    }
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+    if argc <= 1 {
+        return None;
+    }
+    let rest = &buf[4..];
+    let start = procargs2_argv_start(rest)?;
+    let end = start + rest.get(start..)?.iter().position(|&byte| byte == 0)?;
+    let title = std::str::from_utf8(rest.get(start..end)?).ok()?;
+    if title
+        .strip_prefix("npm exec ")
+        .is_none_or(|command| command.trim().is_empty())
+    {
+        return None;
+    }
+    // Every remaining declared argument must be empty. Never discard a real
+    // argument, reinterpret an arbitrary process title, or consume environment data.
+    rest.get(end + 1..end.checked_add(argc as usize)?)?
+        .iter()
+        .all(|&byte| byte == 0)
+        .then(|| vec![title.to_owned()])
+}
+
 fn procargs2_env(buf: &[u8]) -> Option<&[u8]> {
     if buf.len() < 4 {
         return None;
@@ -1153,6 +1243,28 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
         .collect()
 }
 
+pub(crate) fn owned_process_tree(root: u32) -> Option<Vec<super::OwnedProcess>> {
+    let parents: Vec<_> = all_pids()
+        .into_iter()
+        .filter_map(|pid| process_bsdinfo(pid).map(|info| (pid, info.pbi_ppid)))
+        .collect();
+    super::owned_tree_ids(root, &parents)?
+        .into_iter()
+        .map(|pid| {
+            let info = process_bsdinfo(pid)?;
+            if !parents.contains(&(pid, info.pbi_ppid)) {
+                return None;
+            }
+            Some(super::OwnedProcess {
+                pid,
+                parent_pid: info.pbi_ppid,
+                start_token: bsdinfo_start_token(&info),
+                argv: procargs2_owned_argv(&kern_procargs2(pid)?)?,
+            })
+        })
+        .collect()
+}
+
 fn all_pids() -> Vec<u32> {
     let initial_count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut capacity = if initial_count > 0 {
@@ -1220,6 +1332,99 @@ pub fn process_exists(pid: u32) -> bool {
     }
 }
 
+/// Fork: Claude Code's login from the login Keychain (spec 0.3.1 §5.1; the
+/// service name is UNVERIFIED). `Ok(None)` when there is no such item, `Err`
+/// when `security` fails or runs longer than 5 seconds. The bytes are the
+/// same JSON as `.credentials.json`; the caller zeroes them after parsing.
+pub(crate) fn claude_keychain_credentials() -> Result<Option<Vec<u8>>, ()> {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+
+    const ITEM_NOT_FOUND: i32 = 44;
+    fn wipe(mut bytes: Vec<u8>) {
+        for byte in bytes.iter_mut() {
+            // SAFETY: `byte` is a valid, exclusive reference into the vector.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+    }
+    let mut child = crate::noninteractive_process::command("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-w",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    };
+    let reader = std::thread::Builder::new()
+        .name("kelpie-usage-keychain".into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.take(64 * 1024).read_to_end(&mut bytes);
+            bytes
+        });
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // The pipe is closed once the child is gone, so the reader always ends.
+    let bytes = reader.join().map_err(|_| ())?;
+    match status.and_then(|status| status.code()) {
+        Some(0) if !bytes.is_empty() => Ok(Some(keychain_password_bytes(bytes))),
+        Some(ITEM_NOT_FOUND) => {
+            wipe(bytes);
+            Ok(None)
+        }
+        _ => {
+            wipe(bytes);
+            Err(())
+        }
+    }
+}
+
+/// `security -w` prints a password with a non-printable byte (such as a
+/// newline in pretty-printed JSON) as hex; decode that form.
+fn keychain_password_bytes(bytes: Vec<u8>) -> Vec<u8> {
+    let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let is_hex =
+        !text.is_empty() && text.len().is_multiple_of(2) && text.iter().all(u8::is_ascii_hexdigit);
+    if !is_hex {
+        return bytes;
+    }
+    let digit = |byte: u8| (byte as char).to_digit(16).unwrap_or(0) as u8;
+    let decoded: Vec<u8> = text
+        .chunks_exact(2)
+        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
+        .collect();
+    let mut bytes = bytes;
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, exclusive reference into the vector.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    decoded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,6 +1482,48 @@ mod tests {
         assert_eq!(argv, vec!["node", "/Users/can/.local/bin/pi"]);
         assert_eq!(argv.join(" "), "node /Users/can/.local/bin/pi");
         assert!(!argv.join(" ").contains("codex.system"));
+    }
+
+    #[test]
+    fn procargs2_owned_argv_recovers_collapsed_npm_title_without_environment() {
+        let title = "npm exec @playwright/mcp@latest --user-data-dir /tmp/profile";
+        let buf = build_procargs2(
+            "/opt/homebrew/bin/node",
+            &[title, "", "", "", "", "", "", ""],
+            &["PATH=/usr/bin", "PRIVATE_TEST_VALUE=not-an-argument"],
+        );
+        assert!(
+            procargs2_argv(&buf).is_none(),
+            "generic parsing stays strict"
+        );
+        assert_eq!(procargs2_owned_argv(&buf), Some(vec![title.to_owned()]));
+    }
+
+    #[test]
+    fn procargs2_owned_argv_preserves_nonempty_trailing_arguments() {
+        let title = "npm exec @playwright/mcp@latest";
+        let regular = build_procargs2("/usr/bin/node", &[title, "--extra-job"], &[]);
+        assert_eq!(
+            procargs2_owned_argv(&regular),
+            Some(vec![title.to_owned(), "--extra-job".to_owned()])
+        );
+        let mixed = build_procargs2("/usr/bin/node", &[title, "", "--extra-job"], &[]);
+        assert!(procargs2_owned_argv(&mixed).is_none());
+    }
+
+    #[test]
+    fn procargs2_owned_argv_rejects_other_titles_and_truncated_empty_slots() {
+        for title in ["node build.js", "npm exec ", "npm start app"] {
+            let buf = build_procargs2("/usr/bin/node", &[title, "", ""], &[]);
+            assert!(procargs2_owned_argv(&buf).is_none(), "{title}");
+        }
+        let mut truncated = build_procargs2(
+            "/usr/bin/node",
+            &["npm exec @playwright/mcp@latest", "", ""],
+            &[],
+        );
+        truncated.pop();
+        assert!(procargs2_owned_argv(&truncated).is_none());
     }
 
     #[test]
@@ -1444,96 +1691,4 @@ printf '%s\n' "$@" > "$KELPIE_NOTIFY_ARGS"
         assert!(argv[2].contains("EDITOR:-vi"));
         assert!(argv[2].contains("/tmp/kelpie scrollback.txt"));
     }
-}
-
-/// Fork: Claude Code's login from the login Keychain (spec 0.3.1 §5.1; the
-/// service name is UNVERIFIED). `Ok(None)` when there is no such item, `Err`
-/// when `security` fails or runs longer than 5 seconds. The bytes are the
-/// same JSON as `.credentials.json`; the caller zeroes them after parsing.
-pub(crate) fn claude_keychain_credentials() -> Result<Option<Vec<u8>>, ()> {
-    use std::io::Read as _;
-    use std::time::{Duration, Instant};
-
-    const ITEM_NOT_FOUND: i32 = 44;
-    fn wipe(mut bytes: Vec<u8>) {
-        for byte in bytes.iter_mut() {
-            // SAFETY: `byte` is a valid, exclusive reference into the vector.
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
-    }
-    let mut child = crate::noninteractive_process::command("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| ())?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(());
-    };
-    let reader = std::thread::Builder::new()
-        .name("kelpie-usage-keychain".into())
-        .spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stdout.take(64 * 1024).read_to_end(&mut bytes);
-            bytes
-        });
-    let Ok(reader) = reader else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(());
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    // The pipe is closed once the child is gone, so the reader always ends.
-    let bytes = reader.join().map_err(|_| ())?;
-    match status.and_then(|status| status.code()) {
-        Some(0) if !bytes.is_empty() => Ok(Some(keychain_password_bytes(bytes))),
-        Some(ITEM_NOT_FOUND) => {
-            wipe(bytes);
-            Ok(None)
-        }
-        _ => {
-            wipe(bytes);
-            Err(())
-        }
-    }
-}
-
-/// `security -w` prints a password with a non-printable byte (such as a
-/// newline in pretty-printed JSON) as hex; decode that form.
-fn keychain_password_bytes(bytes: Vec<u8>) -> Vec<u8> {
-    let text = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-    let is_hex = !text.is_empty() && text.len() % 2 == 0 && text.iter().all(u8::is_ascii_hexdigit);
-    if !is_hex {
-        return bytes;
-    }
-    let digit = |byte: u8| (byte as char).to_digit(16).unwrap_or(0) as u8;
-    let decoded: Vec<u8> = text
-        .chunks_exact(2)
-        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
-        .collect();
-    let mut bytes = bytes;
-    for byte in bytes.iter_mut() {
-        // SAFETY: `byte` is a valid, exclusive reference into the vector.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-    decoded
 }

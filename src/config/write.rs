@@ -6,6 +6,7 @@ pub(crate) enum ConfigEdit<'a> {
     AgentGlyphs(super::AgentGlyphMode),
     Sound(bool),
     ToastDelivery(super::ToastDelivery),
+    AgentSleepAfterHours(u32),
     /// Fork: a server access or supervisor switch from Settings -> access.
     Access(AccessSetting, bool),
     /// Fork: `[usage] enabled` from Settings -> usage.
@@ -143,6 +144,7 @@ impl ConfigEdit<'_> {
             Self::AgentGlyphs(_) => "agent glyphs",
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
+            Self::AgentSleepAfterHours(_) => "agent inactivity setting",
             Self::Access(_, _) => "access setting",
             Self::Usage(_) => "usage setting",
             Self::System(_) | Self::SystemPublicIp(_) => "system meter setting",
@@ -188,6 +190,12 @@ impl ConfigEdit<'_> {
                 let content = super::upsert_section_value(content, "ui.toast", "delivery", value);
                 super::remove_section_key(&content, "ui.toast", "enabled")
             }
+            Self::AgentSleepAfterHours(hours) => super::upsert_section_value(
+                content,
+                "session",
+                "agent_sleep_after_hours",
+                &hours.to_string(),
+            ),
             Self::Access(setting, enabled) => {
                 let (section, key) = setting.section_and_key();
                 super::upsert_section_bool(content, section, key, enabled)
@@ -683,6 +691,35 @@ sidebar_width = 30
         let parsed: crate::config::Config = toml::from_str(&updated).unwrap();
         assert_eq!(parsed.theme.name.as_deref(), Some("midnight"));
         assert_eq!(parsed.theme.dark_name.as_deref(), Some("tokyo-night"));
+    }
+
+    #[test]
+    fn agent_sleep_edit_preserves_other_settings_and_can_select_never() {
+        let original = "# keep these settings\n[session]\nresume_agents_on_restore = false\nstartup_per_agent_delay_ms = 250\nagent_sleep_after_hours = 3\n\n[supervisor]\nenabled = false\n";
+        for hours in [0, 24, 72] {
+            let updated = ConfigEdit::AgentSleepAfterHours(hours).apply(original);
+            assert_eq!(
+                updated,
+                original.replace(
+                    "agent_sleep_after_hours = 3",
+                    &format!("agent_sleep_after_hours = {hours}")
+                )
+            );
+            let parsed: crate::config::Config = toml::from_str(&updated).unwrap();
+            assert_eq!(parsed.session.agent_sleep_after_hours, hours);
+            assert!(!parsed.session.resume_agents_on_restore);
+            assert_eq!(parsed.session.startup_per_agent_delay_ms, 250);
+            assert!(!parsed.supervisor.enabled);
+        }
+        let updated = ConfigEdit::AgentSleepAfterHours(24).apply("# no settings yet\n");
+        assert!(updated.starts_with("# no settings yet\n"));
+        assert_eq!(
+            toml::from_str::<crate::config::Config>(&updated)
+                .unwrap()
+                .session
+                .agent_sleep_after_hours,
+            24
+        );
     }
 
     #[test]

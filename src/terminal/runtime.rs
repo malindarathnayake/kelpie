@@ -17,6 +17,9 @@ use crate::layout::PaneId;
 pub struct TerminalRuntime(crate::pane::PaneRuntime);
 
 impl TerminalRuntime {
+    pub(crate) fn shutdown_for_agent_sleep(self) {
+        self.0.shutdown_for_agent_sleep();
+    }
     pub fn shutdown(self) {
         self.0.shutdown();
     }
@@ -409,6 +412,10 @@ impl TerminalRuntime {
         self.0.recent_unwrapped_text_snapshot(lines)
     }
 
+    pub(crate) fn active_area_text(&self) -> Option<String> {
+        self.0.active_area_text()
+    }
+
     pub(crate) fn recent_unwrapped_ansi_snapshot(
         &self,
         lines: usize,
@@ -515,6 +522,9 @@ impl TerminalRuntime {
     /// reports closed; it then queues nothing.
     pub(crate) fn send_api_bytes(&self, bytes: Bytes) -> std::io::Result<()> {
         let reservation = self.reserve_api_input(bytes.len())?;
+        if !bytes.is_empty() {
+            self.supervisor_activity().record_automatic_input();
+        }
         self.try_send_reserved_bytes(bytes, reservation)
             .map_err(|err| match err {
                 mpsc::error::TrySendError::Full(_) => {
@@ -539,6 +549,7 @@ impl TerminalRuntime {
         deadline: Option<std::time::Instant>,
         fence: crate::supervisor::fence::SubmitFence,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        self.supervisor_activity().record_automatic_input();
         self.0
             .queue_fenced_user_input_submission(text, enter, delay, deadline, fence)
     }
@@ -553,6 +564,7 @@ impl TerminalRuntime {
         fence: crate::supervisor::fence::SubmitFence,
         reservation: crate::pty::actor::InputReservation,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
+        self.supervisor_activity().record_automatic_input();
         self.0.queue_reserved_user_input_submission(
             text,
             enter,

@@ -31,6 +31,8 @@ const SAMPLES: &[(&str, &str)] = &[
     ("client.window_title.clear", r#"{}"#),
     ("client_shell.surface.set", r#"{"active":true}"#),
     ("session.snapshot", r#"{}"#),
+    ("session.sleep_settings.get", r#"{}"#),
+    ("session.sleep_settings.set", r#"{"after_hours":24}"#),
     ("workspace.create", r#"{}"#),
     ("workspace.list", r#"{}"#),
     ("workspace.search", r#"{}"#),
@@ -196,6 +198,7 @@ const SAMPLES: &[(&str, &str)] = &[
 
 /// Methods that `request_changes_ui` must report as changing the UI.
 const CHANGES_UI: &[&str] = &[
+    "session.sleep_settings.set",
     "server.reload_config",
     "server.reload_agent_manifests",
     "notification.show",
@@ -261,6 +264,7 @@ const CHANGES_UI: &[&str] = &[
 
 /// Methods that `request_changes_ui` must report as leaving the UI alone.
 const NO_UI_CHANGE: &[&str] = &[
+    "session.sleep_settings.get",
     "ping",
     "server.stop",
     "server.live_handoff",
@@ -318,13 +322,15 @@ const NO_UI_CHANGE: &[&str] = &[
 ];
 
 /// Number of `Method` variants; `variant_ordinal` returns 0..VARIANT_COUNT.
-const VARIANT_COUNT: usize = 115;
+const VARIANT_COUNT: usize = 117;
 
 /// Returns the declaration position of a variant. The match is exhaustive on
 /// purpose: adding a `Method` variant fails to compile here until the variant
 /// gets an ordinal, a sample and a UI classification above.
 fn variant_ordinal(method: &Method) -> usize {
     match method {
+        Method::SessionSleepSettingsGet(_) => 115,
+        Method::SessionSleepSettingsSet(_) => 116,
         Method::Ping(_) => 0,
         Method::ServerStop(_) => 1,
         Method::ServerLiveHandoff(_) => 2,

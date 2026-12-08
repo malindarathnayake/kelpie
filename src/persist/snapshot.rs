@@ -111,6 +111,8 @@ pub struct PaneSnapshot {
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sleeping_agent: Option<crate::agent_sleep::SleepingAgent>,
     /// Fork: a permanent supervisor delegation, restored only for the same agent session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor_delegation: Option<PaneDelegationSnapshot>,
@@ -428,6 +430,7 @@ fn capture_tab(
                 agent_session,
                 agent_resume,
                 launch_argv,
+                sleeping_agent: terminal.and_then(|terminal| terminal.sleeping_agent.clone()),
                 supervisor_delegation: None,
             },
         );
@@ -748,6 +751,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                sleeping_agent: None,
                 supervisor_delegation: None,
             },
         );
@@ -761,6 +765,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                sleeping_agent: None,
                 supervisor_delegation: None,
             },
         );
@@ -1448,6 +1453,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                sleeping_agent: None,
                 supervisor_delegation: None,
             },
         );
@@ -1463,6 +1469,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                sleeping_agent: None,
                 supervisor_delegation: None,
             },
         );

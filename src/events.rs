@@ -76,6 +76,12 @@ pub(crate) struct WorktreeReadData {
 /// An event from a background task to the main loop.
 #[derive(Debug)]
 pub enum AppEvent {
+    /// Events from a resumed runtime are fenced from the process it replaced.
+    AgentSleepRuntime {
+        terminal_id: crate::terminal::TerminalId,
+        generation: u64,
+        event: Box<AppEvent>,
+    },
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,

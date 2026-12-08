@@ -1,5 +1,33 @@
 use super::*;
 
+fn sleeping_terminal_frame(
+    terminal: &crate::terminal::TerminalState,
+    area: Rect,
+) -> Option<FrameData> {
+    use ratatui::widgets::{Paragraph, Widget, Wrap};
+
+    let saved = terminal.sleeping_agent.as_ref()?;
+    let status = terminal.restore_error.as_deref().unwrap_or(
+        if matches!(
+            terminal.sleep_phase,
+            Some(crate::agent_sleep::SleepPhase::Waking { .. })
+        ) {
+            "Resuming your saved conversation... Input is held until it is ready."
+        } else {
+            "Sleeping to save computer resources. Reopen this terminal to resume."
+        },
+    );
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    Paragraph::new(format!("{status}\n\n{}", saved.screen_text))
+        .wrap(Wrap { trim: false })
+        .render(area, &mut buffer);
+    Some(FrameData::from_ratatui_buffer_with_hyperlinks(
+        &buffer,
+        None,
+        &[],
+    ))
+}
+
 impl HeadlessServer {
     pub(super) fn note_interactive_input(&mut self, pane_id: crate::layout::PaneId, now: Instant) {
         self.interactive_input_deadlines
@@ -819,58 +847,105 @@ impl HeadlessServer {
                 ClientConnectionMode::TerminalPending => continue,
                 ClientConnectionMode::TerminalAttach { terminal_id }
                 | ClientConnectionMode::TerminalObserve { terminal_id } => {
-                    let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) else {
-                        self.send_to_client(
-                            client_id,
-                            ServerMessage::ServerShutdown {
-                                reason: Some(format!(
-                                    "terminal attach ended: terminal {terminal_id} not found"
-                                )),
-                            },
+                    let waking = self
+                        .terminal_id_by_string(&terminal_id)
+                        .and_then(|id| self.app.state.terminals.get(&id))
+                        .is_some_and(|terminal| {
+                            matches!(
+                                terminal.sleep_phase,
+                                Some(
+                                    crate::agent_sleep::SleepPhase::Waking { .. }
+                                        | crate::agent_sleep::SleepPhase::Checking { .. }
+                                )
+                            )
+                        })
+                        && self.runtime_for_terminal_id_string(&terminal_id).is_some();
+                    if let Some(frame) = self
+                        .terminal_id_by_string(&terminal_id)
+                        .and_then(|id| self.app.state.terminals.get(&id))
+                        .filter(|_| !waking)
+                        .and_then(|terminal| sleeping_terminal_frame(terminal, area))
+                    {
+                        frame
+                    } else {
+                        let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id)
+                        else {
+                            self.send_to_client(
+                                client_id,
+                                ServerMessage::ServerShutdown {
+                                    reason: Some(format!(
+                                        "terminal attach ended: terminal {terminal_id} not found"
+                                    )),
+                                },
+                            );
+                            broken_clients.push(client_id);
+                            continue;
+                        };
+                        let (synchronized, epoch) = runtime.synchronized_output_state();
+                        if synchronized {
+                            if let Some(client) = self.clients.get_mut(&client_id) {
+                                client.render_state.request_recompute();
+                            }
+                            continue;
+                        }
+                        let render_started = crate::render_prof::timer();
+                        // Draws never consume the pane's dirty rows (see
+                        // `PaneTerminal::render`).
+                        let (mut buffer, mut cursor) =
+                            crate::server::render_stream::render_terminal_virtual(runtime, area);
+                        crate::render_prof::duration_since(
+                            "full_render.render_terminal_virtual",
+                            render_started,
                         );
-                        broken_clients.push(client_id);
-                        continue;
-                    };
-                    let (synchronized, epoch) = runtime.synchronized_output_state();
-                    if synchronized {
-                        if let Some(client) = self.clients.get_mut(&client_id) {
-                            client.render_state.request_recompute();
+                        let hyperlinks_started = crate::render_prof::timer();
+                        let mut hyperlinks = runtime.visible_hyperlinks(area);
+                        if waking {
+                            use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
+                            let status = self.terminal_id_by_string(&terminal_id)
+                                .and_then(|id| self.app.state.terminals.get(&id))
+                                .map(|terminal| terminal.restore_error.as_deref().unwrap_or(
+                                    if matches!(terminal.sleep_phase, Some(crate::agent_sleep::SleepPhase::Checking { .. })) {
+                                        "Checking conversation before sleep. Typing cancels sleep; input is held briefly."
+                                    } else {
+                                        "Resuming saved conversation — Esc can dismiss startup prompts. Other input is held."
+                                    })).unwrap_or("Checking conversation...");
+                            let notice = Paragraph::new(status).wrap(Wrap { trim: false });
+                            let notice_area = Rect {
+                                height: (notice.line_count(area.width.max(1)) as u16)
+                                    .min(area.height),
+                                ..area
+                            };
+                            Clear.render(notice_area, &mut buffer);
+                            notice.render(notice_area, &mut buffer);
+                            cursor = None;
+                            hyperlinks.retain(|((_, y), _, _)| *y >= notice_area.bottom());
                         }
-                        continue;
+                        crate::render_prof::duration_since(
+                            "full_render.visible_hyperlinks",
+                            hyperlinks_started,
+                        );
+                        let (synchronized, after_epoch) = runtime.synchronized_output_state();
+                        if synchronized || after_epoch != epoch {
+                            if let Some(client) = self.clients.get_mut(&client_id) {
+                                client.render_state.request_recompute();
+                            }
+                            if !synchronized {
+                                self.app.render_dirty.request_generic();
+                            }
+                            continue;
+                        }
+                        let frame_started = crate::render_prof::timer();
+                        let frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+                            &buffer,
+                            cursor,
+                            &hyperlinks,
+                        );
+                        crate::render_prof::duration_since(
+                            "full_render.frame_build",
+                            frame_started,
+                        );
+                        frame
                     }
-                    let render_started = crate::render_prof::timer();
-                    // Draws never consume the pane's dirty rows (see
-                    // `PaneTerminal::render`).
-                    let (buffer, cursor) =
-                        crate::server::render_stream::render_terminal_virtual(runtime, area);
-                    crate::render_prof::duration_since(
-                        "full_render.render_terminal_virtual",
-                        render_started,
-                    );
-                    let hyperlinks_started = crate::render_prof::timer();
-                    let hyperlinks = runtime.visible_hyperlinks(area);
-                    crate::render_prof::duration_since(
-                        "full_render.visible_hyperlinks",
-                        hyperlinks_started,
-                    );
-                    let (synchronized, after_epoch) = runtime.synchronized_output_state();
-                    if synchronized || after_epoch != epoch {
-                        if let Some(client) = self.clients.get_mut(&client_id) {
-                            client.render_state.request_recompute();
-                        }
-                        if !synchronized {
-                            self.app.render_dirty.request_generic();
-                        }
-                        continue;
-                    }
-                    let frame_started = crate::render_prof::timer();
-                    let frame = FrameData::from_ratatui_buffer_with_hyperlinks(
-                        &buffer,
-                        cursor,
-                        &hyperlinks,
-                    );
-                    crate::render_prof::duration_since("full_render.frame_build", frame_started);
-                    frame
                 }
             };
 
@@ -1071,3 +1146,7 @@ impl HeadlessServer {
         debug!(cols, rows, foreground_client_id = ?self.foreground_client_id, "rendered virtual frame(s)");
     }
 }
+
+#[cfg(test)]
+#[path = "agent_sleep_render_tests.rs"]
+mod agent_sleep_render_tests;

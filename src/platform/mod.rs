@@ -151,6 +151,42 @@ pub struct ForegroundJob {
     pub processes: Vec<ForegroundProcess>,
 }
 
+/// One process in an ownership snapshot, including detached descendants.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnedProcess {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub start_token: u64,
+    pub argv: Vec<String>,
+}
+
+pub(crate) fn owned_tree_ids(root: u32, parents: &[(u32, u32)]) -> Option<Vec<u32>> {
+    if !parents.iter().any(|(pid, _)| *pid == root) {
+        return None;
+    }
+    let mut children = std::collections::HashMap::<u32, Vec<u32>>::new();
+    for (pid, parent) in parents {
+        children.entry(*parent).or_default().push(*pid);
+    }
+    let mut result = vec![root];
+    let mut seen = std::collections::HashSet::from([root]);
+    let mut index = 0;
+    while index < result.len() {
+        if result.len() > 8192 {
+            return None;
+        }
+        if let Some(next) = children.get(&result[index]) {
+            for pid in next {
+                if seen.insert(*pid) {
+                    result.push(*pid);
+                }
+            }
+        }
+        index += 1;
+    }
+    Some(result)
+}
+
 /// A request from outside the process to stop the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerQuitSignal {
@@ -852,6 +888,26 @@ fn child_exit_classification_only_checkpoints_interruptions() {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn owned_process_tree_keeps_detached_descendants_and_excludes_unrelated_processes() {
+        // Process groups and sessions are deliberately irrelevant to ancestry.
+        let parents = [(10, 1), (11, 10), (12, 11), (13, 12), (20, 1), (21, 20)];
+        assert_eq!(
+            super::owned_tree_ids(10, &parents),
+            Some(vec![10, 11, 12, 13])
+        );
+        assert_eq!(super::owned_tree_ids(99, &parents), None);
+    }
+
+    #[test]
+    fn owned_process_tree_is_bounded_and_handles_inconsistent_parent_cycles() {
+        assert_eq!(
+            super::owned_tree_ids(10, &[(10, 11), (11, 10)]),
+            Some(vec![10, 11])
+        );
+        let parents: Vec<_> = (1..=8193).map(|pid| (pid, pid - 1)).collect();
+        assert!(super::owned_tree_ids(1, &parents).is_none());
+    }
     use super::*;
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -1,5 +1,14 @@
 use std::path::{Path, PathBuf};
 
+pub(crate) fn native_socket_identity(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path)?;
+    Ok([metadata.dev(), metadata.ino()]
+        .into_iter()
+        .flat_map(u64::to_le_bytes)
+        .collect())
+}
+
 pub(crate) struct ChildPipe(std::fs::File);
 
 impl ChildPipe {
@@ -605,7 +614,10 @@ pub(crate) fn local_offset_secs_at(unix_secs: i64) -> Option<i64> {
     if unsafe { libc::localtime_r(&timestamp, &mut local) }.is_null() {
         return None;
     }
-    Some(i64::from(local.tm_gmtoff))
+    // tm_gmtoff is a 32-bit long on some Unix targets and i64 on macOS.
+    #[allow(clippy::useless_conversion)]
+    let offset = i64::from(local.tm_gmtoff);
+    Some(offset)
 }
 
 pub(crate) fn status_commands_supported() -> bool {

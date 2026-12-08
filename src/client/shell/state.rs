@@ -440,6 +440,7 @@ pub(super) enum ClientSettingsSection {
     Sound,
     Toast,
     Integrations,
+    Agents,
     /// Fork: supervisor and server access switches (apply on server restart).
     Access,
     /// Fork: read-only host facts of the attached server.
@@ -468,6 +469,7 @@ impl ClientSettingsSection {
         Self::Sound,
         Self::Toast,
         Self::Integrations,
+        Self::Agents,
         Self::Access,
         Self::Host,
         Self::Usage,
@@ -483,6 +485,7 @@ impl ClientSettingsSection {
             Self::Sound => "sound",
             Self::Toast => "toasts",
             Self::Integrations => "integrations",
+            Self::Agents => "agents",
             Self::Access => "access",
             Self::Host => "host",
             Self::Usage => "usage",
@@ -517,6 +520,20 @@ pub(super) struct ClientSettingsOverlay {
     pub(super) system: Box<super::system_panel::SystemPanelState>,
     /// Fork: the Filter section's values.
     pub(super) filter: FilterSettings,
+    pub(super) agent_sleep: Box<ClientAgentSleepSettings>,
+}
+
+/// Allocated once when Settings opens, keeping the general overlay enum small.
+#[derive(Debug, Default)]
+pub(super) struct ClientAgentSleepSettings {
+    pub(super) hours: Option<u32>,
+    pub(super) loading: bool,
+    pub(super) help: bool,
+    pub(super) error: Option<String>,
+    /// The server whose acknowledged sleep policy is shown in this overlay.
+    pub(super) endpoint: Option<ClientEndpointId>,
+    /// Ignore late replies from an earlier request or a closed settings overlay.
+    pub(super) request_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -734,6 +751,7 @@ pub(super) enum PendingEndpointKind {
     ReloadConfig,
     IntegrationList,
     IntegrationInstall,
+    AgentSleepSettings,
     PrepareWorktreeCreate {
         workspace_id: String,
     },

@@ -326,6 +326,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             usage: Default::default(),
             system: Default::default(),
             filter: Default::default(),
+            agent_sleep: Box::default(),
         }),
     ];
     for overlay in overlays {

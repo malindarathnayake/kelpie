@@ -5,10 +5,14 @@
 
 pub(crate) mod actions;
 mod agent_resume;
+mod agent_sleep;
+mod agent_sleep_helpers;
+mod agent_sleep_probe;
 #[cfg(test)]
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
+mod codex_sleep;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
 pub(crate) use api::restart::{parse_restart_agents, RestartStartError};
 mod api;
@@ -146,6 +150,12 @@ pub struct App {
     pub(crate) pending_agent_resume_deadline: Option<Instant>,
     /// Fork: the active and last "restart agents" run.
     pub(crate) agent_restart: api::restart::AgentRestartState,
+    pub(crate) agent_sleep_after_hours: u32,
+    pub(crate) next_agent_sleep_check: Instant,
+    pub(crate) has_agent_wakes: bool,
+    codex_sleep_probe: Option<codex_sleep::PendingProbe>,
+    codex_sleep_clearance: Option<codex_sleep::Clearance>,
+    pub(crate) last_sleep_visible: std::collections::HashSet<crate::terminal::TerminalId>,
     pub(crate) pending_host_appearance_deadline: Option<Instant>,
     pane_host_appearance: Option<crate::terminal_theme::HostAppearance>,
     startup_per_agent_delay: Duration,
@@ -697,6 +707,12 @@ impl App {
                 config.session.restart_stagger_ms,
                 config.session.restart_exit_timeout_ms,
             ),
+            agent_sleep_after_hours: config.session.agent_sleep_after_hours,
+            next_agent_sleep_check: Instant::now() + Duration::from_secs(60),
+            has_agent_wakes: false,
+            codex_sleep_probe: None,
+            codex_sleep_clearance: None,
+            last_sleep_visible: std::collections::HashSet::new(),
             pending_host_appearance_deadline: None,
             pane_host_appearance: None,
             startup_per_agent_delay: Duration::from_millis(
@@ -917,6 +933,10 @@ impl App {
         let mut diagnostics = load_diagnostics.to_vec();
         let invalid_section =
             |section: &str| invalid_sections.iter().any(|invalid| invalid == section);
+
+        if !invalid_section("session") {
+            self.agent_sleep_after_hours = config.session.agent_sleep_after_hours;
+        }
 
         if !invalid_section("keys") {
             match config.live_keybinds_with_diagnostics() {
@@ -3257,7 +3277,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_next_loop_deadline_returns_none_when_resize_poll_is_only_deadline() {
+    fn headless_next_loop_deadline_keeps_sleep_maintenance_without_resize_polling() {
         let mut app = test_app();
         let now = Instant::now();
         app.config_diagnostic_deadline = None;
@@ -3268,7 +3288,7 @@ mod tests {
 
         assert_eq!(
             app.next_headless_loop_deadline_with_git_refresh(now, false, true),
-            None
+            Some(app.next_agent_sleep_check)
         );
     }
 

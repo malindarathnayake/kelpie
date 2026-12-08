@@ -594,6 +594,10 @@ impl PaneTerminal {
         self.ghostty.recent_unwrapped_text_snapshot(lines)
     }
 
+    pub(crate) fn active_area_text(&self) -> Option<String> {
+        self.ghostty.active_area_text()
+    }
+
     pub fn recent_unwrapped_ansi(&self, lines: usize) -> String {
         self.ghostty.recent_unwrapped_ansi(lines)
     }
@@ -2407,6 +2411,26 @@ impl GhosttyPaneTerminal {
             .unwrap_or_default()
     }
 
+    /// Read only the current active area, independent of the user's scroll position.
+    /// Unlike a recent-history tail, blank rows do not pull old history into it.
+    pub(crate) fn active_area_text(&self) -> Option<String> {
+        let core = self.core.lock().ok()?;
+        let terminal = &core.terminal;
+        let rows = usize::from(terminal.rows().ok()?);
+        let cols = terminal.cols().ok()?;
+        let total_rows = terminal.total_rows().ok()?;
+        if rows == 0 || cols == 0 || total_rows == 0 {
+            return None;
+        }
+        terminal
+            .read_text_screen(
+                (0, u32::try_from(total_rows.saturating_sub(rows)).ok()?),
+                (cols - 1, u32::try_from(total_rows - 1).ok()?),
+                false,
+            )
+            .ok()
+    }
+
     pub fn recent_unwrapped_ansi(&self, lines: usize) -> String {
         self.recent_unwrapped_ansi_snapshot(lines).text
     }
@@ -3859,6 +3883,20 @@ mod tests {
     use super::*;
     use ratatui::{layout::Rect, style::Color};
     use tokio::sync::mpsc;
+
+    #[test]
+    fn active_area_read_excludes_old_history_even_when_current_screen_is_blank() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(80, 4, 200).unwrap();
+        terminal.write(b"/status\r\nSession: old\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
+        terminal.write(b"\x1b[2J\x1b[H");
+        let pane = PaneTerminal::new(GhosttyPaneTerminal::new(terminal, tx).unwrap());
+        assert!(pane.active_area_text().unwrap().trim().is_empty());
+        assert!(pane
+            .recent_unwrapped_text_snapshot(100)
+            .text
+            .contains("Session: old"));
+    }
 
     #[test]
     fn plain_page_keys_host_scroll_for_shell_like_decckm_with_bracketed_paste() {

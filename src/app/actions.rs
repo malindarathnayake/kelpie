@@ -1392,6 +1392,8 @@ impl AppState {
 
     pub fn handle_app_event(&mut self, event: AppEvent) -> Vec<PaneStateUpdate> {
         match event {
+            // The runtime-owning App verifies and unwraps these before state sees them.
+            AppEvent::AgentSleepRuntime { .. } => Vec::new(),
             AppEvent::PaneDied { pane_id, .. } => {
                 self.handle_pane_died(pane_id);
                 Vec::new()
@@ -1575,13 +1577,48 @@ impl AppState {
                 );
                 let updates = self
                     .update_terminal_state(pane_id, |terminal| {
-                        terminal.set_agent_session_ref_for_session_start(
-                            source,
-                            agent_label,
-                            session_ref,
+                        let mutation = terminal.set_agent_session_ref_for_session_start(
+                            source.clone(),
+                            agent_label.clone(),
+                            session_ref.clone(),
                             seq,
-                            session_start_source,
-                        )
+                            session_start_source.clone(),
+                        );
+                        if mutation.is_some() {
+                            if let (
+                                Some(saved),
+                                Some(crate::agent_sleep::SleepPhase::Waking {
+                                    generation,
+                                    ready,
+                                    deadline,
+                                    started_at_ms,
+                                    ..
+                                }),
+                            ) = (&terminal.sleeping_agent, terminal.sleep_phase)
+                            {
+                                // Startup reason is optional in native reports. Identity
+                                // comes from the accepted session and fresh launch boundary.
+                                if source == saved.source
+                                    && agent_label == saved.agent
+                                    && session_ref.as_ref() == Some(&saved.session_ref)
+                                    && crate::agent_sleep::report_is_fresh(
+                                        seq,
+                                        started_at_ms,
+                                        crate::supervisor::now_ms(),
+                                    )
+                                {
+                                    terminal.sleep_phase =
+                                        Some(crate::agent_sleep::SleepPhase::Waking {
+                                            generation,
+                                            verified: true,
+                                            ready,
+                                            deadline,
+                                            started_at_ms,
+                                        });
+                                }
+                            }
+                        }
+                        mutation
                     })
                     .into_iter()
                     .collect();

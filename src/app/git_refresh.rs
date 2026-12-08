@@ -737,7 +737,7 @@ mod tests {
 
         assert_eq!(
             app.next_headless_loop_deadline_with_git_refresh(now, false, false),
-            None
+            Some(app.next_agent_sleep_check)
         );
         assert_eq!(
             app.next_headless_loop_deadline_with_git_refresh(now, false, true),

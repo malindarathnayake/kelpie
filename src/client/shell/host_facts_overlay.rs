@@ -114,6 +114,7 @@ mod tests {
             usage: Default::default(),
             system: Default::default(),
             filter: Default::default(),
+            agent_sleep: Box::default(),
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
         let rendered = super::super::settings_overlay::render_settings_overlay(

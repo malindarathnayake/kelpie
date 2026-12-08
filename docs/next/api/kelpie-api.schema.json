@@ -1370,6 +1370,21 @@
           ],
           "type": "object"
         },
+        "AgentSleepSettingsParams": {
+          "description": "Resource policy owned by the server receiving this request, including remote hosts.",
+          "properties": {
+            "after_hours": {
+              "description": "Hours of inactivity before sleep. Zero means never.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "after_hours"
+          ],
+          "type": "object"
+        },
         "AgentStartParams": {
           "properties": {
             "args": {
@@ -5208,6 +5223,38 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "session.sleep_settings.get",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "session.sleep_settings.set",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentSleepSettingsParams"
             }
           },
           "required": [
@@ -11215,6 +11262,24 @@
               "required": [
                 "type",
                 "snapshot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "after_hours": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "agent_sleep_settings",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "after_hours"
               ],
               "type": "object"
             },

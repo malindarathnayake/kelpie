@@ -642,6 +642,9 @@ fn server_stop_request_logs_its_caller() {
     BufReader::new(stream).read_line(&mut response).unwrap();
     assert!(response.contains("\"ok\""), "{response}");
 
+    // An undrained controlling PTY can keep a macOS child in the exiting state.
+    // The stop reply is already received; release the test's terminal before wait.
+    spawned.close_master();
     assert!(wait_for_exit(&mut spawned.child, Duration::from_secs(10)));
     let line = wait_for_log_line(
         &server_log_path(&config_home),

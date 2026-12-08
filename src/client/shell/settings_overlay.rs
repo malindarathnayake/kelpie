@@ -59,6 +59,8 @@ pub(super) fn render_settings_overlay(
         .unwrap_or(u16::MAX)
         .saturating_add(16)
         .clamp(22, buffer.area.height.saturating_sub(2).max(22))
+    } else if settings.section == ClientSettingsSection::Agents {
+        25
     } else {
         22
     };
@@ -78,7 +80,7 @@ pub(super) fn render_settings_overlay(
         }
         (None, None) => popup(
             buffer.area,
-            super::super::usage_panel::settings_min_width(),
+            super::super::usage_panel::settings_min_width().max(84),
             height,
         )?,
     };
@@ -273,6 +275,83 @@ pub(super) fn render_settings_overlay(
         ClientSettingsSection::Integrations => {
             render_integrations(buffer, content, settings, palette);
         }
+        ClientSettingsSection::Agents => {
+            let style = Style::default().fg(palette.text).bg(palette.panel_bg);
+            if settings.agent_sleep.help {
+                put_text(
+                    buffer,
+                    content.x,
+                    content.y,
+                    content.width,
+                    "Agent sleep saves computer resources",
+                    style,
+                );
+                let lines = super::super::settings::agent_sleep_help_lines(content.width);
+                let visible = usize::from(content.height.saturating_sub(3));
+                let scroll = settings.selected.min(lines.len().saturating_sub(visible));
+                for (i, line) in lines.iter().skip(scroll).take(visible).enumerate() {
+                    put_text(
+                        buffer,
+                        content.x,
+                        content.y + 2 + i as u16,
+                        content.width,
+                        line,
+                        style,
+                    );
+                }
+                if content.height > 1 {
+                    let rect = Rect::new(content.x, content.bottom() - 1, content.width, 1);
+                    draw_choice(buffer, rect, "Back to agent settings", true, false, palette);
+                    choice_hits.push((rect, 0));
+                }
+            } else {
+                let label = match settings.agent_sleep.hours {
+                    Some(0) => "Agents will stay awake".to_owned(),
+                    Some(1) => "Put agents to sleep after 1 hour of inactivity".to_owned(),
+                    Some(hours) => format!("Put agents to sleep after {hours} hours of inactivity"),
+                    None => "Agent inactivity sleep".to_owned(),
+                };
+                put_text(buffer, content.x, content.y, content.width, &label, style);
+                let status = settings.agent_sleep.error.as_deref().unwrap_or(
+                    if settings.agent_sleep.loading {
+                        "Loading settings from this server..."
+                    } else {
+                        "Save computer resources; applies to the connected server"
+                    },
+                );
+                put_text(
+                    buffer,
+                    content.x,
+                    content.y + 1,
+                    content.width,
+                    status,
+                    style.fg(palette.overlay1),
+                );
+                let hours = super::super::settings::AGENT_SLEEP_HOURS;
+                let visible = usize::from(content.height.saturating_sub(3));
+                let scroll = settings.selected.saturating_sub(visible.saturating_sub(1));
+                for (offset, index) in (0..=hours.len()).skip(scroll).take(visible).enumerate() {
+                    let value = hours.get(index).copied();
+                    let label = match value {
+                        None => "Learn more...".to_owned(),
+                        Some(0) => "Never".to_owned(),
+                        Some(1) => "1 hour".to_owned(),
+                        Some(hours) => format!("{hours} hours"),
+                    };
+                    let rect =
+                        Rect::new(content.x, content.y + 3 + offset as u16, content.width, 1);
+                    draw_choice(
+                        buffer,
+                        rect,
+                        &label,
+                        index == settings.selected,
+                        value.is_some() && settings.agent_sleep.hours == value,
+                        palette,
+                    );
+                    choice_hits.push((rect, index));
+                }
+            }
+        }
         ClientSettingsSection::Access => {
             let rows: Vec<String> = crate::config::AccessSetting::SHOWN
                 .iter()
@@ -420,6 +499,11 @@ pub(super) fn render_settings_overlay(
         | ClientSettingsSection::Usage
         | ClientSettingsSection::System
         | ClientSettingsSection::Filter => false,
+        ClientSettingsSection::Agents => {
+            settings.agent_sleep.help
+                || settings.selected == super::super::settings::AGENT_SLEEP_HOURS.len()
+                || (!settings.agent_sleep.loading && settings.agent_sleep.hours.is_some())
+        }
         _ => true,
     };
     let labels = if show_primary { vec![10, 12] } else { vec![12] };
@@ -431,6 +515,13 @@ pub(super) fn render_settings_overlay(
             primary,
             if settings.section == ClientSettingsSection::Integrations {
                 " ↵ install "
+            } else if settings.section == ClientSettingsSection::Agents && settings.agent_sleep.help
+            {
+                " ↵ back "
+            } else if settings.section == ClientSettingsSection::Agents
+                && settings.selected == super::super::settings::AGENT_SLEEP_HOURS.len()
+            {
+                " ↵ details "
             } else {
                 " ↵ apply "
             },
@@ -446,7 +537,11 @@ pub(super) fn render_settings_overlay(
     button(
         buffer,
         close,
-        " esc close ",
+        if settings.section == ClientSettingsSection::Agents && settings.agent_sleep.help {
+            " close "
+        } else {
+            " esc close "
+        },
         Style::default()
             .fg(palette.text)
             .bg(palette.surface0)
@@ -475,6 +570,11 @@ pub(super) fn render_settings_overlay(
                 " pgup/pgdn scroll  tab section"
             } else if settings.section == ClientSettingsSection::Filter {
                 " ↑↓ select  ↵ change  tab section"
+            } else if settings.section == ClientSettingsSection::Agents && settings.agent_sleep.help
+            {
+                " ↑↓ scroll  enter/esc back  tab section"
+            } else if settings.section == ClientSettingsSection::Agents {
+                " ↑↓ select  enter apply  r refresh  tab section"
             } else {
                 " ↑↓ select  tab section"
             },

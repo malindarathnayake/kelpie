@@ -40,14 +40,22 @@ impl SessionWriter {
         snapshot: &SessionSnapshot,
         history: Option<&SessionHistorySnapshot>,
     ) {
-        let result = self.preserve_unloaded().and_then(|()| {
-            self.preserve_snapshot_history();
-            super::io::save_to_path(&self.path, snapshot)
-        });
-        if let Err(err) = result {
+        if let Err(err) = self.save_checkpoint(snapshot, history) {
             crate::logging::session_save_failed(&self.path, &err.to_string());
-            return;
         }
+    }
+
+    /// Commit the durable session before a caller releases its live processes.
+    /// Ordinary autosaves may log and continue; a sleep transition must be able
+    /// to refuse shutdown when the primary snapshot could not be written.
+    pub(crate) fn save_checkpoint(
+        &mut self,
+        snapshot: &SessionSnapshot,
+        history: Option<&SessionHistorySnapshot>,
+    ) -> io::Result<()> {
+        self.preserve_unloaded()?;
+        self.preserve_snapshot_history();
+        super::io::save_to_path(&self.path, snapshot)?;
         // Optional history failure must not reclassify our committed layout as unloaded.
         self.protect_unloaded = false;
         self.preserve_snapshot_history();
@@ -56,6 +64,15 @@ impl SessionWriter {
             crate::logging::session_save_failed(&history_path, &err.to_string());
         }
         crate::logging::session_saved(&self.path, snapshot.workspaces.len());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at_path_for_test(path: PathBuf) -> Self {
+        Self {
+            path,
+            protect_unloaded: false,
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -313,6 +330,23 @@ mod tests {
 
     fn snapshots(writer: &SessionWriter) -> Vec<(u128, PathBuf)> {
         recovery_files(&writer.path.with_file_name("session-snapshots")).unwrap()
+    }
+
+    #[test]
+    fn sleep_checkpoint_reports_failed_primary_write_and_can_retry() {
+        let mut writer = writer(false);
+        // A directory at the target cannot be replaced by the session file.
+        // This is deterministic even when tests run with elevated privileges.
+        std::fs::create_dir(&writer.path).unwrap();
+        let saved = snapshot();
+        assert!(writer.save_checkpoint(&saved, None).is_err());
+        assert!(writer.path.is_dir());
+        std::fs::remove_dir(&writer.path).unwrap();
+        writer.save_checkpoint(&saved, None).unwrap();
+        let bytes = std::fs::read(&writer.path).unwrap();
+        let restored: SessionSnapshot = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored.workspaces.len(), saved.workspaces.len());
+        std::fs::remove_dir_all(writer.path.parent().unwrap()).unwrap();
     }
 
     #[test]

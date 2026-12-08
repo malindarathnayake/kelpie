@@ -1202,10 +1202,14 @@ impl AppState {
 
     pub(crate) fn pane_exposes_host_cursor(
         &self,
-        _ws_idx: usize,
-        _pane_id: crate::layout::PaneId,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
     ) -> bool {
-        true
+        self.workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.terminal_id(pane_id))
+            .and_then(|id| self.terminals.get(id))
+            .is_none_or(|terminal| terminal.sleep_phase.is_none())
     }
 
     pub(crate) fn refresh_agent_manifest_summaries(&mut self) {

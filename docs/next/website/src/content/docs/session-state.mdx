@@ -123,6 +123,22 @@ Busy, blocked, unknown-state or edited panes, panes without a session id reporte
 
 A restart starts only from an attached Kelpie window. `kelpie agent restart --dry-run` and the `agent.restart_plan` API method show the plan but never run it, so a supervisor or script cannot restart your agents.
 
+## Agent inactivity sleep
+
+Kelpie can put eligible inactive agents to sleep to save computer resources. The default timeout is **24 hours**. Change it in **Settings → agents**, where **Learn more** explains the behavior. **Never** keeps agents running.
+
+A sleeping conversation keeps its pane, workspace entry, and saved native conversation reference. Select the existing pane to resume that conversation. Sleeping conversations remain asleep through a Kelpie server restart until selected again.
+
+During resume, typed text, pasted content, and Enter wait until the saved conversation is confirmed and ready. The startup screen stays visible; press Esc to dismiss a startup notice if needed. Kelpie does not choose update actions automatically.
+
+Sleep stops the agent and its owned tool processes. The agent reconnects tools when it resumes. Browser page state, live connections, and interpreter variables held only in memory must be recreated. Saved conversations, files, and saved browser profiles remain on disk; sleep does not delete them.
+
+Shared tools stay running while other conversations use them. Codex may take a little longer to release its conversation's resources after its terminal client stops. Kelpie checks the displayed Codex conversation before sleeping; typing during that check cancels sleep and waits briefly before reaching the agent.
+
+The timeout alone does not authorize stopping work. Active work, pending approvals, unsent input, and other signs that a session cannot safely sleep keep it awake. A missing or uncertain resume reference also keeps it awake. A **done** label means a turn finished; it does not prove that all background work ended.
+
+The timeout applies to the server hosting the agents. Changing it while connected to an SSH machine affects that machine. The config value is `[session] agent_sleep_after_hours`, with `0` meaning Never.
+
 ## Live handoff
 
 Live handoff is for update and remote attach flows that need to replace a running Kelpie server. It asks the old server to transfer live panes to the new server, so pane processes can keep running across the server replacement.

@@ -168,6 +168,7 @@ impl App {
             self.agent_metadata_deadline,
             self.pending_agent_resume_deadline,
             self.agent_restart_deadline(),
+            Some(self.next_agent_sleep_check),
             self.pending_host_appearance_deadline,
             self.session_save_deadline,
             self.next_tab_bar_status_deadline(),

@@ -52,6 +52,21 @@ Reload applies most UI settings without restarting panes. Startup-only settings 
 
 Themes, sidebar layouts, copy behavior, and other presentation settings come from the client's local config, including when viewing an SSH machine. Pane defaults, worktrees, integrations, and custom commands belong to the server where the panes run. The UI's `reload config` action reloads both the client's local settings and the selected server's config. Local keybindings reload too; `--remote-keybindings server` instead uses the selected server's keybindings.
 
+## Agent inactivity sleep
+
+Open **Settings → agents** to choose how long inactive agents stay running. The default is **24 hours**. Choose **Never** to keep them running, or **Learn more** for what survives sleep.
+
+This setting belongs to the connected server. Changing it while viewing an SSH machine changes that machine's setting, not your local server's. Kelpie shows the new value only after the server confirms it. Older servers that do not support agent sleep keep their existing behavior and report that the setting is unavailable.
+
+You can also set the timeout in that server's config:
+
+```toml
+[session]
+agent_sleep_after_hours = 24
+```
+
+The value is a whole number of hours; `0` means Never. Reloading config applies the timeout without restarting agents. See [Agent inactivity sleep](/docs/session-state/#agent-inactivity-sleep) for how sleeping conversations resume.
+
 ## Headless terminal size
 
 When no client is attached, the server uses a 120×40 virtual terminal for layout and newly created panes. Change that fallback for headless orchestration with:

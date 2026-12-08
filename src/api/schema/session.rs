@@ -21,3 +21,11 @@ pub struct SessionSnapshot {
     pub layouts: Vec<PaneLayoutSnapshot>,
     pub agents: Vec<AgentInfo>,
 }
+/// Resource policy owned by the server receiving this request, including remote hosts.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct AgentSleepSettingsParams {
+    /// Hours of inactivity before sleep. Zero means never.
+    pub after_hours: u32,
+}

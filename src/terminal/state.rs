@@ -165,6 +165,11 @@ pub struct TerminalState {
     agent_process_acquisition_pending: bool,
     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
     pub restore_error: Option<String>,
+    pub(crate) sleeping_agent: Option<crate::agent_sleep::SleepingAgent>,
+    pub(crate) sleep_phase: Option<crate::agent_sleep::SleepPhase>,
+    pub(crate) sleep_probe: Option<crate::agent_sleep::NativeResumeProbe>,
+    pub(crate) sleep_generation: u64,
+    pub(crate) idle_clock: crate::agent_sleep::IdleClock,
 }
 
 impl TerminalState {
@@ -205,6 +210,11 @@ impl TerminalState {
             recent_agent_process_exit: None,
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,
+            sleeping_agent: None,
+            sleep_phase: None,
+            sleep_probe: None,
+            sleep_generation: 0,
+            idle_clock: crate::agent_sleep::IdleClock::default(),
             restore_error: None,
         }
     }
@@ -2391,6 +2401,11 @@ impl TerminalState {
     }
 
     pub fn clear_agent_runtime_identity_after_respawn(&mut self) {
+        self.sleeping_agent = None;
+        self.sleep_phase = None;
+        self.sleep_probe = None;
+        self.sleep_generation = 0;
+        self.idle_clock = crate::agent_sleep::IdleClock::default();
         self.detected_agent = None;
         self.fallback_state = AgentState::Unknown;
         self.fallback_visible_blocker = false;
@@ -6501,6 +6516,18 @@ mod tests {
     #[test]
     fn respawn_cleanup_resets_restored_agent_status() {
         let mut terminal = test_terminal();
+        terminal.sleep_probe = Some(crate::agent_sleep::NativeResumeProbe {
+            observed_session: None,
+            generation: 4,
+            owner_input_ms: None,
+            baseline_status_blocks: 0,
+            dimensions: (80, 24),
+            next_check_at: Instant::now(),
+            stage: crate::agent_sleep::NativeResumeProbeStage::Awaiting {
+                output_after_seq: 2,
+                deadline: Instant::now() + Duration::from_secs(5),
+            },
+        });
         terminal.respawn_shell_on_exit = true;
         terminal.set_agent_name("codex".into());
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
@@ -6517,6 +6544,7 @@ mod tests {
         assert!(terminal.detected_agent.is_none());
         assert!(terminal.agent_name.is_none());
         assert!(terminal.persisted_agent_session.is_none());
+        assert!(terminal.sleep_probe.is_none());
         assert!(!terminal.respawn_shell_on_exit);
         assert!(!terminal.finish_agent_process_acquisition());
     }

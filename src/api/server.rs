@@ -643,6 +643,8 @@ pub(crate) fn api_method_name(method: &Method) -> &'static str {
         Method::ClientWindowTitleClear(_) => "client.window_title.clear",
         Method::ClientShellSurfaceSet(_) => "client_shell.surface.set",
         Method::SessionSnapshot(_) => "session.snapshot",
+        Method::SessionSleepSettingsGet(_) => "session.sleep_settings.get",
+        Method::SessionSleepSettingsSet(_) => "session.sleep_settings.set",
         Method::WorkspaceCreate(_) => "workspace.create",
         Method::WorkspaceList(_) => "workspace.list",
         Method::WorkspaceSearch(_) => "workspace.search",

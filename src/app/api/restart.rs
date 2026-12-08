@@ -475,7 +475,7 @@ impl App {
             skip(AgentRestartReason::Blocked)
         } else if state == AgentState::Working {
             skip(AgentRestartReason::Working)
-        } else if state != AgentState::Idle || launch_pending {
+        } else if state != AgentState::Idle || launch_pending || terminal.sleep_phase.is_some() {
             skip(AgentRestartReason::NotReady)
         } else {
             match session_ref {
@@ -549,9 +549,8 @@ impl App {
         ) == DraftState::Clean
     }
 
-    /// The agent runs under the pane's shell, which takes the prompt back when it exits.
-    /// False when the agent is the pane's root process (`exec claude`: its exit would
-    /// close the pane) or the shell would not be free for the relaunch.
+    /// A surviving shell, or the existing shell-respawn contract after a sleep wake,
+    /// must leave the pane ready for the relaunch when the identified agent exits.
     fn restart_shell_returns(&self, ws_idx: usize, pane_id: PaneId, agent: Agent) -> bool {
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
             return false;
@@ -566,7 +565,37 @@ impl App {
         let Some((found, _, agent_pid)) = crate::detect::identify_agent_process_in_job(&job) else {
             return false;
         };
-        found == agent && crate::platform::pane_shell_outlives_agent(child_pid, agent_pid)
+        found == agent && self.restart_has_shell_after_exit(pane_id, child_pid, agent_pid)
+    }
+
+    fn restart_has_shell_after_exit(
+        &self,
+        pane_id: PaneId,
+        child_pid: u32,
+        agent_pid: u32,
+    ) -> bool {
+        (child_pid == agent_pid
+            && self.runtime_exit_action(pane_id) == super::RuntimeExitAction::RespawnShell)
+            || crate::platform::pane_shell_outlives_agent(child_pid, agent_pid)
+    }
+
+    /// An explicit owner restart takes precedence over automatic sleep for only its
+    /// queued/exiting panes. Stable pane IDs keep this true after a pane moves.
+    pub(crate) fn agent_restart_reserves_terminal(
+        &self,
+        terminal_id: &crate::terminal::TerminalId,
+    ) -> bool {
+        self.agent_restart.run.as_ref().is_some_and(|run| {
+            run.finished_at_ms.is_none()
+                && run.entries.iter().any(|entry| {
+                    matches!(
+                        entry.outcome,
+                        AgentRestartOutcome::Queued | AgentRestartOutcome::Exiting
+                    ) && self
+                        .find_pane(entry.pane)
+                        .is_some_and(|(_, pane)| &pane.attached_terminal_id == terminal_id)
+                })
+        })
     }
 
     /// Owner input reached the pane at or after `since_ms` (stamped with or without
@@ -1642,6 +1671,113 @@ mod tests {
         fn run(&self) -> AgentRestartRunReport {
             self.app.agent_restart_report().expect("a run")
         }
+    }
+
+    #[tokio::test]
+    async fn restart_keeps_a_woken_direct_agent_pane_and_resumes_its_session() {
+        let mut f = fixture(1);
+        let pane_id = f.panes[0].pane_id;
+        let terminal_id = f.panes[0].terminal_id.clone();
+        let pid = std::process::id();
+        assert!(!f.app.restart_has_shell_after_exit(pane_id, pid, pid));
+        f.terminal(0).respawn_shell_on_exit = true;
+        f.terminal(0).sleep_generation = 41;
+        assert!(f.app.restart_has_shell_after_exit(pane_id, pid, pid));
+        assert!(!f.app.restart_has_shell_after_exit(pane_id, pid, u32::MAX));
+        assert_eq!(f.start(&[0]), Ok(1));
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        f.expect_exit(0, "/exit").await;
+
+        // The same tagged exit emitted by a resumed native runtime must keep the
+        // pane and replace the direct CLI with the ordinary shell.
+        f.app.state.default_shell = super::super::test_support::exiting_test_command().into();
+        f.app.handle_internal_event(AppEvent::AgentSleepRuntime {
+            terminal_id: terminal_id.clone(),
+            generation: 41,
+            event: Box::new(AppEvent::PaneDied {
+                pane_id,
+                exit_reason: crate::platform::ChildExitReason::Exited,
+            }),
+        });
+        assert!(f.app.find_pane(pane_id).is_some());
+        assert!(!f.terminal(0).respawn_shell_on_exit);
+        let shell = f.app.terminal_runtimes.remove(&terminal_id).unwrap();
+        assert!(shell.child_pid().is_some());
+        shell.shutdown();
+        // Observe relaunch bytes on a replacement shell channel, without starting
+        // a native agent in the unit suite.
+        let (runtime, rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        f.app.terminal_runtimes.insert(terminal_id, runtime);
+        f.panes[0].rx = rx;
+        assert!(f.app.advance_agent_restart(Instant::now()));
+        assert_eq!(
+            f.next_write(0).await,
+            f.start_bytes(0, &["claude", "--resume", "sess-0"])
+        );
+        assert_eq!(f.run().panes[0].outcome, AgentRestartOutcome::Restarted);
+    }
+
+    #[tokio::test]
+    async fn restart_reserves_only_its_queued_and_exiting_terminals_from_sleep() {
+        let mut f = fixture(3);
+        assert_eq!(f.start(&[0, 1]), Ok(2));
+        let reserved = |f: &Fx, index: usize| {
+            f.app
+                .agent_restart_reserves_terminal(&f.panes[index].terminal_id)
+        };
+        assert!(reserved(&f, 0));
+        assert!(reserved(&f, 1));
+        assert!(!reserved(&f, 2));
+        let now = Instant::now();
+        assert!(f.app.advance_agent_restart(now));
+        assert!(reserved(&f, 0));
+        f.expect_exit(0, "/exit").await;
+        assert!(reserved(&f, 0));
+        f.agent_exits(0);
+        assert!(f.app.advance_agent_restart(now));
+        assert!(!reserved(&f, 0));
+        assert!(reserved(&f, 1));
+        // A move changes the address, but the pending reservation follows the pane.
+        f.app.state.workspaces.swap(1, 2);
+        assert!(reserved(&f, 1));
+        f.terminal(1)
+            .set_detected_state(Some(Agent::Claude), AgentState::Working);
+        assert!(f.app.advance_agent_restart(now + Duration::from_secs(2)));
+        assert!(!reserved(&f, 1));
+    }
+
+    #[tokio::test]
+    async fn restart_waits_for_sleep_identity_checks_and_wakes_to_finish() {
+        let mut f = fixture(1);
+        for phase in [
+            crate::agent_sleep::SleepPhase::Asleep,
+            crate::agent_sleep::SleepPhase::Checking {
+                generation: 1,
+                root: (1, 1),
+                frontend: (2, 2),
+                input_at_start: None,
+                started_at_ms: 0,
+                deadline: Instant::now() + Duration::from_secs(30),
+                session: None,
+                cancelled: false,
+                next_check_at: Instant::now(),
+            },
+            crate::agent_sleep::SleepPhase::Waking {
+                generation: 1,
+                verified: false,
+                ready: false,
+                started_at_ms: 0,
+                deadline: Instant::now() + Duration::from_secs(30),
+            },
+        ] {
+            f.terminal(0).sleep_phase = Some(phase);
+            assert_eq!(
+                f.reasons(&["claude"]),
+                vec![Some(AgentRestartReason::NotReady)]
+            );
+        }
+        f.terminal(0).sleep_phase = None;
+        assert_eq!(f.reasons(&["claude"]), vec![None]);
     }
 
     #[tokio::test]

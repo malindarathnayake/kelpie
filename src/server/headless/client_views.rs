@@ -472,23 +472,31 @@ impl HeadlessServer {
             self.shell_location_focus_transitions(focus_before, focused_tabs_before);
         self.app.accept_current_focus_without_events();
         self.send_shell_focus_transitions(&lost, &gained);
+        let visible = self.visible_agent_terminals();
+        self.app.check_agent_sleep(Instant::now(), &visible);
     }
 
     pub(super) fn send_shell_navigation_focus_events(
-        &self,
+        &mut self,
         before: Option<&ShellFocusTarget>,
         after: Option<&ShellFocusTarget>,
         focused_tabs_before: &HashSet<String>,
         focused_tabs_after: &HashSet<String>,
-    ) {
+    ) -> bool {
         let (lost, gained) =
             classify_shell_focus_transition(before, after, focused_tabs_before, focused_tabs_after);
         if let Some(target) = lost {
             self.send_shell_focus_target(target, crate::ghostty::FocusEvent::Lost);
         }
+        // A brief visit must resume a sleeping pane immediately, even while the
+        // once-per-minute idle eligibility scan is not due. Do this before focus
+        // delivery so a newly resumed runtime can receive the gained event.
+        let visible = self.visible_agent_terminals();
+        let wake_changed = self.app.check_agent_sleep(Instant::now(), &visible);
         if let Some(target) = gained {
             self.send_shell_focus_target(target, crate::ghostty::FocusEvent::Gained);
         }
+        wake_changed
     }
 
     pub(super) fn shell_client_views_pane(
@@ -528,6 +536,8 @@ impl HeadlessServer {
             return;
         }
         let now = Instant::now();
+        let visible = self.visible_agent_terminals();
+        self.app.check_agent_sleep(now, &visible);
         self.app.sync_pending_agent_resume_deadline(now);
         if self
             .app
@@ -896,6 +906,10 @@ impl HeadlessServer {
         if public_focus_succeeded {
             self.focus_all_shell_clients_on_default_target();
         }
+        let wake_changed = public_focus_succeeded && {
+            let visible = self.visible_agent_terminals();
+            self.app.check_agent_sleep(Instant::now(), &visible)
+        };
         if reconcile
             || target_changed
             || pane_move_focus_succeeded
@@ -905,7 +919,7 @@ impl HeadlessServer {
         }
         let geometry_changed =
             method_claims_geometry && self.reapply_controlled_shell_tab_geometry(false);
-        changed | geometry_changed
+        changed | geometry_changed | wake_changed
     }
 
     pub(super) fn handle_client_shell_api_request(
@@ -932,8 +946,9 @@ impl HeadlessServer {
             self.reconcile_client_shell_locations();
         }
         let focus_after = self.shell_focus_target(client_id);
-        if let Some(all_focus_before) = all_focus_before {
+        let wake_changed = if let Some(all_focus_before) = all_focus_before {
             self.finish_shell_location_reconciliation(all_focus_before, &focused_tabs_before);
+            false
         } else {
             let focused_tabs_after = self.focused_shell_tabs();
             self.app.accept_current_focus_without_events();
@@ -942,8 +957,8 @@ impl HeadlessServer {
                 focus_after.as_ref(),
                 &focused_tabs_before,
                 &focused_tabs_after,
-            );
-        }
+            )
+        };
         if focus_before != focus_after {
             if let Some(target) = focus_after {
                 self.app
@@ -957,6 +972,6 @@ impl HeadlessServer {
                 self.claim_shell_tab_geometry(client_id, false)
                     || self.resize_shell_tab_if_controller(client_id, false)
             };
-        changed | navigation_changed | geometry_changed
+        changed | navigation_changed | geometry_changed | wake_changed
     }
 }

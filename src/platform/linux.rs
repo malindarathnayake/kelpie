@@ -16,11 +16,11 @@ mod clipboard;
 pub(crate) use super::unix_common::{
     configure_status_command, create_remote_private_dir, create_remote_ssh_config_dir,
     create_remote_ssh_config_file, hostname, is_runnable_file, local_datetime,
-    local_offset_secs_at, remote_bridge_endpoint_path, remote_private_temp_base,
-    remote_reattach_argument, remote_reattach_program, remote_ssh_config_paths,
-    set_default_plugin_pane_pwd, shutdown_client_stream, status_commands_supported,
-    wait_client_stream_readable, write_client_stream, ClientStreamReader, PinnedSshControlSocket,
-    StatusCommandGuard,
+    local_offset_secs_at, native_socket_identity, remote_bridge_endpoint_path,
+    remote_private_temp_base, remote_reattach_argument, remote_reattach_program,
+    remote_ssh_config_paths, set_default_plugin_pane_pwd, shutdown_client_stream,
+    status_commands_supported, wait_client_stream_readable, write_client_stream,
+    ClientStreamReader, PinnedSshControlSocket, StatusCommandGuard,
 };
 
 #[cfg(test)]
@@ -687,6 +687,24 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     process_job_stat(pid).map(|stat| stat.start_time)
 }
 
+pub(crate) fn codex_process_identity_matches(pid: u32, record: &serde_json::Value) -> bool {
+    let Some(stat) = process_job_stat(pid) else {
+        return false;
+    };
+    let Some(native) = record
+        .get("processIdentity")
+        .or_else(|| record.get("linuxProcessIdentity"))
+    else {
+        return false;
+    };
+    let Ok(boot) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id") else {
+        return false;
+    };
+    !matches!(stat.state, 'Z' | 'X')
+        && native.get("startTicks").and_then(serde_json::Value::as_u64) == Some(stat.start_time)
+        && native.get("bootId").and_then(serde_json::Value::as_str) == Some(boot.trim())
+}
+
 /// Process group of `pid` while that same process, matched by its start
 /// token, is alive in the terminal session of the pane shell `shell_pid`.
 /// A stopped or backgrounded job still counts.
@@ -835,6 +853,30 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
         }
     }
     pids
+}
+
+pub(crate) fn owned_process_tree(root: u32) -> Option<Vec<super::OwnedProcess>> {
+    let parents: Vec<_> = std::fs::read_dir("/proc")
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|pid| process_name_and_parent(pid).map(|(_, parent)| (pid, parent)))
+        .collect();
+    super::owned_tree_ids(root, &parents)?
+        .into_iter()
+        .map(|pid| {
+            let (_, parent_pid) = process_name_and_parent(pid)?;
+            if !parents.contains(&(pid, parent_pid)) {
+                return None;
+            }
+            Some(super::OwnedProcess {
+                pid,
+                parent_pid,
+                start_token: process_start_token(pid)?,
+                argv: process_argv(pid)?,
+            })
+        })
+        .collect()
 }
 
 pub fn signal_processes(pids: &[u32], signal: Signal) {

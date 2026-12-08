@@ -13,6 +13,7 @@ const NESTED_KELPIE_MESSAGES: [&str; 6] = [
 
 mod account_usage;
 mod agent_resume;
+mod agent_sleep;
 mod agent_view_eval;
 mod api;
 mod app;
@@ -451,6 +452,8 @@ const DEFAULT_CONFIG: &str = r##"# kelpie configuration
 # resume_agents_on_restore = true
 # Milliseconds between automatic agent restores; 0 starts them without spacing.
 # startup_per_agent_delay_ms = 100
+# Put inactive agent sessions to sleep to save computer resources. Zero means never.
+# agent_sleep_after_hours = 24
 
 [remote]
 # Whether kelpie manages the ssh config used for `kelpie --remote`.

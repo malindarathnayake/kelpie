@@ -17,6 +17,7 @@ enum Bg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Cell {
     ch: char,
+    bold: bool,
     faint: bool,
     reverse: bool,
     bg: Option<Bg>,
@@ -25,6 +26,7 @@ struct Cell {
 /// The current SGR pen: the attributes applied to the next printed char.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Sgr {
+    bold: bool,
     faint: bool,
     reverse: bool,
     bg: Option<Bg>,
@@ -74,6 +76,7 @@ fn styled_rows(ansi: &str) -> Vec<StyledRow> {
             c if c.is_control() => {}
             ch => chars.push(Cell {
                 ch,
+                bold: pen.bold,
                 faint: pen.faint,
                 reverse: pen.reverse,
                 bg: pen.bg,
@@ -102,8 +105,12 @@ fn apply_sgr(params: &str, mut state: Sgr) -> Sgr {
         let code = part.split(':').next().unwrap_or_default();
         match code {
             "" | "0" => state = Sgr::default(),
+            "1" => state.bold = true,
             "2" => state.faint = true,
-            "22" => state.faint = false,
+            "22" => {
+                state.faint = false;
+                state.bold = false;
+            }
             "7" => state.reverse = true,
             "27" => state.reverse = false,
             "49" => state.bg = None,
@@ -142,6 +149,35 @@ fn apply_sgr(params: &str, mut state: Sgr) -> Sgr {
         }
     }
     state
+}
+
+/// Read a semantic tab selection from formatter styles without depending on a
+/// theme's colors. The active label must be bold/not-dim and the others dim.
+pub(crate) fn emphasized_tab(ansi: &str, labels: &[&str]) -> Option<usize> {
+    let mut found = None;
+    for row in styled_rows(ansi) {
+        if !row.text.split_whitespace().eq(labels.iter().copied()) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let mut selected = None;
+        for (index, label) in labels.iter().enumerate() {
+            let start = row.text.find(label)?;
+            let cells = row.chars.get(start..start + label.len())?;
+            if cells.iter().all(|cell| cell.bold && !cell.faint) {
+                if selected.is_some() {
+                    return None;
+                }
+                selected = Some(index);
+            } else if !cells.iter().all(|cell| cell.faint && !cell.bold) {
+                return None;
+            }
+        }
+        found = Some(selected?);
+    }
+    found
 }
 
 /// Derives the draft state from the last screen rows, given as formatter VT output with
@@ -615,6 +651,7 @@ mod tests {
 
     fn full_pen() -> Sgr {
         Sgr {
+            bold: false,
             faint: true,
             reverse: true,
             bg: Some(Bg::Rgb(1, 2, 3)),
@@ -644,6 +681,7 @@ mod tests {
     #[test]
     fn sgr_reverse_on_and_off() {
         let base = Sgr {
+            bold: false,
             faint: true,
             reverse: false,
             bg: Some(Bg::Indexed(4)),
@@ -657,6 +695,48 @@ mod tests {
             }
         );
         assert_eq!(apply_sgr("27", on), base);
+    }
+
+    #[test]
+    fn emphasized_tabs_require_one_bold_label_and_dim_inactive_labels() {
+        let labels = ["Overview", "Configuration", "Session"];
+        assert_eq!(
+            emphasized_tab(
+                "\x1b[1m Overview \x1b[22;2m Configuration Session\x1b[0m",
+                &labels
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            emphasized_tab(
+                "\x1b[2m Overview Configuration \x1b[22;1;4m Session\x1b[0m",
+                &labels
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            emphasized_tab("Overview Configuration Session", &labels),
+            None
+        );
+        assert_eq!(
+            emphasized_tab("\x1b[1mOverview Configuration Session", &labels),
+            None
+        );
+        assert_eq!(
+            emphasized_tab("\x1b[38;2;1;2;22mOverview Configuration Session", &labels),
+            None
+        );
+        assert_eq!(
+            apply_sgr(
+                "22",
+                Sgr {
+                    bold: true,
+                    faint: true,
+                    ..Sgr::default()
+                }
+            ),
+            Sgr::default()
+        );
     }
 
     #[test]

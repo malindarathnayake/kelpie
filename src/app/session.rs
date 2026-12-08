@@ -108,6 +108,31 @@ impl App {
         self.session_save_deadline = None;
     }
 
+    /// Persist the sleeping-agent record before stopping any owned runtime.
+    /// This deliberately does not turn a persistence failure into a successful
+    /// autosave: the caller must leave the live session running on Err.
+    pub(crate) fn checkpoint_agent_sleep(&mut self) -> Result<(), String> {
+        if !self.policy.persist_session {
+            return Err("Cannot put an agent to sleep without session persistence.".into());
+        }
+        if let Some(thread) = self.session_save_thread.take() {
+            thread
+                .join()
+                .map_err(|_| "The preceding session save did not finish normally.".to_string())?;
+        }
+        let SessionSaveJob::Save { snapshot, history } = self.capture_session_save_job() else {
+            return Err("Cannot save a sleeping agent without its workspace.".into());
+        };
+        self.session_writer
+            .lock()
+            .map_err(|_| "The session writer is unavailable.".to_string())?
+            .save_checkpoint(&snapshot, history.as_ref())
+            .map_err(|err| format!("Could not save the agent before sleep: {err}"))?;
+        self.pane_exit_checkpoint_pending = false;
+        self.session_save_deadline = None;
+        Ok(())
+    }
+
     pub(crate) fn checkpoint_session_before_pane_exit(&mut self) {
         if !self.policy.persist_session
             || (self.pane_exit_checkpoint_pending && !self.state.session_dirty)
@@ -161,5 +186,75 @@ fn run_session_save_job(
     match job {
         SessionSaveJob::Clear => writer.clear(),
         SessionSaveJob::Save { snapshot, history } => writer.save(&snapshot, history.as_ref()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_sleep_checkpoint_keeps_the_live_terminal_and_reports_failure() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("sleep")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        let pane = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0]
+            .terminal_id(pane)
+            .unwrap()
+            .clone();
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.terminal_runtimes.insert(terminal_id.clone(), runtime);
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.sleeping_agent = Some(crate::agent_sleep::SleepingAgent {
+            source: "kelpie:codex".into(),
+            agent: "codex".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("keep-conversation").unwrap(),
+            resume_argv: vec!["codex".into(), "resume".into(), "keep-conversation".into()],
+            slept_at_ms: 1,
+            terminal_title: Some("Keep this task".into()),
+            cleanup_processes: Vec::new(),
+            protected_processes: Vec::new(),
+            cleanup_uncertain: false,
+            next_cleanup_scan: None,
+            screen_text: "Still here".into(),
+        });
+        let path = std::env::temp_dir().join(format!(
+            "kelpie-sleep-checkpoint-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let target = path.join("session.json");
+        std::fs::create_dir(&target).unwrap();
+        app.session_writer = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::persist::SessionWriter::at_path_for_test(target.clone()),
+        ));
+        app.policy.persist_session = true;
+
+        let error = app.checkpoint_agent_sleep().unwrap_err();
+        assert!(error.contains("Could not save the agent before sleep"));
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
+        assert!(app.state.terminals[&terminal_id].sleeping_agent.is_some());
+
+        std::fs::remove_dir(&target).unwrap();
+        app.checkpoint_agent_sleep().unwrap();
+        let written = std::fs::read_to_string(&target).unwrap();
+        assert!(written.contains("keep-conversation"));
+        assert!(!written.contains("Still here"));
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
+        app.state.assert_invariants_for_test();
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

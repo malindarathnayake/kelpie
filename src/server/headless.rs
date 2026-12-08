@@ -77,6 +77,7 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 
 mod account_usage;
 mod agent_restart;
+mod agent_sleep;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
@@ -236,6 +237,8 @@ pub struct HeadlessServer {
     server_config_diagnostic_without_keybindings: Option<String>,
     /// Writable direct attach owner per terminal id string.
     terminal_attach_owners: HashMap<String, u64>,
+    sleep_input_queue: HashMap<crate::terminal::TerminalId, Vec<agent_sleep::SleepingInput>>,
+    sleep_input_roots: HashMap<crate::terminal::TerminalId, [(u32, u64); 2]>,
     /// Deferred application-history reads currently driving alternate-screen viewports.
     pending_alt_screen_reads: Vec<crate::server::alt_screen_read::PendingAltScreenRead>,
     /// Reads waiting for an alternate-screen traversal of the same terminal to finish.
@@ -393,6 +396,8 @@ impl HeadlessServer {
             server_config_diagnostic,
             server_config_diagnostic_without_keybindings,
             terminal_attach_owners: HashMap::new(),
+            sleep_input_queue: HashMap::new(),
+            sleep_input_roots: HashMap::new(),
             pending_alt_screen_reads: Vec::new(),
             deferred_alt_screen_reads: Vec::new(),
             next_activity_stamp: 1,
@@ -1088,6 +1093,7 @@ impl HeadlessServer {
     }
 
     fn remove_client_and_resize_if_needed(&mut self, client_id: u64) {
+        self.discard_sleep_input_for_client(client_id);
         let restore_shell_controller = self.clients.get(&client_id).and_then(|client| {
             let ClientConnectionMode::TerminalAttach { terminal_id } = &client.mode else {
                 return None;
@@ -1248,6 +1254,21 @@ impl HeadlessServer {
                 else {
                     return (false, false);
                 };
+                if let Some(id) = self
+                    .terminal_id_by_string(terminal_id)
+                    .filter(|id| self.agent_needs_wake(id))
+                {
+                    let delivered = self.queue_agent_sleep_input(
+                        id,
+                        agent_sleep::SleepingInput::Clipboard {
+                            client_id,
+                            target: protocol::ClientClipboardImageTarget::DirectTerminal,
+                            path,
+                        },
+                        client_id,
+                    );
+                    return (true, delivered);
+                }
                 let delivered = match self.runtime_for_terminal_id_string(terminal_id) {
                     Some(runtime) => {
                         let payload = paste_payload_for_runtime(runtime, &path);
@@ -1288,6 +1309,23 @@ impl HeadlessServer {
                     || !self.shell_client_views_pane(client_id, workspace_index, runtime_pane_id)
                 {
                     return (false, false);
+                }
+                let terminal_id = self.app.state.workspaces[workspace_index]
+                    .tabs
+                    .iter()
+                    .find_map(|tab| tab.terminal_id(runtime_pane_id))
+                    .cloned();
+                if let Some(id) = terminal_id.filter(|id| self.agent_needs_wake(id)) {
+                    let delivered = self.queue_agent_sleep_input(
+                        id,
+                        agent_sleep::SleepingInput::Clipboard {
+                            client_id,
+                            target: protocol::ClientClipboardImageTarget::Pane(pane_id),
+                            path,
+                        },
+                        client_id,
+                    );
+                    return (true, delivered);
                 }
                 let foreground_changed = self.promote_client_to_foreground(client_id);
                 let geometry_changed = self.claim_shell_tab_geometry(client_id, false);
@@ -1418,6 +1456,10 @@ impl HeadlessServer {
             self.promote_latest_remaining_client();
         }
 
+        if let Some(id) = self.terminal_id_by_string(&terminal_id) {
+            self.app.wake_sleeping_agent(&id);
+        }
+
         info!(client_id, cols, rows, terminal_id = %terminal_id, "terminal observe client connected");
         true
     }
@@ -1448,6 +1490,12 @@ impl HeadlessServer {
         else {
             return false;
         };
+        if self
+            .terminal_id_by_string(terminal_id)
+            .is_some_and(|id| self.agent_needs_wake(&id))
+        {
+            return false;
+        }
         let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) else {
             return false;
         };
@@ -1483,6 +1531,12 @@ impl HeadlessServer {
         let cell_size = client.cell_size;
         let pixel_mouse = client.pixel_mouse;
         let host_sgr_pixels_active = client.host_sgr_pixels_active == Some(true);
+        if self
+            .terminal_id_by_string(&terminal_id)
+            .is_some_and(|id| self.agent_needs_wake(&id))
+        {
+            return false;
+        }
         let Some(runtime) = self.runtime_for_terminal_id_string(&terminal_id) else {
             return false;
         };
@@ -1929,6 +1983,7 @@ impl HeadlessServer {
             .insert(real_terminal_id.clone());
         self.app
             .start_pending_agent_resume_for_terminal(&real_terminal_id, rows, cols, true);
+        self.app.wake_sleeping_agent(&real_terminal_id);
         if let Some(runtime) = self.app.terminal_runtimes.get(&real_terminal_id) {
             runtime.resize(rows, cols, cell_size.width_px, cell_size.height_px);
         }
@@ -2193,6 +2248,20 @@ impl HeadlessServer {
                 else {
                     return false;
                 };
+                if let Some(id) = self
+                    .terminal_id_by_string(terminal_id)
+                    .filter(|id| self.agent_needs_wake(id))
+                {
+                    if data == b"\x1b" && self.app.dismiss_agent_sleep_startup(&id) {
+                        return true;
+                    }
+                    self.hold_agent_sleep_input(
+                        id,
+                        ServerEvent::ClientInput { client_id, data },
+                        client_id,
+                    );
+                    return true;
+                }
                 if let Some(runtime) = self.runtime_for_terminal_id_string(terminal_id) {
                     // Fork: raw attached-terminal input is owner input, like the shell path.
                     let owner_input = !data.is_empty();
@@ -2582,6 +2651,46 @@ impl HeadlessServer {
                 else {
                     return false;
                 };
+                let terminal_id = self.app.state.workspaces[workspace_index]
+                    .tabs
+                    .iter()
+                    .find_map(|tab| tab.terminal_id(runtime_pane_id))
+                    .cloned();
+                if let Some(id) = terminal_id.filter(|id| self.agent_needs_wake(id)) {
+                    let popup_blocks_input = self.app.state.popup_pane.is_some()
+                        && self.popup_owner_tab_id == self.shell_tab_id_for_client(client_id);
+                    if popup_blocks_input
+                        || !self.shell_client_views_pane(
+                            client_id,
+                            workspace_index,
+                            runtime_pane_id,
+                        )
+                    {
+                        return false;
+                    }
+                    if matches!(
+                        events.as_slice(),
+                        [protocol::ClientPaneInputEvent::Key {
+                            code: protocol::ClientKeyCode::Esc,
+                            kind: protocol::ClientKeyKind::Press,
+                            modifiers: 0,
+                            ..
+                        }]
+                    ) && self.app.dismiss_agent_sleep_startup(&id)
+                    {
+                        return true;
+                    }
+                    self.hold_agent_sleep_input(
+                        id,
+                        ServerEvent::ClientShellPaneInput {
+                            client_id,
+                            pane_id,
+                            events,
+                        },
+                        client_id,
+                    );
+                    return true;
+                }
                 let Some(runtime) = self.app.state.runtime_for_pane_in_workspace(
                     &self.app.terminal_runtimes,
                     workspace_index,
@@ -2834,7 +2943,7 @@ impl HeadlessServer {
                     .is_some_and(|tab_id| self.focus_shell_client_on_tab(client_id, tab_id));
                 let geometry_changed =
                     navigation_changed && self.claim_shell_tab_geometry(client_id, false);
-                if navigation_changed {
+                let wake_changed = if navigation_changed {
                     self.reconcile_client_shell_locations();
                     let focus_after = self.shell_focus_target(client_id);
                     let focused_tabs_after = self.focused_shell_tabs();
@@ -2844,8 +2953,10 @@ impl HeadlessServer {
                         focus_after.as_ref(),
                         &focused_tabs_before,
                         &focused_tabs_after,
-                    );
-                }
+                    )
+                } else {
+                    false
+                };
                 self.send_to_client(
                     client_id,
                     ServerMessage::ClientShellEndpointResponseChunk {
@@ -2855,7 +2966,7 @@ impl HeadlessServer {
                         data,
                     },
                 );
-                navigation_changed | geometry_changed
+                navigation_changed | geometry_changed | wake_changed
             }
             ServerEvent::ClientDetach { client_id } => {
                 info!(client_id, "client detached");
@@ -2992,6 +3103,7 @@ impl HeadlessServer {
             .find(|terminal| terminal.id.as_str() == target.terminal_id)?;
         if terminal.effective_known_agent().is_none()
             || terminal.state != crate::detect::AgentState::Idle
+            || terminal.sleep_phase.is_some()
         {
             return None;
         }
@@ -3498,7 +3610,13 @@ impl HeadlessServer {
         if self.host_shutdown_requested() {
             return false;
         }
-        let mut changed = false;
+        let mut changed = if !self.handoff_in_progress
+            && (now >= self.app.next_agent_sleep_check || self.app.has_agent_wakes)
+        {
+            self.poll_agent_sleep(now)
+        } else {
+            false
+        };
 
         // No resize polling needed — server has no terminal.
         // Client resize messages drive size changes instead.

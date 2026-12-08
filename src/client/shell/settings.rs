@@ -1,6 +1,48 @@
 use super::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 
+pub(super) const AGENT_SLEEP_HOURS: &[u32] = &[0, 1, 3, 6, 12, 24, 48, 72];
+
+const AGENT_SLEEP_HELP: &[&str] = &[
+    "Kelpie keeps the conversation and its place in your workspace.",
+    "It stops inactive agents and their owned tool processes. Select the existing pane to resume the same conversation.",
+    "Shared tools stay running while other conversations use them. Resource release can take a little longer after an agent sleeps.",
+    "During resume, text waits until the saved conversation is ready. You can press Esc to dismiss a visible startup notice.",
+    "Tools reconnect. Browser page state and in-memory variables restart. Files, saved conversations, and saved browser profiles remain.",
+    "Active work, approvals, and unsent drafts prevent sleep. Unsupported or uncertain sessions stay awake.",
+];
+
+pub(super) fn agent_sleep_help_lines(width: u16) -> Vec<String> {
+    let width = usize::from(width.max(1));
+    let mut lines = Vec::new();
+    for paragraph in AGENT_SLEEP_HELP {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() && line.len() + 1 + word.len() > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+fn agent_sleep_index(hours: u32) -> usize {
+    AGENT_SLEEP_HOURS
+        .iter()
+        .position(|h| *h == hours)
+        .unwrap_or(5)
+}
+
 /// Canonical built-in name for a configured theme, so aliases (`tokyonight`, `latte`,
 /// `catppuccin-mocha`) select and mark the theme they resolve to.
 pub(super) fn normalized_theme_name(name: &str) -> String {
@@ -64,6 +106,7 @@ impl ClientShellState {
             usage: Default::default(),
             system: Default::default(),
             filter: self.filter_settings(),
+            agent_sleep: Box::default(),
         }));
     }
 
@@ -129,6 +172,12 @@ impl ClientShellState {
             ClientSettingsSection::Glyphs => glyph_mode_index(self.config.agent_glyphs),
             ClientSettingsSection::Sound => usize::from(!self.config.sound_enabled),
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
+            ClientSettingsSection::Agents => match self.overlay.as_ref() {
+                Some(ClientShellOverlay::Settings(settings)) => {
+                    agent_sleep_index(settings.agent_sleep.hours.unwrap_or(24))
+                }
+                _ => agent_sleep_index(24),
+            },
             ClientSettingsSection::Integrations
             | ClientSettingsSection::Access
             | ClientSettingsSection::Host
@@ -173,6 +222,9 @@ impl ClientShellState {
         if section == ClientSettingsSection::Filter {
             self.sync_settings_filter();
         }
+        if section == ClientSettingsSection::Agents {
+            self.request_agent_sleep_settings(None, outcome);
+        }
         outcome.repaint = true;
     }
 
@@ -197,6 +249,16 @@ impl ClientShellState {
                 ClientSettingsSection::Glyphs => crate::config::AgentGlyphMode::ALL.len(),
                 ClientSettingsSection::Sound => 2,
                 ClientSettingsSection::Toast => 4,
+                ClientSettingsSection::Agents => {
+                    if settings.agent_sleep.help {
+                        let popup = self.hits.settings_popup;
+                        let lines = agent_sleep_help_lines(popup.width.saturating_sub(2));
+                        let visible = usize::from(popup.height.saturating_sub(12));
+                        lines.len().saturating_sub(visible).saturating_add(1)
+                    } else {
+                        AGENT_SLEEP_HOURS.len() + 1
+                    }
+                }
                 ClientSettingsSection::Integrations => settings.integrations.len(),
                 ClientSettingsSection::Access => crate::config::AccessSetting::SHOWN.len(),
                 ClientSettingsSection::Host | ClientSettingsSection::Usage => 0,
@@ -349,6 +411,28 @@ impl ClientShellState {
                 );
             }
             ClientSettingsSection::Integrations => self.install_recommended_integrations(outcome),
+            ClientSettingsSection::Agents => {
+                let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() else {
+                    return;
+                };
+                if settings.agent_sleep.help || selected == AGENT_SLEEP_HOURS.len() {
+                    settings.agent_sleep.help = !settings.agent_sleep.help;
+                    settings.selected = if settings.agent_sleep.help {
+                        0
+                    } else {
+                        agent_sleep_index(settings.agent_sleep.hours.unwrap_or(24))
+                    };
+                    outcome.repaint = true;
+                } else if settings.agent_sleep.endpoint.as_ref() != Some(&self.active_endpoint_id) {
+                    // The visible value belongs to another server. Load this server's
+                    // policy before allowing an edit; never apply an old selection to it.
+                    self.request_agent_sleep_settings(None, outcome);
+                } else if !settings.agent_sleep.loading && settings.agent_sleep.hours.is_some() {
+                    if let Some(hours) = AGENT_SLEEP_HOURS.get(selected).copied() {
+                        self.request_agent_sleep_settings(Some(hours), outcome);
+                    }
+                }
+            }
             ClientSettingsSection::Access => {
                 let Some(setting) = crate::config::AccessSetting::SHOWN.get(selected).copied()
                 else {
@@ -393,6 +477,52 @@ impl ClientShellState {
                 self.toggle_system(selected, outcome);
             }
             ClientSettingsSection::Filter => self.apply_filter_setting(selected, outcome),
+        }
+    }
+
+    fn request_agent_sleep_settings(&mut self, hours: Option<u32>, outcome: &mut ClientShellInput) {
+        let endpoint = self.active_endpoint_id.clone();
+        if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+            if settings.agent_sleep.loading
+                && settings.agent_sleep.endpoint.as_ref() == Some(&endpoint)
+            {
+                return;
+            }
+            if settings.agent_sleep.endpoint.as_ref() != Some(&endpoint) {
+                settings.agent_sleep.hours = None;
+            }
+            settings.agent_sleep.endpoint = Some(endpoint);
+            settings.agent_sleep.loading = true;
+            settings.agent_sleep.error = None;
+            settings.agent_sleep.request_id = None;
+        } else {
+            return;
+        }
+        let method = match hours {
+            Some(after_hours) => crate::api::schema::Method::SessionSleepSettingsSet(
+                crate::api::schema::AgentSleepSettingsParams { after_hours },
+            ),
+            None => crate::api::schema::Method::SessionSleepSettingsGet(
+                crate::api::schema::EmptyParams::default(),
+            ),
+        };
+        let action_index = outcome.actions.len();
+        if self.push_endpoint_method_with_kind(
+            method,
+            PendingEndpointKind::AgentSleepSettings,
+            outcome,
+        ) {
+            if let (
+                Some(ClientShellOverlay::Settings(settings)),
+                Some(ClientShellAction::Endpoint { request, .. }),
+            ) = (self.overlay.as_mut(), outcome.actions.get(action_index))
+            {
+                settings.agent_sleep.request_id = Some(request.id.clone());
+            }
+        } else if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+            settings.agent_sleep.loading = false;
+            settings.agent_sleep.error =
+                Some("Sleep settings are unavailable on this server.".into());
         }
     }
 
@@ -458,8 +588,39 @@ impl ClientShellState {
         &mut self,
         kind: PendingEndpointKind,
         result: Result<crate::api::schema::ResponseResult, ClientShellEndpointError>,
+        request_id: &str,
     ) -> (bool, Vec<ClientShellAction>) {
         match kind {
+            PendingEndpointKind::AgentSleepSettings => {
+                if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+                    if settings.agent_sleep.request_id.as_deref() != Some(request_id)
+                        || settings.agent_sleep.endpoint.as_ref() != Some(&self.active_endpoint_id)
+                    {
+                        return (false, Vec::new());
+                    }
+                    settings.agent_sleep.loading = false;
+                    settings.agent_sleep.request_id = None;
+                    match result {
+                        Ok(crate::api::schema::ResponseResult::AgentSleepSettings {
+                            after_hours,
+                        }) => {
+                            settings.agent_sleep.hours = Some(after_hours);
+                            if settings.section == ClientSettingsSection::Agents
+                                && !settings.agent_sleep.help
+                            {
+                                settings.selected = agent_sleep_index(after_hours);
+                            }
+                            settings.agent_sleep.error = None;
+                        }
+                        Ok(_) => {
+                            settings.agent_sleep.error =
+                                Some("The server returned an unexpected settings response.".into())
+                        }
+                        Err(error) => settings.agent_sleep.error = Some(error.message),
+                    }
+                }
+                (true, Vec::new())
+            }
             PendingEndpointKind::IntegrationList => {
                 if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
                     settings.loading_integrations = false;
@@ -527,6 +688,14 @@ impl ClientShellState {
         }
         let (code, modifiers) = crate::config::normalize_key_combo((key.code, key.modifiers));
         if code == KeyCode::Esc {
+            if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
+                if settings.section == ClientSettingsSection::Agents && settings.agent_sleep.help {
+                    settings.agent_sleep.help = false;
+                    settings.selected = agent_sleep_index(settings.agent_sleep.hours.unwrap_or(24));
+                    outcome.repaint = true;
+                    return true;
+                }
+            }
             if !matches!(
                 self.overlay,
                 Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
@@ -578,6 +747,15 @@ impl ClientShellState {
             return true;
         }
         if self.route_settings_system_key(key, outcome) {
+            return true;
+        }
+        if code == KeyCode::Char('r')
+            && modifiers.is_empty()
+            && matches!(self.overlay.as_ref(), Some(ClientShellOverlay::Settings(settings))
+                if settings.section == ClientSettingsSection::Agents && !settings.agent_sleep.help)
+        {
+            self.request_agent_sleep_settings(None, outcome);
+            outcome.repaint = true;
             return true;
         }
         if matches!(code, KeyCode::Up | KeyCode::Char('k')) && modifiers.is_empty() {

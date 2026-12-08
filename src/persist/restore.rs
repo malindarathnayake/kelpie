@@ -501,6 +501,47 @@ fn unavailable_restored_terminal(
     terminal
 }
 
+/// A sleeping conversation remains a workspace member without a PTY. Its native
+/// reference is independent of current directory availability and of the normal
+/// eager agent-restore preference; only an explicit wake may launch it again.
+fn sleeping_restored_terminal(pane: &super::snapshot::PaneSnapshot) -> Option<TerminalState> {
+    let sleeping = pane.sleeping_agent.as_ref()?;
+    let mut terminal = TerminalState::new(TerminalId::alloc(), pane.cwd.clone());
+    terminal.manual_label = pane.label.clone();
+    terminal.terminal_title = sleeping.terminal_title.clone();
+    terminal.launch_argv = pane.launch_argv.clone();
+    terminal.sleeping_agent = Some(sleeping.clone());
+    terminal.sleep_phase = Some(crate::agent_sleep::SleepPhase::Asleep);
+    if let Some(session) = sleeping.persisted_session() {
+        terminal.set_persisted_agent_session(session);
+    } else {
+        terminal.restore_error =
+            Some("The saved sleeping conversation has an invalid session reference.".into());
+    }
+    if crate::agent_resume::validate_resume_argv(&sleeping.resume_argv).is_err() {
+        terminal.restore_error =
+            Some("The saved sleeping conversation has an invalid resume command.".into());
+    }
+    if !pane.cwd.is_dir() {
+        terminal.restore_error = Some(
+            "Saved directory is unavailable. Restore the directory before waking this agent."
+                .into(),
+        );
+    }
+    if let Some(resume) = saved_reported_resume(pane) {
+        terminal.restore_reported_resume(reported_resume_from_snapshot(resume));
+    }
+    let agent = crate::detect::parse_canonical_agent_label(&sleeping.agent);
+    match (pane.agent_name.as_ref(), agent) {
+        (Some(name), Some(agent)) => terminal.restore_managed_agent(name.clone(), agent),
+        (Some(name), None) => terminal.set_agent_name(name.clone()),
+        _ => {}
+    }
+    terminal.detected_agent = agent;
+    terminal.state = AgentState::Idle;
+    Some(terminal)
+}
+
 pub(crate) fn restored_worktree_space_membership(
     space: Option<crate::workspace::WorktreeSpaceMembership>,
 ) -> Option<crate::workspace::WorktreeSpaceMembership> {
@@ -550,6 +591,13 @@ fn restore_tab(
 
         let cwd = saved_cwd;
         let has_import = old_id.is_some_and(|old_id| imported_panes.contains_key(old_id));
+        if !has_import {
+            if let Some(terminal) = saved_pane.and_then(sleeping_restored_terminal) {
+                panes.insert(*id, PaneState::new(terminal.id.clone()));
+                terminals.push(terminal);
+                continue;
+            }
+        }
         if !has_import && !cwd.is_dir() {
             let terminal = unavailable_restored_terminal(
                 saved_pane,
@@ -1496,6 +1544,167 @@ mod tests {
         assert!(restored_terminal_agent_session(Some(&session), true).is_none());
     }
 
+    fn sleeping_test_snapshot(cwd: &std::path::Path, with_active_agent: bool) -> SessionSnapshot {
+        let mut tabs = vec![serde_json::json!({
+            "custom_name": "saved task",
+            "layout": {"Pane": 7}, "focused": 7, "root_pane": 7, "zoomed": false,
+            "panes": {"7": {
+                "cwd": cwd, "label": "My sleeping pane", "agent_name": "reviewer",
+                "managed_agent_kind": "codex",
+                "agent_session": {
+                    "source": "kelpie:codex", "agent": "codex",
+                    "kind": "id", "value": "sleeping-conversation"
+                },
+                "sleeping_agent": {
+                    "source": "kelpie:codex", "agent": "codex",
+                    "session_ref": {"kind": "id", "value": "sleeping-conversation"},
+                    "resume_argv": ["codex", "resume", "sleeping-conversation"],
+                    "slept_at_ms": 1234, "terminal_title": "Review the feature"
+                }
+            }}
+        })];
+        if with_active_agent {
+            tabs.push(serde_json::json!({
+                "layout": {"Pane": 9}, "focused": 9, "root_pane": 9, "zoomed": false,
+                "panes": {"9": {
+                    "cwd": cwd,
+                    "agent_session": {
+                        "source": "kelpie:codex", "agent": "codex",
+                        "kind": "id", "value": "active-conversation"
+                    }
+                }}
+            }));
+        }
+        serde_json::from_value(serde_json::json!({
+            "version": super::super::snapshot::SNAPSHOT_VERSION,
+            "active": 0, "selected": 0,
+            "workspaces": [{
+                "id": "sleep-workspace", "custom_name": "Work", "identity_cwd": cwd,
+                "public_pane_numbers": {"7": 3, "9": 4},
+                "public_tab_numbers": [2, 3], "active_tab": 0, "tabs": tabs
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sleeping_restore_keeps_identity_without_a_runtime_even_when_cwd_is_missing() {
+        for resume_agents in [false, true] {
+            for missing_cwd in [false, true] {
+                let cwd = std::env::current_dir().unwrap();
+                let saved_cwd = if missing_cwd {
+                    cwd.join("__kelpie_missing_sleep_directory__")
+                } else {
+                    cwd
+                };
+                if missing_cwd {
+                    assert!(!saved_cwd.exists());
+                }
+                let snapshot = sleeping_test_snapshot(&saved_cwd, false);
+                let (events, _rx) = mpsc::channel(8);
+                let (workspaces, terminals, runtimes) = restore(
+                    &snapshot,
+                    None,
+                    24,
+                    80,
+                    0,
+                    "__kelpie_shell_must_not_be_started_for_sleep__",
+                    crate::config::ShellModeConfig::NonLogin,
+                    resume_agents,
+                    events,
+                    Arc::new(Notify::new()),
+                    Arc::new(RenderSignal::new()),
+                );
+                assert_eq!(workspaces.len(), 1);
+                assert_eq!(workspaces[0].tabs.len(), 1);
+                assert!(runtimes.is_empty());
+                let terminal = terminals.values().next().unwrap();
+                assert_eq!(terminal.cwd, saved_cwd);
+                assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
+                assert_eq!(terminal.manual_label.as_deref(), Some("My sleeping pane"));
+                assert_eq!(
+                    terminal.terminal_title.as_deref(),
+                    Some("Review the feature")
+                );
+                assert_eq!(
+                    terminal.sleep_phase,
+                    Some(crate::agent_sleep::SleepPhase::Asleep)
+                );
+                assert!(terminal.pending_agent_resume_plan.is_none());
+                assert_eq!(terminal.restore_error.is_some(), missing_cwd);
+                assert_eq!(
+                    terminal
+                        .persisted_agent_session
+                        .as_ref()
+                        .unwrap()
+                        .session_ref
+                        .value,
+                    "sleeping-conversation"
+                );
+                let runtimes = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
+                let captured =
+                    crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0);
+                let pane = captured.workspaces[0].tabs[0]
+                    .panes
+                    .values()
+                    .next()
+                    .unwrap();
+                assert_eq!(pane.cwd, saved_cwd);
+                assert_eq!(pane.agent_name.as_deref(), Some("reviewer"));
+                assert_eq!(
+                    pane.sleeping_agent.as_ref().unwrap().session_ref.value,
+                    "sleeping-conversation"
+                );
+                let mut state = crate::app::AppState::test_new();
+                state.workspaces = workspaces;
+                state.terminals = terminals;
+                state.active = Some(0);
+                state.assert_invariants_for_test();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sleeping_restore_does_not_suppress_normal_agent_restore() {
+        let cwd = std::env::current_dir().unwrap();
+        let snapshot = sleeping_test_snapshot(&cwd, true);
+        let (events, _rx) = mpsc::channel(8);
+        let (workspaces, terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            true,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        let sleeping_id = workspaces[0].tabs[0]
+            .terminal_id(workspaces[0].tabs[0].root_pane)
+            .unwrap();
+        let active_id = workspaces[0].tabs[1]
+            .terminal_id(workspaces[0].tabs[1].root_pane)
+            .unwrap();
+        assert!(terminals[sleeping_id].sleeping_agent.is_some());
+        assert!(terminals[sleeping_id].pending_agent_resume_plan.is_none());
+        assert!(terminals[active_id].sleeping_agent.is_none());
+        assert_eq!(
+            terminals[active_id]
+                .pending_agent_resume_plan
+                .as_ref()
+                .unwrap()
+                .argv,
+            ["codex", "resume", "active-conversation"]
+        );
+        assert!(
+            runtimes.is_empty(),
+            "ordinary resume still waits for terminal context"
+        );
+    }
+
     #[tokio::test]
     async fn failed_cold_restore_preserves_panes_and_saved_directories() {
         for missing_shell in [false, true] {
@@ -1627,6 +1836,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            sleeping_agent: None,
                             supervisor_delegation: None,
                         },
                     )]),
@@ -1710,6 +1920,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                sleeping_agent: None,
                                 supervisor_delegation: None,
                             },
                         ),
@@ -1723,6 +1934,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                sleeping_agent: None,
                                 supervisor_delegation: None,
                             },
                         ),
@@ -1778,6 +1990,7 @@ mod tests {
                     agent_session: None,
                     agent_resume: None,
                     launch_argv: None,
+                    sleeping_agent: None,
                     supervisor_delegation: None,
                 },
             )
@@ -1795,6 +2008,7 @@ mod tests {
             }),
             agent_resume: None,
             launch_argv: None,
+            sleeping_agent: None,
             supervisor_delegation: None,
         };
         let snapshot = SessionSnapshot {
@@ -1988,6 +2202,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            sleeping_agent: None,
                             supervisor_delegation: None,
                         },
                     )]),
@@ -2296,6 +2511,7 @@ mod tests {
                 argv: vec!["droid".into(), "--resume".into(), "session-1".into()],
             }),
             launch_argv: None,
+            sleeping_agent: None,
             supervisor_delegation: None,
         };
         assert!(saved_reported_resume(&pane("kelpie:droid")).is_none());
@@ -2315,6 +2531,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                sleeping_agent: None,
                 supervisor_delegation: None,
             },
         );

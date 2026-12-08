@@ -255,6 +255,7 @@ mod access_settings;
 mod agent_glyphs;
 mod agent_marks;
 mod agent_restart;
+mod agent_sleep_settings;
 mod agents_worktrees_notifications;
 mod chrome_context;
 mod close_pane;

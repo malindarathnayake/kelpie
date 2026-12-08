@@ -813,6 +813,217 @@ fn sidebar_row_click(screen: &str, label: &str) -> Vec<u8> {
     format!("\x1b[<0;7;{row}M\x1b[<0;7;{row}m").into_bytes()
 }
 
+/// Drive the production client with actual terminal mouse reports. The fixture
+/// must contain genuine sleeping records from completed native sleep tests.
+/// API calls in this test are observations only; navigation is exclusively PTY input.
+#[test]
+#[ignore = "native CLI UI qualification; requires retired sleeping conversations and isolated CODEX_HOME"]
+fn native_sleepers_resume_from_real_mouse_clicks() {
+    let _lock = test_lock();
+    let fixture = PathBuf::from(std::env::var("KELPIE_SLEEP_UI_SESSION").unwrap());
+    let evidence = PathBuf::from(std::env::var("KELPIE_SLEEP_UI_EVIDENCE").unwrap());
+    assert!(std::env::var("CODEX_HOME")
+        .unwrap()
+        .contains("kelpie-sleep-smoke-"));
+    let fixture: Value = serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("kelpie.sock");
+    let client_socket = runtime_dir.join("kelpie-client.sock");
+    let data_dir = config_home.join(app_dir_name());
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&evidence).unwrap();
+    fs::write(
+        data_dir.join("session.json"),
+        serde_json::to_vec_pretty(&fixture).unwrap(),
+    )
+    .unwrap();
+    let server = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
+    wait_for_socket(&api_socket, Duration::from_secs(10));
+    wait_for_socket(&client_socket, Duration::from_secs(10));
+    let client = spawn_client_shell_process(&config_home, &runtime_dir, &api_socket);
+    let output = spawn_pty_drain(client._master.as_ref().unwrap().try_clone_reader().unwrap());
+    let mut input = client._master.as_ref().unwrap().take_writer().unwrap();
+    let screen = || {
+        let bytes = output
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .bytes
+            .clone();
+        terminal_screen::text(&bytes, 80, 24)
+    };
+    assert!(
+        wait_until(Duration::from_secs(30), Duration::from_millis(50), || {
+            let current = screen();
+            current.contains("codexui")
+                && current.contains("claudeui")
+                && current.contains("grokui")
+        }),
+        "native client sidebar did not render: {}",
+        screen()
+    );
+    fs::write(evidence.join("before-click.txt"), screen()).unwrap();
+    fn has_sleep_record(value: &Value, expected: &str) -> bool {
+        match value {
+            Value::Object(map) => {
+                value["sleeping_agent"]["session_ref"]["value"] == expected
+                    || map.values().any(|child| has_sleep_record(child, expected))
+            }
+            Value::Array(items) => items.iter().any(|child| has_sleep_record(child, expected)),
+            _ => false,
+        }
+    }
+    for (label, pane_key, tab_index) in [("codexui", "2", 0), ("claudeui", "3", 1)] {
+        let expected = fixture["workspaces"][0]["tabs"][tab_index]["panes"][pane_key]
+            ["sleeping_agent"]["session_ref"]["value"]
+            .as_str()
+            .unwrap();
+        let listed = send_json_request(
+            &api_socket,
+            r#"{"id":"observe-identities","method":"pane.list","params":{}}"#,
+        );
+        let pane_id = listed["result"]["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["agent_session"]["value"] == expected)
+            .expect("saved conversation pane")["pane_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let process_request = serde_json::json!({"id":"observe-process","method":"pane.process_info","params":{"pane_id":pane_id}}).to_string();
+        let before = send_json_request(&api_socket, &process_request);
+        // pane.list already proved the saved pane exists. process_info reports
+        // pane_not_found when that pane intentionally has no runtime.
+        assert!(
+            before["error"]["code"] == "pane_not_found"
+                || (before.get("error").is_none()
+                    && before["result"]["process_info"]["shell_pid"].is_null()),
+            "target must have no runtime before the mouse click: {before}"
+        );
+        let state: Value =
+            serde_json::from_slice(&fs::read(data_dir.join("session.json")).unwrap()).unwrap();
+        assert!(has_sleep_record(&state, expected));
+        let click = if label == "codexui" {
+            let current = screen();
+            let row = current.lines().next().expect("visible tab bar");
+            let offset = row.find(label).expect("visible Codex tab label");
+            let column = row[..offset].chars().count() + label.len() / 2 + 1;
+            format!("\x1b[<0;{column};1M\x1b[<0;{column};1m").into_bytes()
+        } else {
+            sidebar_row_click(&screen(), label)
+        };
+        fs::write(evidence.join(format!("{label}-mouse.bin")), &click).unwrap();
+        input.write_all(&click).unwrap();
+        input.flush().unwrap();
+        assert!(
+            wait_until(Duration::from_secs(10), Duration::from_millis(50), || {
+                !send_json_request(&api_socket, &process_request)["result"]["process_info"]
+                    ["shell_pid"]
+                    .is_null()
+            }),
+            "click did not spawn {label}: {}",
+            screen()
+        );
+        let mut last_capture = Instant::now() - Duration::from_secs(2);
+        assert!(
+            wait_until(Duration::from_secs(150), Duration::from_millis(100), || {
+                if last_capture.elapsed() >= Duration::from_millis(500) {
+                    fs::write(evidence.join(format!("{label}-current.txt")), screen()).unwrap();
+                    last_capture = Instant::now();
+                }
+                let panes = send_json_request(
+                    &api_socket,
+                    r#"{"id":"observe-ready","method":"pane.list","params":{}}"#,
+                );
+                let pane = panes["result"]["panes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["pane_id"] == pane_id)
+                    .unwrap();
+                assert!(
+                    pane.get("restore_error").is_none(),
+                    "resume error: {pane}; client screen: {}",
+                    screen()
+                );
+                let state: Value =
+                    serde_json::from_slice(&fs::read(data_dir.join("session.json")).unwrap())
+                        .unwrap();
+                pane["focused"] == true
+                    && pane["agent_session"]["value"] == expected
+                    && matches!(pane["agent_status"].as_str(), Some("idle" | "done"))
+                    && !has_sleep_record(&state, expected)
+                    && screen().contains("KELPIE_SLEEP_READY")
+            }),
+            "native resume did not finish after clicking {label}: {}",
+            screen()
+        );
+        fs::write(evidence.join(format!("{label}-resumed.txt")), screen()).unwrap();
+        fs::write(
+            evidence.join(format!("{label}-process.json")),
+            serde_json::to_vec_pretty(&send_json_request(&api_socket, &process_request)).unwrap(),
+        )
+        .unwrap();
+        eprintln!("PASS: real PTY mouse click on {label} ({}) created its runtime and restored saved conversation {expected}",
+            if label == "codexui" { "tab bar" } else { "agent sidebar" });
+    }
+    input
+        .write_all(&sidebar_row_click(&screen(), "grokui"))
+        .unwrap();
+    input.flush().unwrap();
+    assert!(wait_until(
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+        || {
+            let panes = send_json_request(
+                &api_socket,
+                r#"{"id":"observe-control","method":"pane.list","params":{}}"#,
+            );
+            panes["result"]["panes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| {
+                    p["agent_session"]["value"]
+                        == fixture["workspaces"][0]["tabs"][2]["panes"]["4"]["agent_session"]
+                            ["value"]
+                        && p["focused"] == true
+                })
+        }
+    ));
+    fs::write(
+        evidence.join("after-clicks-session.json"),
+        fs::read(data_dir.join("session.json")).unwrap(),
+    )
+    .unwrap();
+    let panes = send_json_request(
+        &api_socket,
+        r#"{"id":"observe-cleanup-roots","method":"pane.list","params":{}}"#,
+    );
+    let processes: Vec<_> = panes["result"]["panes"].as_array().unwrap().iter().map(|pane| {
+        send_json_request(&api_socket, &serde_json::json!({"id":"observe-cleanup-process","method":"pane.process_info","params":{"pane_id":pane["pane_id"]}}).to_string())
+    }).collect();
+    fs::write(
+        evidence.join("all-test-processes.json"),
+        serde_json::to_vec_pretty(&processes).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        evidence.join("client-output.ansi"),
+        output
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .bytes
+            .clone(),
+    )
+    .unwrap();
+    drop(input);
+    drop(client);
+    cleanup_spawned_kelpie(server, base);
+}
+
 #[test]
 fn sidebar_row_click_ignores_notice_borders() {
     let screen = "┌─────────────────────────┐\n│● Endpoint unavailable   │\n└─────────────────────────┘\n   · local-returned      │\n";
@@ -1013,7 +1224,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         &remote_api,
         &serde_json::json!({
             "id": "remote-workspace", "method": "workspace.create",
-            "params": {"cwd": base, "focus": true, "label": "remote-ready"},
+            "params": {"cwd": base, "focus": true, "label": "r-up"},
         })
         .to_string(),
     );
@@ -1122,11 +1333,13 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
 
     let mut local = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
+    // Keep marker labels within the 80-column client's sidebar text budget.
+    // Ellipsized labels cannot be asserted or clicked by their full spelling.
     let created = send_json_request(
         &api_socket,
         &serde_json::json!({
             "id": "local-workspace", "method": "workspace.create",
-            "params": {"cwd": base, "focus": true, "label": "local-online"},
+            "params": {"cwd": base, "focus": true, "label": "l-up"},
         })
         .to_string(),
     );
@@ -1134,7 +1347,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     assert!(wait_until(
         Duration::from_secs(10),
         Duration::from_millis(20),
-        || screen_text().contains("local-online")
+        || screen_text().contains("l-up")
     ));
 
     support::stop_spawned_kelpie(&mut *local.child);
@@ -1161,16 +1374,17 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         &api_socket,
         &serde_json::json!({
             "id": "local-returned", "method": "workspace.create",
-            "params": {"cwd": base, "focus": true, "label": "local-returned"},
+            "params": {"cwd": base, "focus": true, "label": "l-back"},
         })
         .to_string(),
     );
     assert_eq!(created["result"]["type"], "workspace_created");
     assert!(
         wait_until(Duration::from_secs(12), Duration::from_millis(20), || {
-            screen_text().contains("local-returned")
+            screen_text().contains("l-back")
         }),
-        "Local must reconnect with fresh metadata"
+        "Local must reconnect with fresh metadata: {}",
+        screen_text()
     );
     input
         .write_all(b"printf 'REMOTE_%s\\n' STILL_SELECTED\r")
@@ -1203,7 +1417,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         assert_eq!(unsafe { libc::kill(bridge, libc::SIGSTOP) }, 0);
         let _resume_bridge = ResumeBridge(bridge);
         input
-            .write_all(&sidebar_row_click(&screen_text(), "local-returned"))
+            .write_all(&sidebar_row_click(&screen_text(), "l-back"))
             .unwrap();
         assert!(
             wait_until(Duration::from_secs(3), Duration::from_millis(20), || {
@@ -1226,7 +1440,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         );
     }
     input
-        .write_all(&sidebar_row_click(&screen_text(), "remote-ready"))
+        .write_all(&sidebar_row_click(&screen_text(), "r-up"))
         .unwrap();
     assert!(wait_until(
         Duration::from_secs(10),
@@ -1256,7 +1470,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     // Select the fresh workspace below Local's restored workspace.
     // A fast shutdown may leave no saved workspace, so locate the actual row.
     input
-        .write_all(&sidebar_row_click(&screen_text(), "local-returned"))
+        .write_all(&sidebar_row_click(&screen_text(), "l-back"))
         .unwrap();
     assert!(
         wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
@@ -1958,6 +2172,9 @@ fn unavailable_restored_pane_keeps_saved_cwd_in_server() {
     );
     assert!(stopped.get("error").is_none(), "{stopped}");
     let mut spawned = spawned;
+    // Release the undrained controlling PTY after the stop acknowledgement so
+    // macOS can complete process exit before portable-pty polls its status.
+    spawned.close_master();
     assert!(wait_until(
         Duration::from_secs(10),
         Duration::from_millis(20),

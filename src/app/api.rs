@@ -31,7 +31,22 @@ enum RuntimeExitAction {
 }
 
 impl App {
+    // Production headless dispatch validates generations before routing side effects.
+    #[cfg(test)]
     pub(crate) fn handle_internal_event_with_render_impact(&mut self, ev: AppEvent) -> bool {
+        let Some(ev) = self.filter_agent_sleep_event(ev) else {
+            return false;
+        };
+        self.handle_filtered_internal_event_with_render_impact(ev)
+    }
+
+    /// Dispatch an event whose runtime generation was already validated. The
+    /// headless router uses this after forwarding-aware classification, so an
+    /// unwrapped event is never mistaken for an old unscoped runtime event.
+    pub(crate) fn handle_filtered_internal_event_with_render_impact(
+        &mut self,
+        ev: AppEvent,
+    ) -> bool {
         match ev {
             AppEvent::GitStatusRefreshed {
                 results,
@@ -51,11 +66,11 @@ impl App {
                 changes_workspace
             }
             ev @ AppEvent::TerminalBell { .. } => {
-                self.handle_internal_event(ev);
+                let _ = self.handle_filtered_internal_event_with_pane_updates(ev);
                 false
             }
             ev => {
-                self.handle_internal_event(ev);
+                let _ = self.handle_filtered_internal_event_with_pane_updates(ev);
                 true
             }
         }
@@ -91,6 +106,17 @@ impl App {
     }
 
     pub(crate) fn handle_internal_event_with_pane_updates(
+        &mut self,
+        ev: AppEvent,
+    ) -> Vec<crate::app::actions::PaneStateUpdate> {
+        let Some(ev) = self.filter_agent_sleep_event(ev) else {
+            return Vec::new();
+        };
+        self.handle_filtered_internal_event_with_pane_updates(ev)
+    }
+
+    /// Core mutation path for an event already accepted by the runtime filter.
+    pub(crate) fn handle_filtered_internal_event_with_pane_updates(
         &mut self,
         ev: AppEvent,
     ) -> Vec<crate::app::actions::PaneStateUpdate> {
@@ -965,6 +991,33 @@ impl App {
             ErrorBody, ErrorResponse, Method, ResponseResult, SuccessResponse,
         };
 
+        let input_target = match &request.method {
+            Method::PaneSendText(p) => Some(&p.pane_id),
+            Method::PaneSendInput(p) => Some(&p.pane_id),
+            Method::PaneSendKeys(p) => Some(&p.pane_id),
+            Method::AgentSubmit(p) => Some(&p.target_ref.pane_id),
+            Method::AgentAnswer(p) => Some(&p.target_ref.pane_id),
+            Method::AgentInterrupt(p) | Method::AgentClearDraft(p) | Method::AgentReset(p) => {
+                Some(&p.target_ref.pane_id)
+            }
+            _ => None,
+        };
+        let input_terminal = input_target
+            .and_then(|target| self.resolve_terminal_target(target).ok())
+            .and_then(|target| {
+                self.state
+                    .terminals
+                    .keys()
+                    .find(|id| id.as_str() == target.terminal_id)
+                    .cloned()
+            });
+        if let Some(id) = input_terminal {
+            if self.cancel_agent_sleep_check(&id) {
+                return responses::encode_error(request.id, "agent_busy",
+                    "Sleep was cancelled. The local conversation check is finishing; retry this input shortly.");
+            }
+        }
+
         let response = match request.method {
             Method::ServerStop(_) => {
                 self.state.should_quit = true;
@@ -997,6 +1050,25 @@ impl App {
                     result: ResponseResult::ConfigReload {
                         status: report.status,
                         diagnostics: report.diagnostics,
+                    },
+                }
+            }
+            Method::SessionSleepSettingsGet(_) => SuccessResponse {
+                id: request.id,
+                result: ResponseResult::AgentSleepSettings {
+                    after_hours: self.agent_sleep_after_hours,
+                },
+            },
+            Method::SessionSleepSettingsSet(params) => {
+                let edit = crate::config::ConfigEdit::AgentSleepAfterHours(params.after_hours);
+                if let Err(error) = crate::config::write_edit(edit) {
+                    return responses::encode_error(request.id, "config_write_failed", error);
+                }
+                self.agent_sleep_after_hours = params.after_hours;
+                SuccessResponse {
+                    id: request.id,
+                    result: ResponseResult::AgentSleepSettings {
+                        after_hours: self.agent_sleep_after_hours,
                     },
                 }
             }
@@ -1450,6 +1522,152 @@ pub(super) mod test_support {
 mod tests {
     use super::*;
     use crate::detect::{Agent, AgentState};
+
+    fn with_agent_sleep_config(test: impl FnOnce(&std::path::Path)) {
+        let _guard = crate::config::test_config_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let base = std::env::temp_dir().join(format!(
+            "kelpie-api-agent-sleep-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        struct RestoreConfigEnv {
+            original: Vec<(&'static str, Option<std::ffi::OsString>)>,
+            base: std::path::PathBuf,
+        }
+        impl Drop for RestoreConfigEnv {
+            fn drop(&mut self) {
+                for (key, value) in self.original.drain(..) {
+                    match value {
+                        Some(value) => std::env::set_var(key, value),
+                        None => std::env::remove_var(key),
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&self.base);
+            }
+        }
+        let _restore = RestoreConfigEnv {
+            original: [
+                crate::config::CONFIG_PATH_ENV_VAR,
+                "XDG_CONFIG_HOME",
+                "XDG_STATE_HOME",
+            ]
+            .into_iter()
+            .map(|key| (key, std::env::var_os(key)))
+            .collect(),
+            base: base.clone(),
+        };
+        let path = base.join("config/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &path);
+        std::env::set_var("XDG_CONFIG_HOME", base.join("config"));
+        std::env::set_var("XDG_STATE_HOME", base.join("state"));
+        test(&path);
+    }
+
+    fn agent_sleep_api_request(
+        app: &mut App,
+        method: &str,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
+        let request = serde_json::from_value(serde_json::json!({
+            "id": "sleep-settings",
+            "method": method,
+            "params": params,
+        }))
+        .unwrap();
+        serde_json::from_str(&app.handle_api_request(request)).unwrap()
+    }
+
+    #[test]
+    fn session_sleep_settings_api_persists_and_applies_the_server_value() {
+        with_agent_sleep_config(|path| {
+            std::fs::write(
+                path,
+                "# retain unrelated settings\n[session]\nresume_agents_on_restore = false\n[supervisor]\nenabled = false\n",
+            )
+            .unwrap();
+            let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut app = App::new(
+                &crate::config::Config::load().config,
+                crate::app::AppPolicy::TEST,
+                None,
+                api_rx,
+                crate::api::EventHub::default(),
+            );
+            let get = agent_sleep_api_request(
+                &mut app,
+                "session.sleep_settings.get",
+                serde_json::json!({}),
+            );
+            assert_eq!(get["result"]["after_hours"], 24);
+            assert_eq!(app.agent_sleep_after_hours, 24);
+
+            // Exercise a changed interval, Never, and restoring the release default.
+            for hours in [6, 0, 24] {
+                let set = agent_sleep_api_request(
+                    &mut app,
+                    "session.sleep_settings.set",
+                    serde_json::json!({ "after_hours": hours }),
+                );
+                assert_eq!(set["id"], "sleep-settings");
+                assert_eq!(set["result"]["type"], "agent_sleep_settings");
+                assert_eq!(set["result"]["after_hours"], hours);
+                assert_eq!(app.agent_sleep_after_hours, hours);
+                let get = agent_sleep_api_request(
+                    &mut app,
+                    "session.sleep_settings.get",
+                    serde_json::json!({}),
+                );
+                assert_eq!(get["result"]["after_hours"], hours);
+                let loaded = crate::config::Config::load();
+                assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+                assert_eq!(loaded.config.session.agent_sleep_after_hours, hours);
+                assert!(!loaded.config.session.resume_agents_on_restore);
+                assert!(!loaded.config.supervisor.enabled);
+                assert!(std::fs::read_to_string(path)
+                    .unwrap()
+                    .starts_with("# retain unrelated settings\n"));
+            }
+        });
+    }
+
+    #[test]
+    fn session_sleep_settings_api_write_failure_preserves_the_effective_value() {
+        with_agent_sleep_config(|path| {
+            let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut app = App::new(
+                &crate::config::Config::default(),
+                crate::app::AppPolicy::TEST,
+                None,
+                api_rx,
+                crate::api::EventHub::default(),
+            );
+            // A directory at the file path deterministically fails on every platform,
+            // without depending on filesystem permissions or running as a non-root user.
+            std::fs::create_dir(path).unwrap();
+            let response = agent_sleep_api_request(
+                &mut app,
+                "session.sleep_settings.set",
+                serde_json::json!({ "after_hours": 6 }),
+            );
+            assert_eq!(response["id"], "sleep-settings");
+            assert_eq!(response["error"]["code"], "config_write_failed");
+            assert!(response.get("result").is_none());
+            assert_eq!(app.agent_sleep_after_hours, 24);
+            assert!(path.is_dir());
+            let get = agent_sleep_api_request(
+                &mut app,
+                "session.sleep_settings.get",
+                serde_json::json!({}),
+            );
+            assert_eq!(get["result"]["after_hours"], 24);
+        });
+    }
 
     #[cfg(unix)]
     fn init_repo(path: &std::path::Path) {

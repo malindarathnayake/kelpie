@@ -51,6 +51,9 @@ pub enum ResponseResult {
     SessionSnapshot {
         snapshot: Box<SessionSnapshot>,
     },
+    AgentSleepSettings {
+        after_hours: u32,
+    },
     WorkspaceInfo {
         workspace: WorkspaceInfo,
     },

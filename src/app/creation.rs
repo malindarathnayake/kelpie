@@ -381,6 +381,18 @@ impl App {
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
     ) -> Option<&crate::terminal::TerminalRuntime> {
+        let sleeping = self
+            .state
+            .workspaces
+            .get(ws_idx)?
+            .tabs
+            .iter()
+            .find_map(|tab| tab.terminal_id(pane_id))
+            .and_then(|id| self.state.terminals.get(id))
+            .is_some_and(|terminal| terminal.sleep_phase.is_some());
+        if sleeping {
+            return None;
+        }
         self.state
             .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)
     }

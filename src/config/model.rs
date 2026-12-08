@@ -301,6 +301,8 @@ pub struct SessionConfig {
     /// "Restart agents": milliseconds an agent has to leave after its exit command
     /// before the pane is reported `exit_timeout`. Default: 10000; 1000 to 120000.
     pub restart_exit_timeout_ms: u32,
+    /// Put inactive agent sessions to sleep after this many hours. Zero means never.
+    pub agent_sleep_after_hours: u32,
 }
 
 impl Default for SessionConfig {
@@ -310,6 +312,7 @@ impl Default for SessionConfig {
             startup_per_agent_delay_ms: 100,
             restart_stagger_ms: 1500,
             restart_exit_timeout_ms: 10_000,
+            agent_sleep_after_hours: 24,
         }
     }
 }
@@ -1908,6 +1911,26 @@ startup_per_agent_delay_ms = 0
         let config: Config = toml::from_str(toml).unwrap();
         assert!(!config.session.resume_agents_on_restore);
         assert_eq!(config.session.startup_per_agent_delay_ms, 0);
+    }
+
+    #[test]
+    fn agent_sleep_defaults_to_24_hours_and_accepts_never() {
+        assert_eq!(Config::default().session.agent_sleep_after_hours, 24);
+        let empty: Config = toml::from_str("").unwrap();
+        assert_eq!(empty.session.agent_sleep_after_hours, 24);
+        let defaults: Config = toml::from_str(crate::DEFAULT_CONFIG).unwrap();
+        assert_eq!(defaults.session.agent_sleep_after_hours, 24);
+        for hours in [0, 1, 3, 24, 72, u32::MAX] {
+            let config: Config =
+                toml::from_str(&format!("[session]\nagent_sleep_after_hours = {hours}\n")).unwrap();
+            assert_eq!(config.session.agent_sleep_after_hours, hours);
+        }
+        for value in ["-1", "1.5", "\"24\"", "4294967296"] {
+            assert!(toml::from_str::<Config>(&format!(
+                "[session]\nagent_sleep_after_hours = {value}\n"
+            ))
+            .is_err());
+        }
     }
 
     #[test]

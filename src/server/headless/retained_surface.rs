@@ -279,6 +279,8 @@ impl HeadlessServer {
             || self.app.full_redraw_pending
             || self.app.state.popup_pane.is_some()
             || self.app.state.reveal_hidden_cursor_for_cjk_ime
+            // Raw PTY row patches would overwrite the resume/input-held notice.
+            || self.app.has_agent_wakes
         {
             fallback!("unsafe_state");
         }

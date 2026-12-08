@@ -39,6 +39,8 @@ const CLIENT_SHELL_METHODS: &[&str] = &[
     "product_announcement.dismiss",
     "release_notes.dismiss",
     "server.reload_config",
+    "session.sleep_settings.get",
+    "session.sleep_settings.set",
     "tab.close",
     "tab.create",
     "tab.focus",
@@ -301,6 +303,14 @@ mod tests {
         assert_eq!(
             actual.remove("pane.link.resolve").as_deref(),
             Some("f5e4a3e01453ae7b188f127ce951c12c20e0bebcc17cc364eeb6d1a01fd5bf81")
+        );
+        assert_eq!(
+            actual.remove("session.sleep_settings.get").as_deref(),
+            Some("8f6182b8364fd5f03827418051f9dac6fa796c7f2938cff9ef38518675692555")
+        );
+        assert_eq!(
+            actual.remove("session.sleep_settings.set").as_deref(),
+            Some("98843704f38898137134c976da5ce1d7d6def56ec69c72e1796031549e9559e1")
         );
 
         assert_eq!(

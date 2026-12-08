@@ -37,6 +37,8 @@ impl Handoff {
 pub struct PaneActivity {
     last_output_ms: AtomicU64,
     last_owner_input_ms: AtomicU64,
+    /// Automatic writes are activity for idle sleep without changing owner-input guards.
+    last_automatic_input_ms: AtomicU64,
     /// Sticky owner-input latch: set by any owner input, never cleared in place. Output
     /// timestamps carry no correlation to the input echo and no native evidence shows the
     /// agent consumed or cleared typed-ahead bytes, so once set the draft stays Unknown for
@@ -180,6 +182,19 @@ impl PaneActivity {
             0 => None,
             v => Some(v),
         }
+    }
+
+    pub(crate) fn record_automatic_input(&self) {
+        self.last_automatic_input_ms
+            .store(crate::supervisor::now_ms(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn last_input_ms_for_sleep(&self) -> Option<u64> {
+        self.last_owner_input_ms()
+            .max(match self.last_automatic_input_ms.load(Ordering::Relaxed) {
+                0 => None,
+                value => Some(value),
+            })
     }
 }
 

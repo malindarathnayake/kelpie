@@ -616,6 +616,33 @@ pub(crate) fn config_file_link_count(path: &std::path::Path) -> std::io::Result<
     Ok(u64::from(info.nNumberOfLinks))
 }
 
+pub(crate) fn native_socket_identity(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok([
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect())
+}
+
 pub(crate) fn create_config_temporary(
     path: &std::path::Path,
     private: bool,
@@ -2213,6 +2240,18 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
     ProcessIdentity::open(pid)?.creation_time()
 }
 
+pub(crate) fn codex_process_identity_matches(pid: u32, record: &serde_json::Value) -> bool {
+    let Some(expected) = record
+        .get("processStartTime")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|time| time.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    ProcessIdentity::open(pid)
+        .is_some_and(|process| process.running() && process.creation_time() == Some(expected))
+}
+
 /// Returns `pid` while that same process, matched by its creation time, is
 /// still running for the pane shell `shell_pid`. Windows has no job control,
 /// so the process stands in for its own group.
@@ -3033,6 +3072,27 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
 
     let snapshot = ProcessSnapshot::new(snapshot_processes());
     session_processes_from_snapshot(child_pid, &snapshot)
+}
+
+pub(crate) fn owned_process_tree(root: u32) -> Option<Vec<super::OwnedProcess>> {
+    let snapshot = ProcessSnapshot::new(snapshot_processes());
+    let parents: Vec<_> = snapshot
+        .entries
+        .iter()
+        .map(|entry| (entry.pid, entry.parent_pid))
+        .collect();
+    super::owned_tree_ids(root, &parents)?
+        .into_iter()
+        .map(|pid| {
+            let entry = snapshot.entry(pid)?;
+            Some(super::OwnedProcess {
+                pid,
+                parent_pid: entry.parent_pid,
+                start_token: process_start_token(pid)?,
+                argv: foreground_process_from_entry(entry).argv?,
+            })
+        })
+        .collect()
 }
 
 fn session_processes_from_snapshot(child_pid: u32, snapshot: &ProcessSnapshot) -> Vec<u32> {

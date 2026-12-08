@@ -497,6 +497,81 @@ pub(super) fn render_panes(
     };
 
     for info in pane_infos {
+        if let Some((terminal, runtime)) = ws
+            .tabs
+            .get(target.tab_index)
+            .and_then(|tab| tab.terminal_id(info.id))
+            .and_then(|id| app.terminals.get(id))
+            .filter(|t| {
+                matches!(
+                    t.sleep_phase,
+                    Some(crate::agent_sleep::SleepPhase::Checking { .. })
+                )
+            })
+            .zip(app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id))
+        {
+            runtime.render(frame, info.inner_rect, false);
+            let notice = Paragraph::new(terminal.restore_error.as_deref().unwrap_or(
+                "Checking conversation before sleep. Typing cancels sleep; input is held briefly.",
+            ))
+            .wrap(Wrap { trim: false });
+            let notice_area = Rect {
+                height: (notice.line_count(info.inner_rect.width.max(1)) as u16)
+                    .min(info.inner_rect.height),
+                ..info.inner_rect
+            };
+            frame.render_widget(ratatui::widgets::Clear, notice_area);
+            frame.render_widget(notice, notice_area);
+            continue;
+        }
+        if let Some(terminal) = ws
+            .tabs
+            .get(target.tab_index)
+            .and_then(|tab| tab.terminal_id(info.id))
+            .and_then(|id| app.terminals.get(id))
+            .filter(|t| t.sleeping_agent.is_some())
+        {
+            let Some(saved) = terminal.sleeping_agent.as_ref() else {
+                continue;
+            };
+            let waking_runtime = app
+                .runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id)
+                .filter(|_| {
+                    matches!(
+                        terminal.sleep_phase,
+                        Some(crate::agent_sleep::SleepPhase::Waking { .. })
+                    )
+                });
+            if let Some(runtime) = waking_runtime {
+                runtime.render(frame, info.inner_rect, false);
+                let notice = Paragraph::new("Resuming saved conversation — Esc can dismiss startup prompts. Other input is held.")
+                    .wrap(Wrap { trim: false });
+                let notice_area = Rect {
+                    height: (notice.line_count(info.inner_rect.width.max(1)) as u16)
+                        .min(info.inner_rect.height),
+                    ..info.inner_rect
+                };
+                frame.render_widget(ratatui::widgets::Clear, notice_area);
+                frame.render_widget(notice, notice_area);
+                continue;
+            }
+            let status = terminal.restore_error.as_deref().unwrap_or(
+                if matches!(
+                    terminal.sleep_phase,
+                    Some(crate::agent_sleep::SleepPhase::Waking { .. })
+                ) {
+                    "Resuming your saved conversation... Input is held until it is ready."
+                } else {
+                    "Sleeping to save computer resources. Reopen this pane to resume."
+                },
+            );
+            let text = format!("{}\n\n{}", status, saved.screen_text);
+            frame.render_widget(
+                Paragraph::new(text).wrap(Wrap { trim: false }),
+                info.inner_rect,
+            );
+            continue;
+        }
         if let Some(rt) = app.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, info.id) {
             let show_cursor = info.is_focused
                 && !pane_is_scrolled_back(rt)
@@ -1030,6 +1105,66 @@ mod tests {
             crate::server::render_stream::render_tab_surface_virtual(&app, &runtimes, layout, area);
         let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
         assert!(text.contains("Saved directory is unavailable."));
+        assert!(cursor.is_none_or(|cursor| !cursor.visible));
+    }
+
+    #[tokio::test]
+    async fn waking_pane_renders_live_startup_prompt_with_held_input_notice() {
+        let mut app = AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("waking")];
+        app.active = Some(0);
+        app.ensure_test_terminals();
+        let pane_id = app.workspaces[0].tabs[0].root_pane;
+        let id = app.workspaces[0].terminal_id(pane_id).unwrap().clone();
+        let terminal = app.terminals.get_mut(&id).unwrap();
+        terminal.sleep_phase = Some(crate::agent_sleep::SleepPhase::Waking {
+            generation: 1,
+            verified: false,
+            ready: false,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            started_at_ms: crate::supervisor::now_ms(),
+        });
+        terminal.sleeping_agent = Some(crate::agent_sleep::SleepingAgent {
+            source: "kelpie:codex".into(),
+            agent: "codex".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("saved-conversation").unwrap(),
+            resume_argv: vec!["codex".into(), "resume".into(), "saved-conversation".into()],
+            slept_at_ms: 1,
+            terminal_title: None,
+            cleanup_processes: Vec::new(),
+            protected_processes: Vec::new(),
+            cleanup_uncertain: false,
+            next_cleanup_scan: None,
+            screen_text: "Previous saved output".into(),
+        });
+        let mut runtimes = TerminalRuntimeRegistry::new();
+        runtimes.insert(
+            id,
+            TerminalRuntime::test_with_screen_bytes(
+                100,
+                24,
+                b"\x1b[5;1HUpdate available. Press Esc to skip.",
+            ),
+        );
+        let area = Rect::new(0, 0, 100, 24);
+        let layout = crate::ui::compute_tab_surface_for(
+            &app,
+            &runtimes,
+            Some(crate::ui::TabSurfaceTarget {
+                workspace_index: 0,
+                tab_index: 0,
+            }),
+            area,
+            false,
+            Default::default(),
+        );
+        let (buffer, cursor, _, _) =
+            crate::server::render_stream::render_tab_surface_virtual(&app, &runtimes, layout, area);
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("Resuming saved conversation"));
+        assert!(text.contains("Esc can dismiss startup prompts. Other input is held."));
+        assert!(text.contains("Update available. Press Esc to skip."));
+        assert!(!text.contains("Previous saved output"));
         assert!(cursor.is_none_or(|cursor| !cursor.visible));
     }
 

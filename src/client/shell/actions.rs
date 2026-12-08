@@ -877,8 +877,9 @@ impl ClientShellState {
                 return (repaint, Vec::new());
             }
             kind @ (PendingEndpointKind::IntegrationList
-            | PendingEndpointKind::IntegrationInstall) => {
-                return self.handle_settings_endpoint_result(kind, result);
+            | PendingEndpointKind::IntegrationInstall
+            | PendingEndpointKind::AgentSleepSettings) => {
+                return self.handle_settings_endpoint_result(kind, result, request_id);
             }
             kind => {
                 let mut outcome = ClientShellInput::default();

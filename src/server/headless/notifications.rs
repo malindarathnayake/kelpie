@@ -298,10 +298,15 @@ impl HeadlessServer {
     /// in the headless server — use this method instead.
     ///
     /// Returns true if the event changed visual state (requiring a re-render).
-    pub(super) fn handle_internal_event_with_forwarding(&mut self, mut ev: AppEvent) -> bool {
+    pub(super) fn handle_internal_event_with_forwarding(&mut self, ev: AppEvent) -> bool {
         if self.host_shutdown_requested() {
             return false;
         }
+        // Validate before any notification, clipboard, bell, or process-exit
+        // side effect. Resumed runtime wrappers persist after wake completes.
+        let Some(mut ev) = self.app.filter_agent_sleep_event(ev) else {
+            return false;
+        };
         let focus_response = match &mut ev {
             AppEvent::WorktreeAddFinished(result) => result
                 .api_request
@@ -351,7 +356,9 @@ impl HeadlessServer {
                 // Headless mode disables local sound playback separately from the
                 // sound policy so reloads can keep server-side notification policy live.
                 self.sync_foreground_client_state();
-                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
+                let pane_updates = self
+                    .app
+                    .handle_filtered_internal_event_with_pane_updates(ev);
                 let suppress_completion = pane_updates
                     .iter()
                     .any(|update| update.pane_id == pane_id_val && update.suppress_completion);
@@ -444,7 +451,9 @@ impl HeadlessServer {
                 let prev_state = self.pane_effective_state(pane_id_val);
 
                 self.sync_foreground_client_state();
-                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
+                let pane_updates = self
+                    .app
+                    .handle_filtered_internal_event_with_pane_updates(ev);
                 let suppress_completion = pane_updates
                     .iter()
                     .any(|update| update.pane_id == pane_id_val && update.suppress_completion);
@@ -531,7 +540,9 @@ impl HeadlessServer {
                 let version = version.clone();
                 let install_command = install_command.clone();
 
-                self.app.handle_internal_event(ev);
+                let _ = self
+                    .app
+                    .handle_filtered_internal_event_with_pane_updates(ev);
                 self.send_to_client_shells(ServerMessage::SemanticNotification(
                     protocol::SemanticNotification {
                         kind: protocol::SemanticNotificationKind::UpdateInstalled,
@@ -577,7 +588,8 @@ impl HeadlessServer {
             AppEvent::WorktreeReadFinished(result)
                 if matches!(&result.request.method, api::schema::Method::WorktreeList(_)) =>
             {
-                self.app.handle_internal_event_with_render_impact(ev)
+                self.app
+                    .handle_filtered_internal_event_with_render_impact(ev)
             }
             AppEvent::WorktreeAddFinished(_) | AppEvent::WorktreeReadFinished(_) => {
                 let deferred_request_id = match &ev {
@@ -597,7 +609,9 @@ impl HeadlessServer {
                                 == Some(request_id)
                         })
                     });
-                let changed = self.app.handle_internal_event_with_render_impact(ev);
+                let changed = self
+                    .app
+                    .handle_filtered_internal_event_with_render_impact(ev);
                 let api_focus_succeeded = super::client_views::forward_proxied_api_response(
                     focused_worktree_response.take(),
                 )
@@ -628,7 +642,9 @@ impl HeadlessServer {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
+                let pane_updates = self
+                    .app
+                    .handle_filtered_internal_event_with_pane_updates(ev);
                 for update in &pane_updates {
                     self.forward_semantic_agent_notification(update);
                     self.forward_pane_state_update_notifications_to_clients(update);
@@ -675,7 +691,9 @@ impl HeadlessServer {
                     }
                 }
 
-                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
+                let pane_updates = self
+                    .app
+                    .handle_filtered_internal_event_with_pane_updates(ev);
                 for update in &pane_updates {
                     self.forward_semantic_agent_notification(update);
                     self.forward_pane_state_update_notifications_to_clients(update);
@@ -695,7 +713,9 @@ impl HeadlessServer {
 
                 true
             }
-            _ => self.app.handle_internal_event_with_render_impact(ev),
+            _ => self
+                .app
+                .handle_filtered_internal_event_with_render_impact(ev),
         }
     }
 
@@ -746,3 +766,7 @@ impl HeadlessServer {
         (had_event, changed)
     }
 }
+
+#[cfg(test)]
+#[path = "agent_sleep_notification_tests.rs"]
+mod agent_sleep_notification_tests;

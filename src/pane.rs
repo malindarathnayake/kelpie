@@ -2466,6 +2466,17 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
+    /// Intentional idle sleep has already vetted an exact ownership snapshot.
+    /// Stop I/O/detection without the normal pane-close session-wide signal policy.
+    pub(crate) fn shutdown_for_agent_sleep(mut self) {
+        if let Some(handle) = self.detect_handle.take() {
+            handle.abort();
+        }
+        self.compression.abort();
+        self.io.shutdown();
+        self.preserve_processes_on_drop = true;
+    }
+
     pub fn shutdown(mut self) {
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();
@@ -3851,6 +3862,12 @@ impl PaneRuntime {
 
     pub(crate) fn recent_unwrapped_text_snapshot(&self, lines: usize) -> TerminalReadSnapshot {
         let result = self.terminal.recent_unwrapped_text_snapshot(lines);
+        self.compression.wake();
+        result
+    }
+
+    pub(crate) fn active_area_text(&self) -> Option<String> {
+        let result = self.terminal.active_area_text();
         self.compression.wake();
         result
     }

@@ -2,6 +2,7 @@ use super::*;
 
 mod account_usage;
 mod agent_restart;
+mod agent_sleep;
 mod event_fairness;
 mod native_graphics;
 #[path = "pane_move.rs"]
@@ -61,7 +62,7 @@ fn client_agent_view_projection(
     serde_json::from_str(&data).expect("decode client agent view projection")
 }
 
-fn test_headless_server() -> HeadlessServer {
+pub(super) fn test_headless_server() -> HeadlessServer {
     test_headless_server_with_event_hub(api::EventHub::default())
 }
 
@@ -134,6 +135,8 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         server_config_diagnostic: None,
         server_config_diagnostic_without_keybindings: None,
         terminal_attach_owners: HashMap::new(),
+        sleep_input_queue: HashMap::new(),
+        sleep_input_roots: HashMap::new(),
         pending_alt_screen_reads: Vec::new(),
         deferred_alt_screen_reads: Vec::new(),
         next_activity_stamp: 1,
@@ -162,12 +165,12 @@ fn shutdown_test_runtimes(server: &mut HeadlessServer) {
     }
 }
 
-fn read_server_message(bytes: Vec<u8>) -> ServerMessage {
+pub(super) fn read_server_message(bytes: Vec<u8>) -> ServerMessage {
     let mut cursor = std::io::Cursor::new(bytes);
     protocol::read_message(&mut cursor, MAX_FRAME_SIZE).expect("decode server message")
 }
 
-fn frame_text(frame: &FrameData) -> String {
+pub(super) fn frame_text(frame: &FrameData) -> String {
     frame
         .cells
         .chunks(usize::from(frame.width))
@@ -760,7 +763,7 @@ async fn promoted_client_window_title_uses_its_own_view() {
     shutdown_test_runtimes(&mut server);
 }
 
-fn test_client_writer() -> (
+pub(super) fn test_client_writer() -> (
     ClientWriter,
     std::sync::mpsc::Receiver<Vec<u8>>,
     std::sync::mpsc::Receiver<Vec<u8>>,

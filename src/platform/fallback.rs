@@ -3,6 +3,16 @@ use std::process::Command;
 
 use super::{ClipboardImage, ForegroundJob, Signal};
 
+pub(crate) fn native_socket_identity(_path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    Err(std::io::Error::other(
+        "native socket identity is unavailable",
+    ))
+}
+
+pub(crate) fn codex_process_identity_matches(_pid: u32, _record: &serde_json::Value) -> bool {
+    false
+}
+
 #[cfg(unix)]
 pub(crate) use super::unix_common::set_default_plugin_pane_pwd;
 
@@ -245,6 +255,10 @@ pub fn signal_processes(_pids: &[u32], _signal: Signal) {}
 
 /// Unsupported platform stub.
 pub fn process_start_token(_pid: u32) -> Option<u64> {
+    None
+}
+
+pub(crate) fn owned_process_tree(_root: u32) -> Option<Vec<super::OwnedProcess>> {
     None
 }
 
