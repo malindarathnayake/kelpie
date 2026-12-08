@@ -132,8 +132,9 @@ fn read_small(path: &Path) -> Option<String> {
         .flatten()
 }
 
-/// Which agents' MCP configuration may vouch for a helper process. An agent's
-/// helpers are recognized from its own configuration, never from another agent's.
+/// Which MCP configuration may vouch for a helper process. Claude Code reads
+/// only its own. Codex can launch Claude-configured servers through its import
+/// bridge, so its helpers are looked up in both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct McpSources {
     claude: bool,
@@ -146,10 +147,6 @@ impl McpSources {
             crate::detect::Agent::Claude => Self {
                 claude: true,
                 codex: false,
-            },
-            crate::detect::Agent::Codex => Self {
-                claude: false,
-                codex: true,
             },
             _ => Self {
                 claude: true,
@@ -574,7 +571,7 @@ fn descends_from(
     ancestor: u32,
 ) -> bool {
     let mut current = process.parent_pid;
-    for _ in 0..tree.len() {
+    for _ in 0..=tree.len() {
         if current == ancestor {
             return true;
         }
@@ -1195,7 +1192,7 @@ mod tests {
             ]
         );
         assert!(mcp_commands_from(&f.0.join("empty"), &f.0.join("empty"), &f.0, both).is_empty());
-        // Each agent's helpers are recognized from its own configuration only.
+        // Codex configuration never vouches for a helper of Claude Code.
         let names = |agent| -> Vec<String> {
             from(McpSources::for_agent(agent))
                 .into_iter()
@@ -1203,7 +1200,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(names(crate::detect::Agent::Claude), ["notes"]);
-        assert_eq!(names(crate::detect::Agent::Codex), ["files"]);
+        assert_eq!(names(crate::detect::Agent::Codex), ["notes", "files"]);
     }
 
     #[test]

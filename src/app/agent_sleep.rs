@@ -284,6 +284,7 @@ impl App {
                 // A changed daemon makes that call start a replacement check. This
                 // attempt ends below, so the replacement must not outlive it.
                 self.codex_sleep_probe = None;
+                self.next_agent_sleep_check = now + Duration::from_secs(60);
             } else if let Err(reason) = result {
                 tracing::debug!(terminal = %context.terminal, %reason, "agent stays awake: native idle check declined");
             }
@@ -578,10 +579,7 @@ impl App {
                                 Instant::now() + Duration::from_millis(100);
                         }
                         Err(error) => {
-                            tracing::debug!(%error, "agent stays awake: native idle check unavailable");
-                            // No worker will report back, so end the verified
-                            // identity check through its normal recovery path.
-                            self.cancel_agent_sleep_check(id);
+                            tracing::debug!(%error, "agent stays awake: native idle check unavailable")
                         }
                     }
                 }
