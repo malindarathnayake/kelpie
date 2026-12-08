@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.9] - 2026-12-08
+
+### Added
+- Agent sleep. Kelpie can stop an agent that has been inactive for a set number of hours and keep its pane and saved conversation; opening the pane resumes the same conversation. It is off by default: choose a timeout in **Settings → agents**, or set `[session] agent_sleep_after_hours` (`0` means never). Active work, pending approvals, unsent input and unrecognized child processes keep an agent awake. Sleep stops the pane's shell along with the agent, so terminal scrollback from before the sleep is not kept. On Windows only Claude Code sleeps; on macOS and Linux Codex sleeps too. The API adds `session.sleep_settings.get` and `session.sleep_settings.set`. Contributed by @yclorfene.
+
 ## [0.3.8] - 2026-12-07
 
 ### Changed
